@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Onboarding | SV Contabilidades</title>
+    <!-- Google Fonts: Inter -->
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+    <!-- FontAwesome -->
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    
+    <style>
+        :root {
+            --color-primary: #9c02ba;
+            --color-bg-dark: #0f0f13;
+            --color-text-main: #ffffff;
+            --color-text-muted: #888888;
+            --color-accent-green: #4ade80;
+        }
+
+        body {
+            margin: 0;
+            padding: 0;
+            font-family: 'Inter', sans-serif;
+            background-color: var(--color-bg-dark);
+            color: var(--color-text-main);
+            min-height: 100vh;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            background-image: radial-gradient(circle at 50% 50%, rgba(74, 222, 128, 0.1), transparent 50%);
+        }
+
+        .container {
+            text-align: center;
+            max-width: 600px;
+            padding: 40px;
+        }
+
+        h1 {
+            font-size: 32px;
+            font-weight: 800;
+            margin-bottom: 20px;
+        }
+
+        p {
+            color: var(--color-text-muted);
+            line-height: 1.6;
+            margin-bottom: 30px;
+        }
+
+        .btn-action {
+            display: inline-block;
+            background: var(--color-accent-green);
+            color: #111;
+            padding: 12px 30px;
+            border-radius: 30px;
+            font-weight: 600;
+            text-decoration: none;
+            transition: all 0.2s ease;
+        }
+
+        .btn-action:hover {
+            background: #3bc76b;
+            transform: translateY(-2px);
+        }
+    </style>
+</head>
+<body>
+
+    <div class="container">
+        <i class="fas fa-rocket" style="font-size: 60px; color: var(--color-accent-green); margin-bottom: 30px;"></i>
+        <h1>Onboarding de Nuevo Cliente</h1>
+        <p>Esta sección guiará a los nuevos clientes paso a paso para recopilar su información comercial, conectar sus credenciales del SII y firmar el contrato de servicios de SV Contabilidades.</p>
+        <p style="font-size: 14px; font-style: italic;">(Pantalla en construcción para la fase de demostración)</p>
+        <br>
+        <a href="login.html" class="btn-action">Volver al inicio</a>
+    </div>
+
+</body>
+</html>

@@ -1,0 +1,5 @@
+export enum TipoUsuario {
+  ADMINISTRADOR = 'ADMINISTRADOR',
+  CONTADOR = 'CONTADOR',
+  CLIENTE = 'CLIENTE'
+}

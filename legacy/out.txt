@@ -1,0 +1,20 @@
++
++            dropZone.addEventListener('drop', (e) => {
++                e.preventDefault();
++                dropZone.style.background = 'rgba(156,2,186,0.05)';
++                if (e.dataTransfer.files.length) {
++                    fileInput.files = e.dataTransfer.files;
++                    alert('Archivo cargado en memoria listo para ser procesado.');
++                }
++            });
++
++            fileInput.addEventListener('change', (e) => {
++                if (e.target.files.length) {
++                    alert('Archivo cargado en memoria listo para ser procesado.');
++                }
++            });
++    reader.onload = function(e) {
++        const text = e.target.result;
++        const lines = text.split('\n').filter(line => line.trim() !== '');
++        if (lines.length < 2) return alert("CSV vac�o o invǭlido.");
++

@@ -1,0 +1,49 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+  
+    // Funciones Helper
+    function isContador() {
+      return request.auth != null && request.auth.token.role == "contador";
+    }
+    
+    function isCliente(clienteId) {
+      // Compara el UID de Firebase Auth con el campo 'authUid' almacenado en el documento del cliente
+      return request.auth != null && request.auth.uid == get(/databases/$(database)/documents/clientes/$(clienteId)).data.authUid;
+    }
+
+    // 1. Colecciones Globales (Solo lectura/escritura para contadores)
+    match /alertas/{docId} { allow read, write: if isContador(); }
+    match /documentosGlobales/{docId} { allow read, write: if isContador(); }
+    match /vencimientosGlobales/{docId} { allow read, write: if isContador(); }
+
+    // 2. Colección de Clientes y Subcolecciones
+    match /clientes/{clienteId} {
+      // El cliente solo puede leer su propio documento, no editar (y menos resumenAlertas)
+      allow read: if isContador() || isCliente(clienteId);
+      allow write: if isContador();
+
+      // Subcolecciones Administrativas/Cálculo (Solo Contador)
+      match /movimientos/{docId} { allow read, write: if isContador(); }
+      match /f29/{docId} { allow read, write: if isContador(); }
+      match /liquidaciones/{docId} { allow read, write: if isContador(); }
+      match /honorarios/{docId} { allow read, write: if isContador(); }
+      match /vencimientos/{docId} { allow read, write: if isContador(); }
+
+      // Subcolección Documentos (Cliente puede leer y crear con restricciones)
+      match /documentos/{docId} {
+        allow read: if isContador() || isCliente(clienteId);
+        allow create: if isCliente(clienteId) 
+                      && request.resource.data.estado == "sin_clasificar" 
+                      && request.resource.data.subidoPor == "cliente";
+        allow update, delete: if isContador(); 
+      }
+    }
+    
+    // 3. Actividad / Feed de Eventos
+    match /actividad/{clienteId}/eventos/{eventoId} {
+      allow read: if isContador() || isCliente(clienteId);
+      allow write: if isContador();
+    }
+  }
+}

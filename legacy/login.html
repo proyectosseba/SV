@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Login - SV Contabilidades</title>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <style>
+        :root {
+            --color-bg: #0a0a1a;
+            --color-surface: #13132b;
+            --color-primary: #9c02ba;
+            --color-primary-hover: #7a0293;
+            --color-text: #ffffff;
+            --color-text-muted: #8892b0;
+        }
+
+        body {
+            margin: 0;
+            padding: 0;
+            background-color: var(--color-bg);
+            color: var(--color-text);
+            font-family: 'Inter', sans-serif;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            min-height: 100vh;
+            background-image: 
+                radial-gradient(circle at 15% 50%, rgba(156, 2, 186, 0.08), transparent 25%),
+                radial-gradient(circle at 85% 30%, rgba(52, 152, 219, 0.08), transparent 25%);
+        }
+
+        .login-container {
+            background: var(--color-surface);
+            padding: 50px 40px;
+            border-radius: 16px;
+            border: 1px solid rgba(255, 255, 255, 0.05);
+            width: 100%;
+            max-width: 400px;
+            box-shadow: 0 20px 40px rgba(0,0,0,0.5);
+            text-align: center;
+        }
+
+        .logo-container h1 {
+            font-size: 28px;
+            font-weight: 800;
+            margin: 0 0 30px 0;
+            letter-spacing: -0.5px;
+        }
+
+        .logo-container h1 span {
+            color: var(--color-primary);
+        }
+
+        .input-group {
+            margin-bottom: 20px;
+            text-align: left;
+        }
+
+        .input-group label {
+            display: block;
+            color: var(--color-text-muted);
+            font-size: 13px;
+            margin-bottom: 8px;
+        }
+
+        .input-group input {
+            width: 100%;
+            padding: 14px;
+            background: rgba(255,255,255,0.03);
+            border: 1px solid rgba(255,255,255,0.1);
+            border-radius: 8px;
+            color: white;
+            font-size: 15px;
+            box-sizing: border-box;
+            transition: all 0.3s;
+        }
+
+        .input-group input:focus {
+            outline: none;
+            border-color: var(--color-primary);
+            background: rgba(255,255,255,0.05);
+        }
+
+        .btn-login {
+            width: 100%;
+            padding: 14px;
+            background: var(--color-primary);
+            color: white;
+            border: none;
+            border-radius: 8px;
+            font-size: 16px;
+            font-weight: 600;
+            cursor: pointer;
+            transition: background 0.3s;
+            margin-top: 10px;
+        }
+
+        .btn-login:hover {
+            background: var(--color-primary-hover);
+        }
+
+        .btn-login:disabled {
+            background: #555;
+            cursor: not-allowed;
+        }
+        
+        .error-message {
+            color: #ff4d4f;
+            font-size: 13px;
+            margin-top: 15px;
+            display: none;
+        }
+
+    </style>
+</head>
+<body>
+
+    <div class="login-container">
+        <div class="logo-container">
+            <h1>SV<span>Contabilidades</span></h1>
+        </div>
+        
+        <form id="login-form">
+            <div class="input-group">
+                <label>Correo Electrónico</label>
+                <input type="email" id="login-email" placeholder="tu@correo.cl" required>
+            </div>
+            
+            <div class="input-group">
+                <label>Contraseña</label>
+                <input type="password" id="login-password" placeholder="••••••••" required>
+            </div>
+
+            <div id="login-error" class="error-message"></div>
+
+            <button type="submit" id="login-btn" class="btn-login">Ingresar</button>
+        </form>
+    </div>
+
+    <!-- Firebase SDK Compat -->
+    <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-app-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-auth-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-firestore-compat.js"></script>
+    <script src="./js/firebase-config.js"></script>
+
+    <script>
+        const loginForm = document.getElementById('login-form');
+        const emailInput = document.getElementById('login-email');
+        const passInput = document.getElementById('login-password');
+        const btnLogin = document.getElementById('login-btn');
+        const errorDiv = document.getElementById('login-error');
+        const ADMIN_EMAIL = 'admin@svcontabilidades.cl';
+        const ADMIN_PASSWORD = 'adminpassword123';
+        const ADMIN_SESSION_KEY = 'sv_admin_session';
+
+        function setAdminSession(email) {
+            localStorage.setItem(ADMIN_SESSION_KEY, '1');
+            localStorage.setItem('sv_admin_email', email);
+        }
+
+        function clearAdminSession() {
+            localStorage.removeItem(ADMIN_SESSION_KEY);
+            localStorage.removeItem('sv_admin_email');
+        }
+
+        // Si ya hay sesión iniciada, redirigir
+        firebase.auth().onAuthStateChanged((user) => {
+            if (user) {
+                redirectUser(user.uid);
+            }
+        });
+
+        loginForm.addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const email = emailInput.value.trim();
+            const pass = passInput.value;
+
+            btnLogin.disabled = true;
+            btnLogin.innerText = "Verificando...";
+            errorDiv.style.display = 'none';
+
+            if (email === ADMIN_EMAIL && pass === ADMIN_PASSWORD) {
+                setAdminSession(email);
+                window.location.href = 'admin.html';
+                return;
+            }
+
+            try {
+                const userCredential = await firebase.auth().signInWithEmailAndPassword(email, pass);
+                clearAdminSession();
+                // El onAuthStateChanged atrapará esto y llamará a redirectUser, pero por seguridad lo llamamos también aquí
+                redirectUser(userCredential.user.uid);
+            } catch (err) {
+                console.error(err);
+                errorDiv.innerText = "Correo o contraseña incorrectos.";
+                errorDiv.style.display = 'block';
+                btnLogin.disabled = false;
+                btnLogin.innerText = "Ingresar";
+            }
+        });
+
+        async function redirectUser(uid) {
+            try {
+                // Consultar a Firestore si este UID pertenece a un cliente
+                const snapshot = await db.collection('clientes').where('authUid', '==', uid).get();
+                if (!snapshot.empty) {
+                    // Es un cliente
+                    const doc = snapshot.docs[0];
+                    window.location.href = `cliente.html?id=${doc.id}`;
+                } else {
+                    // No está en clientes, asumimos que es Admin/Contador
+                    window.location.href = `admin.html`;
+                }
+            } catch (err) {
+                console.error("Error validando rol:", err);
+                errorDiv.innerText = "Error validando perfil. Avisa a soporte.";
+                errorDiv.style.display = 'block';
+                btnLogin.disabled = false;
+                btnLogin.innerText = "Ingresar";
+            }
+        }
+    </script>
+</body>
+</html>

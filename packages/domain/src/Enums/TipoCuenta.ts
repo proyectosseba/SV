@@ -1,0 +1,8 @@
+export enum TipoCuenta {
+  TITULO = 'TITULO',
+  GRUPO = 'GRUPO',
+  SUBGRUPO = 'SUBGRUPO',
+  CUENTA = 'CUENTA',
+  SUBCUENTA = 'SUBCUENTA',
+  AUXILIAR = 'AUXILIAR'
+}

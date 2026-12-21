@@ -1,0 +1,2029 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>SV Contabilidades | Portal Administrador</title>
+    <!-- Bootstrap CSS -->
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.8/dist/css/bootstrap.min.css" rel="stylesheet" integrity="sha384-sRIl4kxILFvY47J16cr9ZwB07vP4J8+LH7qKQnuqkuIAvNWLzeN8tE5YBujZqJLB" crossorigin="anonymous">
+    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+    <!-- FontAwesome -->
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <style>
+        :root {
+            --color-primary: #02ba9c; /* Verde turquesa para admin */
+            --color-primary-hover: #04d9b6;
+            --color-secondary: #1a1a24;
+            --color-bg: #0f1219; /* Ms oscuro para admin */
+            --color-sidebar: #0a0c10;
+            --color-glass: rgba(255, 255, 255, 0.03);
+            --color-glass-border: rgba(255, 255, 255, 0.08);
+            --color-text-main: #f0f0f0;
+            --color-text-muted: #999;
+        }
+
+        * { box-sizing: border-box; }
+
+        .wrap-table td {
+            white-space: normal !important;
+            word-break: break-word;
+        }
+
+        .wrap-table .badge {
+            display: inline-block;
+            white-space: normal !important;
+            text-align: left;
+            word-break: break-word;
+            max-width: 100%;
+        }
+
+        select option {
+            background-color: var(--color-secondary);
+            color: var(--color-text-main);
+        }
+
+        body {
+            font-family: 'Plus Jakarta Sans', sans-serif;
+            background-color: var(--color-bg);
+            margin: 0; padding: 0; color: var(--color-text-main);
+            height: 100vh; overflow: hidden; display: flex;
+        }
+
+        .bg-glow {
+            position: fixed; top: -10%; left: 200px; width: 800px; height: 800px;
+            background: radial-gradient(circle, rgba(2,186,156,0.08) 0%, rgba(0,0,0,0) 60%);
+            border-radius: 50%; z-index: 0; pointer-events: none;
+        }
+
+        /* --- SIDEBAR --- */
+        .sidebar {
+            width: 260px; background-color: var(--color-sidebar); border-right: 1px solid var(--color-glass-border);
+            display: flex; flex-direction: column; z-index: 1040; transition: width 0.3s ease, transform 0.3s ease;
+        }
+        
+        .sidebar-minimized {
+            width: 75px;
+        }
+        .sidebar-minimized .sidebar-logo-container,
+        .sidebar-minimized .menu-label,
+        .sidebar-minimized .submenu-container {
+            display: none !important;
+        }
+        .sidebar-minimized .sidebar-header {
+            justify-content: center;
+            padding: 0;
+        }
+        .sidebar-minimized .menu-item {
+            justify-content: center;
+            padding: 12px 0;
+        }
+        .sidebar-minimized .menu-icon { margin: 0; font-size: 20px; }
+
+        @media (max-width: 991px) {
+            .sidebar {
+                position: fixed;
+                height: 100vh;
+                transform: translateX(-100%);
+            }
+            .sidebar.mobile-open {
+                transform: translateX(0);
+            }
+        }
+
+        .sidebar-overlay {
+            display: none; position: fixed; top: 0; left: 0; width: 100vw; height: 100vh;
+            background: rgba(0,0,0,0.6); z-index: 1030;
+        }
+        .sidebar-overlay.show { display: block; }
+
+        .sidebar-header { height: 70px; padding: 0 20px; display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--color-glass-border); white-space: nowrap; overflow: hidden; }
+        .sidebar-logo-container { display: flex; flex-direction: column; }
+        .sidebar-logo { font-size: 22px; font-weight: 800; color: white; margin: 0; letter-spacing: -0.5px; transition: font-size 0.2s ease;}
+        .sidebar-logo span { color: var(--color-primary); }
+        .sidebar-badge { font-size: 10px; font-weight: 700; background: rgba(2,186,156,0.2); color: #02ba9c; padding: 3px 8px; border-radius: 4px; align-self: flex-start; letter-spacing: 1px; display: inline-block; margin-top: 2px; transition: opacity 0.2s ease;}
+
+        .sidebar-menu { 
+            padding: 20px 10px; flex: 1; overflow-y: auto; overflow-x: hidden; display: flex; flex-direction: column; gap: 5px; 
+            scrollbar-width: none; /* Firefox */
+            -ms-overflow-style: none; /* IE/Edge */
+        }
+        .sidebar-menu::-webkit-scrollbar {
+            display: none; /* Chrome/Safari/Opera */
+        }
+        .menu-item { display: flex; align-items: center; gap: 12px; padding: 12px 15px; border-radius: 8px; color: var(--color-text-main); text-decoration: none; font-size: 14px; font-weight: 500; transition: all 0.2s ease; cursor: pointer; white-space: nowrap;}
+        .menu-item:hover { background: rgba(255,255,255,0.05); }
+        .menu-item.active { background: linear-gradient(90deg, rgba(2,186,156,0.2) 0%, rgba(2,186,156,0) 100%); border-left: 3px solid var(--color-primary); color: white; font-weight: 600; }
+        .menu-icon { font-size: 16px; opacity: 0.8; }
+        .menu-item.active .menu-icon { opacity: 1; }
+
+        /* --- MAIN CONTENT --- */
+        .main-wrapper { flex: 1; display: flex; flex-direction: column; position: relative; z-index: 1; min-width: 0; overflow-x: hidden; }
+        .topbar { height: 70px; background: rgba(15, 18, 25, 0.8); backdrop-filter: blur(10px); border-bottom: 1px solid var(--color-glass-border); display: flex; justify-content: space-between; align-items: center; padding: 0 30px; }
+        .topbar-title { font-size: 18px; font-weight: 600; margin: 0; }
+        .user-profile { display: flex; align-items: center; gap: 15px; }
+        .avatar { width: 35px; height: 35px; border-radius: 50%; background: var(--color-primary); display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 14px; color: black; }
+
+        .content-area { flex: 1; padding: 30px; overflow-y: auto; overflow-x: hidden; }
+        
+        .module-card { background: var(--color-glass); border: 1px solid var(--color-glass-border); border-radius: 12px; padding: 30px; box-shadow: 0 10px 30px rgba(0,0,0,0.2); display: flex; flex-direction: column; gap: 20px; max-width: 100%; overflow-x: auto; }
+        .module-header h2 { color: white; margin: 0 0 5px 0; font-size: 24px; font-weight: 700; }
+        .module-header p { color: var(--color-text-muted); margin: 0; font-size: 14px; }
+
+        .btn-primary { padding: 12px 24px; background-color: var(--color-primary); color: #000; border: none; border-radius: 6px; cursor: pointer; font-weight: 700; font-size: 14px; transition: all 0.2s ease; }
+        .btn-primary:hover { background-color: var(--color-primary-hover); transform: translateY(-1px); }
+        .btn-primary:disabled { opacity: 0.5; cursor: not-allowed; transform: none; }
+
+        .btn-secondary { padding: 8px 16px; background-color: rgba(255,255,255,0.05); color: white; border: 1px solid var(--color-glass-border); border-radius: 6px; cursor: pointer; font-weight: 600; font-size: 13px; transition: all 0.2s; }
+        .btn-secondary:hover { background-color: rgba(255,255,255,0.1); }
+
+        .table-container { flex: 1; overflow-x: auto; border: 1px solid var(--color-glass-border); background-color: rgba(0,0,0,0.3); border-radius: 10px; }
+        table { width: 100%; border-collapse: collapse; font-size: 13px; }
+        table th, table td { padding: 12px; text-align: left; border-bottom: 1px solid var(--color-glass-border); white-space: normal; word-break: normal; }
+        table th { background-color: rgba(255,255,255,0.02); color: #aaa; font-weight: 600; font-size: 11px; text-transform: uppercase; letter-spacing: 0.5px; white-space: nowrap; }
+        table tbody tr:hover { background: rgba(255,255,255,0.02); }
+
+        .badge { padding: 4px 8px; border-radius: 4px; font-size: 11px; font-weight: 700; }
+        .badge-warning { background: rgba(255,193,7,0.2); color: #ffc107; }
+        .badge-success { background: rgba(74,222,128,0.2); color: #4ade80; }
+
+        /* Estilos de las pestañas del detalle de cliente */
+        .tabs-container { display: flex; gap: 10px; border-bottom: 1px solid var(--color-glass-border); }
+        .tab-btn { padding: 12px 20px; cursor: pointer; color: var(--color-text-muted); font-size: 14px; font-weight: 600; border-bottom: 2px solid transparent; transition: all 0.3s; margin-bottom: -1px; }
+        .tab-btn.active { color: var(--color-primary); border-bottom: 2px solid var(--color-primary); }
+        .tab-btn:hover:not(.active) { color: white; }
+
+        /* KPIs */
+        .kpis { display: grid; grid-template-columns: repeat(3, 1fr); gap: 20px; margin-bottom: 20px; }
+        .kpi-box { background: rgba(255,255,255,0.03); border: 1px solid var(--color-glass-border); border-radius: 12px; padding: 20px; }
+        .kpi-title { font-size: 12px; color: #bbb; text-transform: uppercase; font-weight: 600; }
+        .kpi-value { font-size: 28px; font-weight: 800; color: white; margin-top: 5px; }
+
+        /* Notificaciones */
+        .notification-item { 
+            display: flex; gap: 15px; padding: 20px; 
+            background: rgba(255,255,255,0.02);
+            border: 1px solid rgba(255,255,255,0.04);
+            border-radius: 12px;
+            align-items: flex-start; cursor: pointer; 
+            transition: all 0.2s ease; 
+        }
+        .notification-item:hover { 
+            background: rgba(255,255,255,0.06) !important; 
+            border-color: rgba(255,255,255,0.1);
+            transform: translateY(-2px);
+            box-shadow: 0 6px 15px rgba(0,0,0,0.2);
+        }
+
+        /* ========== RESPONSIVE MÓVIL ========== */
+        @media (max-width: 991px) {
+            /* Eliminar scroll horizontal de raíz */
+            html { overflow-x: hidden; }
+            body { overflow-x: hidden !important; display: block !important; width: 100vw !important; max-width: 100vw !important; }
+            #app-content { display: flex !important; flex-direction: column !important; width: 100% !important; max-width: 100vw !important; overflow-x: hidden !important; }
+            .main-wrapper { width: 100% !important; min-width: 0 !important; max-width: 100vw !important; overflow-x: hidden !important; }
+            .content-area { padding: 20px 15px; overflow-x: hidden !important; width: 100% !important; box-sizing: border-box !important; }
+            .content-area * { max-width: 100% !important; box-sizing: border-box !important; }
+            .module-view { overflow-x: hidden !important; }
+            .table-container { max-width: calc(100vw - 30px) !important; overflow-x: auto !important; }
+
+            /* Forzar grids a 1 columna — doble estrategia */
+            .content-area [style*="grid-template-columns"] { grid-template-columns: 1fr !important; gap: 10px !important; }
+            .content-area div[style*="display: grid"] { grid-template-columns: 1fr !important; gap: 10px !important; }
+            .kpis { grid-template-columns: 1fr !important; gap: 10px; }
+            .kpi-value { font-size: 22px; }
+
+            /* Flex headers con botones: apilar vertical */
+            .content-area > .module-view > div[style*="justify-content"] { flex-wrap: wrap !important; }
+
+            .topbar { position: sticky; top: 0; z-index: 100; width: 100% !important; box-sizing: border-box !important; }
+            .topbar-title { font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 55vw; }
+            .module-card { padding: 20px 15px; }
+            .module-header h2 { font-size: 20px; word-break: break-word; white-space: normal; }
+            .copilot-trigger { bottom: 20px; right: 15px; padding: 10px 18px; font-size: 13px; }
+        }
+
+        @media (max-width: 576px) {
+            .topbar { height: 56px; padding: 0 10px; }
+            .topbar-title { font-size: 13px; max-width: 50vw; }
+            .content-area { padding: 12px 8px; }
+            .module-card { padding: 14px 10px; gap: 10px; border-radius: 10px; }
+            .module-header h2 { font-size: 17px; }
+            .module-header p { font-size: 12px; }
+
+            /* KPIs */
+            .kpi-box { padding: 15px; }
+            .kpi-value { font-size: 20px; }
+            .kpi-title { font-size: 11px; }
+
+            /* Tablas compactas */
+            table { font-size: 11px; }
+            table th, table td { padding: 8px 6px; }
+            .tabs-container { gap: 2px; overflow-x: auto; white-space: nowrap; scrollbar-width: none; }
+            .tabs-container::-webkit-scrollbar { display: none; }
+            .tab-btn { padding: 10px 12px; font-size: 12px; }
+
+            /* Botones */
+            .btn-primary { padding: 10px 16px; font-size: 13px; }
+            .btn-secondary { padding: 6px 12px; font-size: 12px; }
+
+            /* Avatar */
+            .avatar { width: 30px; height: 30px; font-size: 12px; }
+            .user-profile { gap: 8px; }
+
+            /* Notificaciones compactas */
+            .notification-item { padding: 14px; gap: 10px; }
+
+            /* Copilot flotante */
+            .copilot-trigger { bottom: 15px; right: 10px; padding: 8px 14px; font-size: 12px; border-radius: 40px; }
+
+            /* Modal */
+            .modal-content { padding: 20px 15px; margin: 10px; border-radius: 12px; max-width: 95vw; }
+        }
+
+        /* Switch Toggle */
+        .switch { position: relative; display: inline-block; width: 40px; height: 20px; }
+        .switch input { opacity: 0; width: 0; height: 0; }
+        .slider { position: absolute; cursor: pointer; top: 0; left: 0; right: 0; bottom: 0; background-color: rgba(255, 255, 255, 0.2); transition: .4s; border-radius: 20px; }
+        .slider:before { position: absolute; content: ""; height: 14px; width: 14px; left: 3px; bottom: 3px; background-color: white; transition: .4s; border-radius: 50%; }
+        input:checked + .slider { background-color: #3498db; }
+        input:checked + .slider:before { transform: translateX(20px); }
+    </style>
+</head>
+<body>
+    <div id="app-loader" style="position: fixed; top: 0; left: 0; width: 100vw; height: 100vh; display: flex; flex-direction: column; justify-content: center; align-items: center; background: #0a0a1a; z-index: 99999;">
+        <div style="font-size: 40px; color: #9c02ba; margin-bottom: 20px;">
+            <i class="fas fa-spinner fa-spin"></i>
+        </div>
+        <h2 style="color: white; font-weight: 800; font-size: 24px; margin: 0; letter-spacing: -0.5px;">SV<span style="color: #9c02ba;">Contabilidades</span></h2>
+        <p style="color: #8892b0; margin-top: 10px; font-size: 14px;">Iniciando tu entorno seguro...</p>
+    </div>
+
+    <div id="app-content" style="display: none; width: 100%; height: 100%;">
+    <div class="bg-glow"></div>
+    
+    <!-- Mobile Overlay -->
+    <div class="sidebar-overlay" id="sidebar-overlay" onclick="toggleSidebar()"></div>
+    
+    <aside class="sidebar" id="sidebar">
+        <div class="sidebar-header">
+            <div class="sidebar-logo-container">
+                <h1 class="sidebar-logo">SV<span>Contabilidades</span></h1>
+                <div class="sidebar-badge">PORTAL CONTADOR</div>
+            </div>
+            <button class="d-none d-lg-block" style="background: transparent; border: none; color: white; font-size: 20px; cursor: pointer; padding: 0;" onclick="toggleSidebar()">
+                <i class="fas fa-bars"></i>
+            </button>
+        </div>
+        
+        <nav class="sidebar-menu">
+            <!-- Menú Principal -->
+            <a class="menu-item active" data-view="view-dashboard" onclick="switchView('view-dashboard')" title="Dashboard">
+                <i class="fas fa-home menu-icon"></i> <span class="menu-label">Dashboard</span>
+            </a>
+            <a class="menu-item" data-view="view-alertas" onclick="switchView('view-alertas')" title="Centro de Alertas">
+                <i class="far fa-bell menu-icon"></i> <span class="menu-label">Centro de Alertas</span>
+            </a>
+            <a class="menu-item" data-view="view-calendario" onclick="switchView('view-calendario')" title="Calendario Tributario">
+                <i class="fas fa-calendar-alt menu-icon"></i> <span class="menu-label">Calendario Tributario</span>
+            </a>
+
+            <!-- Módulos (Agrupados) -->
+            <div style="display: flex; flex-direction: column;">
+                <a class="menu-item" onclick="toggleSubmenu('submenu-modulos')" title="Módulos">
+                    <i class="fas fa-layer-group menu-icon"></i> <span class="menu-label">Módulos</span>
+                </a>
+                <div id="submenu-modulos" class="submenu-container" style="display: flex; flex-direction: column; padding-top: 5px;">
+                    <a class="menu-item" data-view="view-conciliacion" onclick="switchView('view-conciliacion')" style="padding-left: 45px; font-size: 13px; color: #888; margin-top: 0;" title="Tesorería">
+                        <i class="fas fa-angle-right menu-icon" style="font-size: 14px;"></i> <span class="menu-label">Tesorería</span>
+                    </a>
+                    <a class="menu-item" data-view="view-rcv-global" onclick="switchView('view-rcv-global')" style="padding-left: 45px; font-size: 13px; color: #888; margin-top: 0;" title="Compras y Ventas">
+                        <i class="fas fa-angle-right menu-icon" style="font-size: 14px;"></i> <span class="menu-label">Compras y Ventas</span>
+                    </a>
+                    <a class="menu-item" data-view="view-contabilidad-global" onclick="switchView('view-contabilidad-global')" style="padding-left: 45px; font-size: 13px; color: #888; margin-top: 0;" title="Contabilidad">
+                        <i class="fas fa-angle-right menu-icon" style="font-size: 14px;"></i> <span class="menu-label">Contabilidad</span>
+                    </a>
+                    <a class="menu-item" data-view="view-remuneraciones" onclick="switchView('view-remuneraciones')" style="padding-left: 45px; font-size: 13px; color: #888; margin-top: 0;" title="Remuneraciones">
+                        <i class="fas fa-angle-right menu-icon" style="font-size: 14px;"></i> <span class="menu-label">Remuneraciones</span>
+                    </a>
+                </div>
+            </div>
+            
+            <!-- Directorio de Clientes -->
+            <div style="display: flex; flex-direction: column;">
+                <a class="menu-item" onclick="toggleSubmenu('submenu-clientes')" title="Clientes">
+                    <i class="fas fa-users menu-icon"></i> <span class="menu-label">Clientes</span>
+                </a>
+                <div id="submenu-clientes" class="submenu-container" style="display: flex; flex-direction: column; padding-top: 5px;">
+                    <a class="menu-item" data-view="view-directorio" onclick="switchView('view-directorio')" style="padding-left: 45px; font-size: 13px; color: #888; margin-top: 0;" title="Directorio">
+                        <i class="fas fa-angle-right menu-icon" style="font-size: 14px;"></i> <span class="menu-label">Directorio</span>
+                    </a>
+                    <a class="menu-item" onclick="document.getElementById('modal-add-client').style.display='flex'" style="padding-left: 45px; font-size: 13px; color: #888; margin-top: 0;" title="Agregar Cliente">
+                        <i class="fas fa-plus menu-icon" style="font-size: 12px;"></i> <span class="menu-label">Agregar Cliente</span>
+                    </a>
+                </div>
+            </div>
+
+            <!-- Gestión Documental -->
+            <div style="display: flex; flex-direction: column;">
+                <a class="menu-item" data-view="view-documental" onclick="toggleSubmenu('submenu-documental'); switchView('view-documental')" title="Gestión Documental">
+                    <i class="fas fa-folder-open menu-icon"></i> <span class="menu-label">Gestión Documental</span>
+                </a>
+                <div id="submenu-documental" class="submenu-container" style="display: none; flex-direction: column; padding-top: 5px;">
+                    <a class="menu-item" data-view="view-bandeja" onclick="switchView('view-bandeja')" style="padding-left: 45px; font-size: 13px; color: #888; margin-top: 0;" title="Bandeja Pendientes">
+                        <i class="fas fa-angle-right menu-icon" style="font-size: 14px;"></i> <span class="menu-label">Bandeja Pendientes</span>
+                    </a>
+                </div>
+            </div>
+            
+            <!-- Administración del Estudio -->
+            <a class="menu-item" data-view="view-reportes" onclick="switchView('view-reportes')" title="Reportes Generales">
+                <i class="fas fa-chart-line menu-icon"></i> <span class="menu-label">Reportes Generales</span>
+            </a>
+            <a class="menu-item" data-view="view-mi-negocio" onclick="switchView('view-mi-negocio')" title="Mi negocio">
+                <i class="fas fa-briefcase menu-icon"></i> <span class="menu-label">Mi negocio</span>
+            </a>
+            <a class="menu-item" data-view="view-configuracion" onclick="switchView('view-configuracion')" title="Configuración">
+                <i class="fas fa-cog menu-icon"></i> <span class="menu-label">Configuración</span>
+            </a>
+        </nav>
+    </aside>
+
+    <main class="main-wrapper">
+        <header class="topbar">
+            <div style="display: flex; align-items: center; gap: 15px;">
+                <button class="d-lg-none" style="background: transparent; border: none; color: white; font-size: 20px; cursor: pointer; padding: 0;" onclick="toggleSidebar()">
+                    <i class="fas fa-bars"></i>
+                </button>
+                <h2 class="topbar-title" id="topbar-title">Gestión Central</h2>
+            </div>
+            <div class="user-profile" style="display: flex; align-items: center; gap: 15px;">
+                <button onclick="switchView('view-alertas')" style="background: transparent; border: none; color: white; cursor: pointer; font-size: 18px; padding: 5px; position: relative;" title="Alertas" onmouseover="this.style.color='#3498db'" onmouseout="this.style.color='white'">
+                    <i class="far fa-bell"></i>
+                    <span style="position: absolute; top: 0; right: 0; background: #ff6b6b; color: white; font-size: 10px; border-radius: 50%; padding: 2px 5px; font-weight: bold;">4</span>
+                </button>
+                <div class="avatar">SE</div>
+                <button onclick="logout()" style="background: transparent; border: none; color: #ff6b6b; cursor: pointer; font-size: 18px; padding: 5px; transition: color 0.2s;" title="Cerrar sesión" onmouseover="this.style.color='#dc3545'" onmouseout="this.style.color='#ff6b6b'">
+                    <i class="fas fa-sign-out-alt"></i>
+                </button>
+            </div>
+        </header>
+
+        <div class="content-area">
+            
+            <!-- VISTA: GESTIÓN CENTRAL (TAREAS) -->
+            <div id="view-gestion-central" class="module-view">
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px;">
+                    <div>
+                        <h2 style="margin: 0; font-size: 24px;">Gestión Central</h2>
+                        <p style="margin: 5px 0 0 0; color: var(--color-text-muted); font-size: 14px;">Bandeja de entrada operativa: Haz clic en una tarea para ver qué clientes la requieren.</p>
+                    </div>
+                </div>
+
+                <!-- DASHBOARD DE TAREAS -->
+                <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 15px; margin-bottom: 20px;">
+                    <!-- Card Tesorería -->
+                    <div id="card-task-tesoreria" class="module-card" style="cursor: pointer; transition: transform 0.2s; background: rgba(255,193,7,0.05); border-color: rgba(255,193,7,0.2);">
+                        <h3 style="margin: 0 0 5px 0; font-size: 15px; color: #ffc107;">💰 Tesorería (Conciliación)</h3>
+                        <div style="font-size: 24px; font-weight: 800; color: var(--color-text-main);"><span id="count-tesoreria">0</span> <span style="font-size: 14px; font-weight: normal; color: var(--color-text-muted);">Clientes pendientes</span></div>
+                    </div>
+                    <!-- Card Impuestos -->
+                    <div id="card-task-impuestos" class="module-card" style="cursor: pointer; transition: transform 0.2s; background: rgba(255,193,7,0.05); border-color: rgba(255,193,7,0.2);">
+                        <h3 style="margin: 0 0 5px 0; font-size: 15px; color: #ffc107;">📄 Impuestos (F29)</h3>
+                        <div style="font-size: 24px; font-weight: 800; color: var(--color-text-main);"><span id="count-impuestos">0</span> <span style="font-size: 14px; font-weight: normal; color: var(--color-text-muted);">Clientes pendientes</span></div>
+                    </div>
+                    <!-- Card Remuneraciones -->
+                    <div id="card-task-remuneraciones" class="module-card" style="cursor: pointer; transition: transform 0.2s; background: rgba(255,193,7,0.05); border-color: rgba(255,193,7,0.2);">
+                        <h3 style="margin: 0 0 5px 0; font-size: 15px; color: #ffc107;">👥 Remuneraciones</h3>
+                        <div style="font-size: 24px; font-weight: 800; color: var(--color-text-main);"><span id="count-remuneraciones">0</span> <span style="font-size: 14px; font-weight: normal; color: var(--color-text-muted);">Clientes pendientes</span></div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- VISTA: DIRECTORIO DE CLIENTES -->
+            <div id="view-directorio" class="module-view" style="display: none;">
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px;">
+                    <div>
+                        <h2 style="margin: 0; font-size: 24px;">Directorio de Clientes</h2>
+                        <p style="margin: 5px 0 0 0; color: var(--color-text-muted); font-size: 14px;">Administra la cartera de clientes de tu estudio.</p>
+                    </div>
+                    <div style="display: flex; gap: 10px;">
+                        <button id="btn-refresh-clientes" class="btn-secondary" style="padding: 10px 20px; font-size: 13px;">Actualizar Lista</button>
+                        <button id="btn-new-client" class="btn-primary" style="padding: 10px 20px; font-size: 13px;" onclick="document.getElementById('modal-add-client').style.display='flex'">+ Nuevo Cliente</button>
+                    </div>
+                </div>
+
+                <!-- FILTRO ACTIVO -->
+                <div id="filter-indicator" style="display: none; justify-content: space-between; align-items: center; background: rgba(156,2,186,0.1); border: 1px solid var(--color-primary); border-radius: 8px; padding: 10px 15px; margin-bottom: 20px;">
+                    <div style="font-weight: 600; color: var(--color-primary);" id="filter-text">Viendo: Todos los clientes</div>
+                    <button id="btn-clear-filter" class="btn-secondary" style="padding: 5px 10px; font-size: 12px;">Quitar Filtro</button>
+                </div>
+
+                <div class="module-card">
+                    <div class="table-container">
+                        <table>
+                            <thead>
+                                <tr>
+                                    <th>CLIENTE (RUT)</th>
+                                    <th>ESTADO GENERAL</th>
+                                    <th>MÓDULOS Y ALERTAS</th>
+                                    <th>ACCIÓN</th>
+                                </tr>
+                            </thead>
+                            <tbody id="table-clientes-body">
+                                <tr><td colspan="5" style="text-align:center; padding: 20px;">Cargando clientes...</td></tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+
+            <!-- VISTA: DETALLE DE CLIENTE (LA COCINA) -->
+            <div id="view-client-detail" class="module-view" style="display: none;">
+                <!-- Botón Volver -->
+                <button class="btn-secondary" onclick="switchView('view-directorio')" style="margin-bottom: 20px; background: transparent; border: none; padding: 0; color: #888; font-size: 14px; font-weight: 500;">
+                    ← Directorio de clientes
+                </button>
+
+                <!-- Header Fijo del Cliente -->
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px;">
+                    <h2 style="margin: 0; font-size: 28px; font-weight: 700;">
+                        <span id="detail-rut">76.123.456-7</span> — <span id="detail-nombre">Repuestos Pérez</span>
+                    </h2>
+                    <span class="badge" style="background: rgba(184, 134, 11, 0.2); color: #daa520; padding: 6px 12px; font-size: 13px;">Requiere acción</span>
+                </div>
+
+
+                <div id="tab-content-perfil" class="client-tab-content">
+                    
+                    <!-- Sub-menú de configuración -->
+                    <div style="display: flex; gap: 20px; margin-bottom: 30px; padding-bottom: 15px; overflow-x: auto; white-space: nowrap; scrollbar-width: none;">
+                        <button class="btn-secondary" style="background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.2); color: white; padding: 8px 16px; border-radius: 8px; display: flex; align-items: center; gap: 8px; font-weight: 600;">
+                            <i class="fas fa-id-card"></i> Datos generales
+                        </button>
+                        <button class="btn-secondary" style="background: transparent; border: none; color: #888; padding: 8px 16px; display: flex; align-items: center; gap: 8px; font-weight: 500;">
+                            <i class="fas fa-file-invoice-dollar"></i> Régimen tributario
+                        </button>
+                        <button class="btn-secondary" style="background: transparent; border: none; color: #888; padding: 8px 16px; display: flex; align-items: center; gap: 8px; font-weight: 500;">
+                            <i class="fas fa-users"></i> Trabajadores
+                        </button>
+                        <button class="btn-secondary" style="background: transparent; border: none; color: #888; padding: 8px 16px; display: flex; align-items: center; gap: 8px; font-weight: 500;">
+                            <i class="fas fa-file-contract"></i> Plan y contrato
+                        </button>
+                        <button class="btn-secondary" style="background: transparent; border: none; color: #888; padding: 8px 16px; display: flex; align-items: center; gap: 8px; font-weight: 500;">
+                            <i class="fas fa-key"></i> Accesos
+                        </button>
+                    </div>
+
+                    <!-- Tarjetas de Datos Generales -->
+                    <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 20px; margin-bottom: 40px;">
+                        <div style="background: rgba(255,255,255,0.03); border-radius: 8px; padding: 20px;">
+                            <div style="color: #888; font-size: 13px; margin-bottom: 5px;">Razón social</div>
+                            <div style="color: white; font-size: 18px; font-weight: 600;">Repuestos Pérez E.I.R.L.</div>
+                        </div>
+                        <div style="background: rgba(255,255,255,0.03); border-radius: 8px; padding: 20px;">
+                            <div style="color: #888; font-size: 13px; margin-bottom: 5px;">RUT</div>
+                            <div style="color: white; font-size: 18px; font-weight: 600;">76.123.456-7</div>
+                        </div>
+                        <div style="background: rgba(255,255,255,0.03); border-radius: 8px; padding: 20px;">
+                            <div style="color: #888; font-size: 13px; margin-bottom: 5px;">Giro</div>
+                            <div style="color: white; font-size: 18px; font-weight: 600;">Venta de repuestos y accesorios para autos</div>
+                        </div>
+                        <div style="background: rgba(255,255,255,0.03); border-radius: 8px; padding: 20px;">
+                            <div style="color: #888; font-size: 13px; margin-bottom: 5px;">Dirección</div>
+                            <div style="color: white; font-size: 18px; font-weight: 600;">Av. Pajaritos 3210, Maipú</div>
+                        </div>
+                        <div style="background: rgba(255,255,255,0.03); border-radius: 8px; padding: 20px;">
+                            <div style="color: #888; font-size: 13px; margin-bottom: 5px;">Régimen tributario</div>
+                            <div style="color: white; font-size: 18px; font-weight: 600;">Pro Pyme General</div>
+                        </div>
+                        <div style="background: rgba(255,255,255,0.03); border-radius: 8px; padding: 20px;">
+                            <div style="color: #888; font-size: 13px; margin-bottom: 5px;">Afecto a IVA</div>
+                            <div style="color: white; font-size: 18px; font-weight: 600;">Sí</div>
+                        </div>
+                    </div>
+
+                    <!-- Plan Contratado -->
+                    <div style="margin-bottom: 40px;">
+                        <h3 style="margin: 0 0 15px 0; font-size: 18px; font-weight: 600;">Plan contratado</h3>
+                        <div style="background: rgba(255,255,255,0.03); border-radius: 8px; padding: 25px; display: flex; flex-wrap: wrap; gap: 15px; justify-content: space-between; align-items: center;">
+                            <div>
+                                <div style="color: white; font-size: 18px; font-weight: 600; margin-bottom: 5px;">Plan base — F29, conciliación bancaria, remuneraciones (1 trabajador)</div>
+                                <div style="color: #888; font-size: 14px;">Inicio: 1 jun 2026 · Cobro mensual da 5</div>
+                            </div>
+                            <div style="color: white; font-size: 24px; font-weight: 700;">$45.990</div>
+                        </div>
+                    </div>
+
+                    <!-- Trabajadores -->
+                    <div>
+                        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 15px;">
+                            <h3 style="margin: 0; font-size: 18px; font-weight: 600;">Trabajadores</h3>
+                            <button class="btn-secondary" style="background: transparent; border: 1px solid #555; padding: 6px 12px; border-radius: 8px; color: white; display: flex; align-items: center; gap: 8px;">
+                                + Agregar
+                            </button>
+                        </div>
+                        <div style="background: rgba(255,255,255,0.03); border-radius: 8px; padding: 15px 20px; display: flex; justify-content: space-between; align-items: center;">
+                            <div style="color: white; font-weight: 600;">Juan Pérez Soto</div>
+                            <div style="color: #888;">Contrato indefinido</div>
+                            <span class="badge" style="background: rgba(74, 222, 128, 0.1); color: #4ade80; border: none; padding: 4px 10px; border-radius: 4px; font-size: 12px; font-weight: 500;">Cotizaciones al da</span>
+                        </div>
+                    </div>
+
+                </div>
+
+
+
+            </div>
+
+            <!-- VISTA: CONCILIACIÓN BANCARIA (ADMIN GLOBAL) -->
+            <div id="view-conciliacion" class="module-view" style="display: none;">
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px;">
+                    <div>
+                        <h2 style="margin: 0; font-size: 24px;">Tesorería y Conciliación Bancaria</h2>
+                        <p style="margin: 5px 0 0 0; color: var(--color-text-muted); font-size: 14px;">Ingresa el RUT del cliente y sube la cartola para gestionar su tesorería y conciliar.</p>
+                    </div>
+                </div>
+
+                <div style="background: rgba(0,0,0,0.3); border: 1px solid var(--color-glass-border); border-radius: 10px; padding: 20px; margin-bottom: 20px;">
+                    <div style="display: grid; grid-template-columns: repeat(2, 1fr); gap: 15px; margin-bottom: 15px;">
+                        <div class="context-group">
+                            <label style="color:#aaa; font-size: 12px; display:block; margin-bottom:5px;">RUT Cliente</label>
+                            <select id="admin-conciliacion-rut" style="background: rgba(0,0,0,0.5); border: 1px solid var(--color-glass-border); padding: 12px; color: white; border-radius: 8px; width: 100%; font-size: 16px;">
+                                <option value="">Seleccione un cliente...</option>
+                            </select>
+                        </div>
+                        <div class="context-group">
+                            <label style="color:#aaa; font-size: 12px; display:block; margin-bottom:5px;">Acción</label>
+                            <button class="btn-primary" style="padding: 12px; width: 100%;" onclick="loadGlobalConciliacion()">Cargar Cliente</button>
+                        </div>
+                    </div>
+                </div>
+
+                <div id="global-conciliacion-content" style="display: none;">
+                    
+                    <!-- KPIs Tesorería -->
+                    <div class="kpis" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 15px; margin-bottom: 30px;">
+                        <div class="kpi-box" style="background: rgba(255,255,255,0.03); border-color: rgba(255,255,255,0.05);">
+                            <div class="kpi-title" style="color: #aaa;">Cuentas bancarias</div>
+                            <div class="kpi-value" style="color: white; font-size: 24px;">1</div>
+                        </div>
+                        <div class="kpi-box" style="background: rgba(255,255,255,0.03); border-color: rgba(255,255,255,0.05);">
+                            <div class="kpi-title" style="color: #aaa;">Movimientos del mes</div>
+                            <div class="kpi-value" style="color: white; font-size: 24px;">0</div>
+                        </div>
+                        <div class="kpi-box" style="background: rgba(74,222,128,0.05); border-color: rgba(74,222,128,0.2);">
+                            <div class="kpi-title" style="color: #4ade80;">Conciliados</div>
+                            <div class="kpi-value" style="color: #4ade80; font-size: 24px;">0</div>
+                        </div>
+                        <div class="kpi-box" style="background: rgba(184, 134, 11, 0.05); border-color: rgba(184, 134, 11, 0.3);">
+                            <div class="kpi-title" style="color: #daa520;">Sin conciliar</div>
+                            <div class="kpi-value" style="color: #daa520; font-size: 24px;">0</div>
+                        </div>
+                    </div>
+
+                    <!-- Carga de Cartola -->
+                    <div class="module-card" style="margin-bottom: 20px;">
+                        <h4 style="margin-top: 0;">Subir Cartola Bancaria</h4>
+                        <div id="global-drop-zone-cartola" style="border: 2px dashed rgba(156,2,186,0.5); border-radius: 8px; padding: 20px; text-align: center; background: rgba(156,2,186,0.05); cursor: pointer; transition: all 0.3s ease;">
+                            <div style="font-size: 24px; margin-bottom: 5px;">🤖📥</div>
+                            <div style="font-weight: 600; font-size: 14px; color: white;">Arrastra la Cartola aquí para procesarla con el Motor IA</div>
+                            <div style="font-size: 12px; color: #aaa; margin-top: 5px;">Soporta archivos Excel (.xlsx) o CSV</div>
+                            <input type="file" id="global-file-upload-cartola" accept=".csv, .xlsx, .xls" style="display: none;">
+                        </div>
+                        
+                        <!-- Contenedor de Previsualización -->
+                        <div id="admin-cartola-preview-container" style="display: none; margin-top: 20px;">
+                            <h4 style="color: #4ade80; margin-bottom: 10px;">Vista Previa de Cartola</h4>
+                            <div class="table-container" style="max-height: 250px; overflow-y: auto;">
+                                <table style="width: 100%;">
+                                    <thead>
+                                        <tr>
+                                            <th style="color: #888;">Fecha</th>
+                                            <th style="color: #888;">Descripción</th>
+                                            <th style="color: #888; text-align: right;">Cargo</th>
+                                            <th style="color: #888; text-align: right;">Abono</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody id="admin-table-cartola-preview-body">
+                                    </tbody>
+                                </table>
+                            </div>
+                            <div style="text-align: right; margin-top: 15px;">
+                                <button id="btn-global-execute-match" class="btn-primary" onclick="executeGlobalReconciliation()" disabled>Aprobar y Conciliar</button>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Tabla de Resultados IA -->
+                    <div class="module-card" style="background: rgba(255,255,255,0.02); border-color: rgba(255,255,255,0.05); padding: 20px;">
+                        <h3 style="margin: 0 0 15px 0; font-size: 18px; color: white;">Movimientos sin conciliar / Matches propuestos</h3>
+                        <div class="table-container" style="background: transparent; border: none; max-height: 450px; overflow-y: auto; overflow-x: hidden;">
+                            <table class="wrap-table" style="width: 100%; table-layout: fixed;">
+                                <thead>
+                                    <tr>
+                                        <th style="position: sticky; top: 0; background: #1a1a24; z-index: 10; color: #888; font-weight: 500; width: 80px;">Fecha</th>
+                                        <th style="position: sticky; top: 0; background: #1a1a24; z-index: 10; color: #888; font-weight: 500; width: 30%;">Glosa banco</th>
+                                        <th style="position: sticky; top: 0; background: #1a1a24; z-index: 10; color: #888; font-weight: 500; text-align: right; width: 90px;">Monto</th>
+                                        <th style="position: sticky; top: 0; background: #1a1a24; z-index: 10; color: #888; font-weight: 500; width: 35%;">Posible match</th>
+                                        <th style="position: sticky; top: 0; background: #1a1a24; z-index: 10; width: 90px;"></th>
+                                    </tr>
+                                </thead>
+                                <tbody id="global-table-reconciliation-body">
+                                    <tr><td colspan="5" style="text-align:center; color: #888; padding: 20px;">Cargando...</td></tr>
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- VISTA: REGISTRO DE COMPRAS Y VENTAS (ADMIN GLOBAL) -->
+            <div id="view-rcv-global" class="module-view" style="display: none;">
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px;">
+                    <div>
+                        <h2 style="margin: 0; font-size: 24px;">Registro de Compras y Ventas</h2>
+                        <p style="margin: 5px 0 0 0; color: var(--color-text-muted); font-size: 14px;">Ingresa y revisa las facturas de ventas y compras de los clientes.</p>
+                    </div>
+                </div>
+
+                <div style="background: rgba(0,0,0,0.3); border: 1px solid var(--color-glass-border); border-radius: 10px; padding: 20px; margin-bottom: 20px;">
+                    <div style="display: grid; grid-template-columns: repeat(2, 1fr); gap: 15px;">
+                        <div class="context-group">
+                            <label style="color:#aaa; font-size: 12px; display:block; margin-bottom:5px;">RUT Cliente</label>
+                            <select id="admin-rcv-rut" style="background: rgba(0,0,0,0.5); border: 1px solid var(--color-glass-border); padding: 12px; color: white; border-radius: 8px; width: 100%; font-size: 16px;" onchange="loadGlobalInvoicesData()">
+                                <option value="">Seleccione un cliente...</option>
+                            </select>
+                        </div>
+                    </div>
+                </div>
+
+                <div id="global-rcv-content" style="display: none;">
+                    <!-- Subtabs for Ventas and Compras -->
+                    <div style="display: flex; gap: 10px; margin-bottom: 20px; border-bottom: 1px solid var(--color-glass-border); padding-bottom: 15px;">
+                        <div class="tab-pill global-rcv-tab-btn active" onclick="switchGlobalRcvTab('ventas')" style="background: rgba(156,2,186, 0.15); border: 1px solid rgba(156,2,186, 0.4); color: #c432f5; padding: 6px 14px; border-radius: 6px; font-size: 13px; font-weight: 600; cursor: pointer;">
+                            Ventas
+                        </div>
+                        <div class="tab-pill global-rcv-tab-btn" onclick="switchGlobalRcvTab('compras')" style="background: rgba(255, 255, 255, 0.05); border: 1px solid transparent; color: #888; padding: 6px 14px; border-radius: 6px; font-size: 13px; font-weight: 600; cursor: pointer;">
+                            Compras
+                        </div>
+                        <div class="tab-pill global-rcv-tab-btn" onclick="switchGlobalRcvTab('conciliacion')" style="background: rgba(255, 255, 255, 0.05); border: 1px solid transparent; color: #888; padding: 6px 14px; border-radius: 6px; font-size: 13px; font-weight: 600; cursor: pointer;">
+                            Conciliación SII
+                        </div>
+                    </div>
+
+                    <!-- VENTAS SUBTAB -->
+                    <div id="global-rcv-ventas-content">
+                        <!-- Módulo Rápido: Ingresar Facturas de Venta -->
+                        <div class="module-card" style="margin-bottom: 20px; border-left: 4px solid #4ade80; display: flex; justify-content: space-between; align-items: center;">
+                            <div>
+                                <h4 style="margin-top: 0; color: #4ade80;">Gestión de Documentos de Venta</h4>
+                                <p style="margin: 0; color: #aaa; font-size: 13px;">Agrega facturas manualmente o importa el archivo CSV del SII.</p>
+                            </div>
+                            <div style="display: flex; gap: 10px;">
+                                <button class="btn-success" style="padding: 8px 15px;" onclick="openManualDteModal('VENTA')">Ingreso Manual</button>
+                                <label class="btn-secondary" style="padding: 8px 15px; cursor: pointer; border-color: #4ade80; color: #4ade80;">
+                                    Importar CSV SII
+                                    <input type="file" accept=".csv" style="display: none;" onchange="importarCsvSII(event, 'venta')">
+                                </label>
+                            </div>
+                        </div>
+
+                        <!-- Tabla de Facturas de Venta -->
+                        <div class="module-card" style="background: rgba(255,255,255,0.02); border-color: rgba(255,255,255,0.05); padding: 20px;">
+                            <div style="margin-bottom: 15px;">
+                                <h3 style="margin: 0; font-size: 16px; color: white;">Registro de Ventas</h3>
+                            </div>
+                            <div style="display: flex; gap: 10px; margin-bottom: 15px; padding-bottom: 15px; border-bottom: 1px solid rgba(255,255,255,0.05);">
+                                <input type="text" placeholder="Filtrar Tipo DTE..." class="col-filter" data-col="0" style="flex: 1; padding: 8px 12px; font-size: 13px; background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.2); color: white; border-radius: 4px;">
+                                <input type="text" placeholder="Filtrar Folio..." class="col-filter" data-col="1" style="flex: 1; padding: 8px 12px; font-size: 13px; background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.2); color: white; border-radius: 4px;">
+                                <input type="text" placeholder="Filtrar Cliente..." class="col-filter" data-col="2" style="flex: 1; padding: 8px 12px; font-size: 13px; background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.2); color: white; border-radius: 4px;">
+                                <input type="text" placeholder="Filtrar Monto..." class="col-filter" data-col="3" style="flex: 1; padding: 8px 12px; font-size: 13px; background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.2); color: white; border-radius: 4px;">
+                                <input type="text" placeholder="Filtrar Estado..." class="col-filter" data-col="4" style="flex: 1; padding: 8px 12px; font-size: 13px; background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.2); color: white; border-radius: 4px;">
+                            </div>
+                            <div class="table-container" style="background: transparent; border: none; min-height: 400px; overflow-y: auto;">
+                                <table style="width: 100%;">
+                                    <thead>
+                                        <tr>
+                                            <th style="color: #888;">Tipo DTE</th>
+                                            <th style="color: #888;">Folio</th>
+                                            <th style="color: #888;">Cliente</th>
+                                            <th style="color: #888; text-align: right;">Total</th>
+                                            <th style="color: #888;">Estado</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody id="global-table-ventas-body">
+                                        <tr><td colspan="5" style="text-align:center; color: #888; padding: 20px;">Cargando...</td></tr>
+                                    </tbody>
+                                </table>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- COMPRAS SUBTAB -->
+                    <div id="global-rcv-compras-content" style="display: none;">
+                        <!-- Módulo Rápido: Ingresar Facturas de Compra -->
+                        <div class="module-card" style="margin-bottom: 20px; border-left: 4px solid #ffc107; display: flex; justify-content: space-between; align-items: center;">
+                            <div>
+                                <h4 style="margin-top: 0; color: #ffc107;">Gestión de Documentos de Compra</h4>
+                                <p style="margin: 0; color: #aaa; font-size: 13px;">Agrega facturas manualmente o importa el archivo CSV del SII.</p>
+                            </div>
+                            <div style="display: flex; gap: 10px;">
+                                <button class="btn-warning" style="padding: 8px 15px; border: none; font-weight: 600; border-radius: 4px;" onclick="openManualDteModal('COMPRA')">Ingreso Manual</button>
+                                <label class="btn-secondary" style="padding: 8px 15px; cursor: pointer; border-color: #ffc107; color: #ffc107;">
+                                    Importar CSV SII
+                                    <input type="file" accept=".csv" style="display: none;" onchange="importarCsvSII(event, 'compra')">
+                                </label>
+                            </div>
+                        </div>
+
+                        <!-- Tabla de Facturas de Compra -->
+                        <div class="module-card" style="background: rgba(255,255,255,0.02); border-color: rgba(255,255,255,0.05); padding: 20px;">
+                            <div style="margin-bottom: 15px;">
+                                <h3 style="margin: 0; font-size: 16px; color: white;">Registro de Compras</h3>
+                            </div>
+                            <div style="display: flex; gap: 10px; margin-bottom: 15px; padding-bottom: 15px; border-bottom: 1px solid rgba(255,255,255,0.05);">
+                                <input type="text" placeholder="Filtrar Tipo DTE..." class="col-filter-compra" data-col="0" style="flex: 1; padding: 8px 12px; font-size: 13px; background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.2); color: white; border-radius: 4px;">
+                                <input type="text" placeholder="Filtrar Folio..." class="col-filter-compra" data-col="1" style="flex: 1; padding: 8px 12px; font-size: 13px; background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.2); color: white; border-radius: 4px;">
+                                <input type="text" placeholder="Filtrar Proveedor..." class="col-filter-compra" data-col="2" style="flex: 1; padding: 8px 12px; font-size: 13px; background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.2); color: white; border-radius: 4px;">
+                                <input type="text" placeholder="Filtrar Monto..." class="col-filter-compra" data-col="3" style="flex: 1; padding: 8px 12px; font-size: 13px; background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.2); color: white; border-radius: 4px;">
+                                <input type="text" placeholder="Filtrar Estado..." class="col-filter-compra" data-col="4" style="flex: 1; padding: 8px 12px; font-size: 13px; background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.2); color: white; border-radius: 4px;">
+                            </div>
+                            <div class="table-container" style="background: transparent; border: none; min-height: 400px; overflow-y: auto;">
+                                <table style="width: 100%;">
+                                    <thead>
+                                        <tr>
+                                            <th style="color: #888;">Tipo DTE</th>
+                                            <th style="color: #888;">Folio</th>
+                                            <th style="color: #888;">Proveedor</th>
+                                            <th style="color: #888; text-align: right;">Total</th>
+                                            <th style="color: #888;">Estado</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody id="global-table-compras-body">
+                                        <tr><td colspan="5" style="text-align:center; color: #888; padding: 20px;">Cargando...</td></tr>
+                                    </tbody>
+                                </table>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- CONCILIACIÓN SII SUBTAB -->
+                    <div id="global-rcv-conciliacion-content" style="display: none;">
+                        <div class="module-card" style="margin-bottom: 20px; border-left: 4px solid #3b82f6;">
+                            <h4 style="margin-top: 0; color: #3b82f6;">Comparación SII vs Sistema</h4>
+                            <p style="margin: 0; color: #aaa; font-size: 13px;">Compara los DTE ingresados en el sistema con un RCV exportado desde el SII para detectar discrepancias.</p>
+                            
+                            <div style="display: flex; gap: 15px; margin-top: 15px; align-items: end;">
+                                <div>
+                                    <label style="font-size: 12px; color: #aaa; display:block; margin-bottom: 5px;">Período a revisar</label>
+                                    <input type="month" id="conciliacion-periodo" class="form-input" style="background: rgba(0,0,0,0.5); border: 1px solid var(--color-glass-border); padding: 8px; color: white; border-radius: 4px;">
+                                </div>
+                                <div>
+                                    <label style="font-size: 12px; color: #aaa; display:block; margin-bottom: 5px;">Archivo CSV del SII</label>
+                                    <input type="file" id="conciliacion-csv" accept=".csv" class="form-input" style="background: rgba(0,0,0,0.5); border: 1px solid var(--color-glass-border); padding: 5px; color: white; border-radius: 4px;">
+                                </div>
+                                <div>
+                                    <button class="btn-primary" style="padding: 8px 15px;" onclick="ejecutarConciliacionSII()">Comparar</button>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div id="conciliacion-resultados" style="display: none;">
+                            <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 15px; margin-bottom: 20px;">
+                                <div class="kpi-box" style="background: rgba(239,68,68,0.1); border: 1px solid rgba(239,68,68,0.3); padding: 15px; border-radius: 8px;">
+                                    <div style="color: #ef4444; font-size: 12px; font-weight: 600;">En SII, falta en Sistema</div>
+                                    <div id="lbl-falta-sistema" style="font-size: 24px; color: white; font-weight: bold; margin-top: 5px;">0</div>
+                                </div>
+                                <div class="kpi-box" style="background: rgba(245,158,11,0.1); border: 1px solid rgba(245,158,11,0.3); padding: 15px; border-radius: 8px;">
+                                    <div style="color: #f59e0b; font-size: 12px; font-weight: 600;">En Sistema, falta en SII</div>
+                                    <div id="lbl-falta-sii" style="font-size: 24px; color: white; font-weight: bold; margin-top: 5px;">0</div>
+                                </div>
+                                <div class="kpi-box" style="background: rgba(16,185,129,0.1); border: 1px solid rgba(16,185,129,0.3); padding: 15px; border-radius: 8px;">
+                                    <div style="color: #10b981; font-size: 12px; font-weight: 600;">Coinciden Exactamente</div>
+                                    <div id="lbl-coinciden" style="font-size: 24px; color: white; font-weight: bold; margin-top: 5px;">0</div>
+                                </div>
+                            </div>
+
+                            <div class="table-container">
+                                <table style="width: 100%;">
+                                    <thead>
+                                        <tr>
+                                            <th>Estado Conciliación</th>
+                                            <th>Tipo Doc</th>
+                                            <th>Folio</th>
+                                            <th>RUT</th>
+                                            <th>Razón Social</th>
+                                            <th>Total</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody id="table-conciliacion-sii-body">
+                                    </tbody>
+                                </table>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- VISTA: CONTABILIDAD (ADMIN GLOBAL) -->
+            <div id="view-contabilidad-global" class="module-view" style="display: none;">
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px;">
+                    <div>
+                        <h2 style="margin: 0; font-size: 24px;">Contabilidad General</h2>
+                        <p style="margin: 5px 0 0 0; color: var(--color-text-muted); font-size: 14px;">Revisa el libro diario e ingresos/egresos clasificados.</p>
+                    </div>
+                </div>
+
+                <div style="background: rgba(0,0,0,0.3); border: 1px solid var(--color-glass-border); border-radius: 10px; padding: 20px; margin-bottom: 20px;">
+                    <div style="display: grid; grid-template-columns: repeat(2, 1fr); gap: 15px;">
+                        <div class="context-group">
+                            <label style="color:#aaa; font-size: 12px; display:block; margin-bottom:5px;">RUT Cliente</label>
+                            <select id="admin-contabilidad-rut" style="background: rgba(0,0,0,0.5); border: 1px solid var(--color-glass-border); padding: 12px; color: white; border-radius: 8px; width: 100%; font-size: 16px;" onchange="loadGlobalContabilidadData()">
+                                <option value="">Seleccione un cliente...</option>
+                            </select>
+                        </div>
+                    </div>
+                </div>
+
+                <div id="global-contabilidad-content" style="display: none; margin-top: 20px;">
+                    <div style="display: flex; justify-content: space-between; align-items: flex-end; margin-bottom: 20px;">
+                        <div>
+                            <label style="font-size: 13px; color: #888; display: block; margin-bottom: 5px;">Filtrar por Período</label>
+                            <input type="month" id="contabilidad-periodo" class="form-input" style="padding: 10px; border-radius: 8px; border: 1px solid rgba(255,255,255,0.1); background: rgba(255,255,255,0.05); color: white;" onchange="loadGlobalContabilidadData()">
+                        </div>
+                        <button class="btn-secondary" onclick="exportToExcel()" style="padding: 10px 20px; font-size: 13px; display: flex; align-items: center; gap: 5px;">
+                            <i class="fas fa-file-excel"></i> Exportar Excel (.xlsx)
+                        </button>
+                    </div>
+                    <div class="module-card">
+                        <h4 style="margin-top: 0;">Libro de Ingresos y Egresos (Clasificados y Conciliados)</h4>
+                        <div class="table-container">
+                            <table class="editable-table" id="table-contabilidad-excel">
+                                <thead>
+                                    <tr>
+                                        <th>Fecha</th>
+                                        <th>Glosa Bancaria</th>
+                                        <th>Cuenta Contable / Match</th>
+                                        <th style="text-align: right;">Cargo</th>
+                                        <th style="text-align: right;">Abono</th>
+                                        <th style="text-align: right;">Saldo Acumulado</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="global-table-contabilidad-body">
+                                    <tr>
+                                        <td colspan="6" style="text-align: center; color: #888; font-style: italic; padding: 20px;">Selecciona un cliente...</td>
+                                    </tr>
+                                </tbody>
+                                <tfoot>
+                                    <tr style="background: rgba(255,255,255,0.02); font-weight: bold; border-top: 2px solid rgba(255,255,255,0.1);">
+                                        <td colspan="3" style="text-align: right; padding: 15px;">TOTAL PERÍODO</td>
+                                        <td id="contabilidad-total-cargo" style="text-align: right; padding: 15px; color: #ff6b6b;">$0</td>
+                                        <td id="contabilidad-total-abono" style="text-align: right; padding: 15px; color: #4ade80;">$0</td>
+                                        <td id="contabilidad-diferencia" style="text-align: right; padding: 15px; color: white;">$0</td>
+                                    </tr>
+                                </tfoot>
+                            </table>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- VISTA: REMUNERACIONES (ADMIN) -->
+            <div id="view-remuneraciones" class="module-view" style="display: none;">
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px;">
+                    <div>
+                        <h2 style="margin: 0; font-size: 24px;">Gestión de Nómina y Remuneraciones</h2>
+                        <p style="margin: 5px 0 0 0; color: var(--color-text-muted); font-size: 14px;">Selecciona un trabajador para ingresar las variables del mes y generar su liquidación.</p>
+                    </div>
+                    <button class="btn-primary" style="padding: 10px 20px; font-size: 13px;" onclick="loadAdminRemuneraciones()">🔄 Actualizar</button>
+                </div>
+
+                <!-- NUEVO TRABAJADOR -->
+                <div style="background: rgba(0,0,0,0.3); border: 1px solid var(--color-glass-border); border-radius: 10px; padding: 20px; margin-bottom: 20px;">
+                    <h4 style="margin-top: 0; margin-bottom: 15px; color: #fff;">Nuevo Trabajador</h4>
+                    <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 15px; margin-bottom: 15px;">
+                        <div class="context-group">
+                            <label style="color:#aaa; font-size: 12px; display:block; margin-bottom:5px;">ID Empleador (Empresa)</label>
+                            <select id="admin-rem-empresa" style="background: rgba(0,0,0,0.5); border: 1px solid var(--color-glass-border); padding: 8px; color: white; border-radius: 4px; width: 100%;">
+                                <option value="">Seleccione un cliente...</option>
+                            </select>
+                        </div>
+                        <div class="context-group">
+                            <label style="color:#aaa; font-size: 12px; display:block; margin-bottom:5px;">RUT Trabajador</label>
+                            <input type="text" id="admin-rem-rut" placeholder="Ej: 15.123.456-7" style="background: rgba(0,0,0,0.5); border: 1px solid var(--color-glass-border); padding: 8px; color: white; border-radius: 4px; width: 100%;">
+                        </div>
+                        <div class="context-group">
+                            <label style="color:#aaa; font-size: 12px; display:block; margin-bottom:5px;">Nombre Completo</label>
+                            <input type="text" id="admin-rem-nombre" placeholder="Nombre Apellido" style="background: rgba(0,0,0,0.5); border: 1px solid var(--color-glass-border); padding: 8px; color: white; border-radius: 4px; width: 100%;">
+                        </div>
+                    </div>
+
+                    <div style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 15px; margin-bottom: 15px;">
+                        <div class="context-group">
+                            <label style="color:#aaa; font-size: 12px; display:block; margin-bottom:5px;">Fecha de Contrato</label>
+                            <input type="date" id="admin-rem-fecha" style="background: rgba(0,0,0,0.5); border: 1px solid var(--color-glass-border); padding: 8px; color: white; border-radius: 4px; width: 100%; color-scheme: dark;">
+                        </div>
+                        <div class="context-group">
+                            <label style="color:#aaa; font-size: 12px; display:block; margin-bottom:5px;">Tipo Contrato</label>
+                            <select id="admin-rem-tipo" style="background: rgba(0,0,0,0.5); border: 1px solid var(--color-glass-border); padding: 8px; color: white; border-radius: 4px; width: 100%;">
+                                <option value="INDEFINIDO">Indefinido</option>
+                                <option value="PLAZO_FIJO">Plazo Fijo</option>
+                            </select>
+                        </div>
+                        <div class="context-group">
+                            <label style="color:#aaa; font-size: 12px; display:block; margin-bottom:5px;">Sueldo Base ($)</label>
+                            <input type="number" id="admin-rem-sueldo" placeholder="Ej: 600000" style="background: rgba(0,0,0,0.5); border: 1px solid var(--color-glass-border); padding: 8px; color: white; border-radius: 4px; width: 100%;">
+                        </div>
+                        <div class="context-group">
+                            <label style="color:#aaa; font-size: 12px; display:block; margin-bottom:5px;">Cargas Familiares</label>
+                            <input type="number" id="admin-rem-cargas" value="0" style="background: rgba(0,0,0,0.5); border: 1px solid var(--color-glass-border); padding: 8px; color: white; border-radius: 4px; width: 100%;">
+                        </div>
+                    </div>
+
+                    <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 15px; margin-bottom: 20px;">
+                        <div class="context-group">
+                            <label style="color:#aaa; font-size: 12px; display:block; margin-bottom:5px;">AFP</label>
+                            <select id="admin-rem-afp" style="background: rgba(0,0,0,0.5); border: 1px solid var(--color-glass-border); padding: 8px; color: white; border-radius: 4px; width: 100%;">
+                                <option value="CAPITAL">Capital</option>
+                                <option value="CUPRUM">Cuprum</option>
+                                <option value="HABITAT">Habitat</option>
+                                <option value="MODELO">Modelo</option>
+                                <option value="PLANVITAL">PlanVital</option>
+                                <option value="PROVIDA">ProVida</option>
+                                <option value="UNO">Uno</option>
+                            </select>
+                        </div>
+                        <div class="context-group">
+                            <label style="color:#aaa; font-size: 12px; display:block; margin-bottom:5px;">Salud</label>
+                            <select id="admin-rem-salud" style="background: rgba(0,0,0,0.5); border: 1px solid var(--color-glass-border); padding: 8px; color: white; border-radius: 4px; width: 100%;">
+                                <option value="FONASA">FONASA (7%)</option>
+                                <option value="BANMEDICA">Isapre Banmédica</option>
+                                <option value="COLMENA">Isapre Colmena</option>
+                                <option value="CONSALUD">Isapre Consalud</option>
+                                <option value="CRUZBLANCA">Isapre CruzBlanca</option>
+                                <option value="NUEVAMASVIDA">Isapre Nueva Masvida</option>
+                            </select>
+                        </div>
+                        <div class="context-group">
+                            <label style="color:#aaa; font-size: 12px; display:block; margin-bottom:5px;">Plan Isapre (UF)</label>
+                            <input type="number" step="0.01" id="admin-rem-plan" value="0" style="background: rgba(0,0,0,0.5); border: 1px solid var(--color-glass-border); padding: 8px; color: white; border-radius: 4px; width: 100%;">
+                        </div>
+                    </div>
+
+                    <div style="display: flex; justify-content: flex-end; align-items: center; gap: 15px;">
+                        <button class="btn-primary" onclick="guardarTrabajador()">Guardar Trabajador</button>
+                    </div>
+                </div>
+
+                <!-- Tabla de Trabajadores -->
+                <div class="module-card">
+                    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 15px;">
+                        <h3 style="margin: 0;">Nómina de Trabajadores</h3>
+                        <span style="font-size: 12px; color: var(--color-text-muted);">Desde Firestore · Todos los clientes</span>
+                    </div>
+                    <div class="table-container">
+                        <table>
+                            <thead>
+                                <tr>
+                                    <th>RUT Empresa</th>
+                                    <th>RUT Trabajador</th>
+                                    <th>Nombre</th>
+                                    <th>Sueldo Base</th>
+                                    <th>Contrato</th>
+                                    <th>Acción</th>
+                                </tr>
+                            </thead>
+                            <tbody id="table-admin-rem-body">
+                                <tr><td colspan="6" style="text-align:center; padding: 20px;">Cargando trabajadores...</td></tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+
+                <!-- Historial de Liquidaciones Generadas -->
+                <div class="module-card" style="margin-top: 20px;">
+                    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 15px;">
+                        <h3 style="margin: 0;">Liquidaciones Generadas</h3>
+                        <span style="font-size: 12px; color: var(--color-text-muted);">Últimas 50 · ordenadas por fecha</span>
+                    </div>
+                    <div class="table-container">
+                        <table>
+                            <thead>
+                                <tr>
+                                    <th>Período</th>
+                                    <th>Trabajador</th>
+                                    <th>Líquido a Pagar</th>
+                                    <th>Generado</th>
+                                    <th>Descargar</th>
+                                </tr>
+                            </thead>
+                            <tbody id="table-liquidaciones-body">
+                                <tr><td colspan="5" style="text-align:center; padding: 20px; color: var(--color-text-muted);">Selecciona un cliente para ver sus liquidaciones.</td></tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+
+            <!-- MODAL: VARIABLES DEL MES (PASO 1) -->
+            <div id="modal-variables-nomina" style="display:none; position:fixed; inset:0; background:rgba(0,0,0,0.75); z-index:2000; align-items:center; justify-content:center;">
+                <div style="background:#1a1a2e; border:1px solid rgba(255,255,255,0.1); border-radius:16px; padding:32px; width:520px; max-width:95vw; box-shadow: 0 25px 60px rgba(0,0,0,0.5);">
+                    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:24px;">
+                        <div>
+                            <h3 style="margin:0; font-size:18px;">📋 Variables del Mes</h3>
+                            <p style="margin:4px 0 0 0; font-size:13px; color:#888;">Paso 1 de 2 · Ingresa las variables antes de calcular</p>
+                        </div>
+                        <button onclick="document.getElementById('modal-variables-nomina').style.display='none'" style="background:none;border:none;color:#888;font-size:22px;cursor:pointer;">✕</button>
+                    </div>
+
+                    <!-- Hidden fields -->
+                    <input type="hidden" id="var-trabajador-idx">
+                    <input type="hidden" id="var-cliente-id">
+                    <input type="hidden" id="var-trabajador-id">
+
+                    <div style="display:grid; gap:14px;">
+                        <div>
+                            <label style="font-size:12px; font-weight:600; color:#aaa; display:block; margin-bottom:5px;">Trabajador</label>
+                            <input type="text" id="var-trabajador-nombre" readonly style="width:100%; padding:10px 12px; background:rgba(255,255,255,0.04); border:1px solid rgba(255,255,255,0.1); border-radius:8px; color:#ccc; font-size:14px;">
+                        </div>
+                        <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px;">
+                            <div>
+                                <label style="font-size:12px; font-weight:600; color:#aaa; display:block; margin-bottom:5px;">Período (YYYY-MM)</label>
+                                <input type="month" id="var-periodo" style="width:100%; padding:10px 12px; background:rgba(0,0,0,0.4); border:1px solid rgba(255,255,255,0.15); border-radius:8px; color:white; font-size:14px;">
+                            </div>
+                            <div>
+                                <label style="font-size:12px; font-weight:600; color:#aaa; display:block; margin-bottom:5px;">Días Trabajados (de 30)</label>
+                                <input type="number" id="var-dias" value="30" min="0" max="30" style="width:100%; padding:10px 12px; background:rgba(0,0,0,0.4); border:1px solid rgba(255,255,255,0.15); border-radius:8px; color:white; font-size:14px;">
+                            </div>
+                        </div>
+                        <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px;">
+                            <div>
+                                <label style="font-size:12px; font-weight:600; color:#aaa; display:block; margin-bottom:5px;">Horas Extra</label>
+                                <input type="number" id="var-he" value="0" min="0" style="width:100%; padding:10px 12px; background:rgba(0,0,0,0.4); border:1px solid rgba(255,255,255,0.15); border-radius:8px; color:white; font-size:14px;">
+                            </div>
+                            <div>
+                                <label style="font-size:12px; font-weight:600; color:#aaa; display:block; margin-bottom:5px;">Bonos / Comisiones ($)</label>
+                                <input type="number" id="var-bonos" value="0" min="0" style="width:100%; padding:10px 12px; background:rgba(0,0,0,0.4); border:1px solid rgba(255,255,255,0.15); border-radius:8px; color:white; font-size:14px;">
+                            </div>
+                        </div>
+                        <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px;">
+                            <div>
+                                <label style="font-size:12px; font-weight:600; color:#aaa; display:block; margin-bottom:5px;">Anticipos ($)</label>
+                                <input type="number" id="var-anticipos" value="0" min="0" style="width:100%; padding:10px 12px; background:rgba(0,0,0,0.4); border:1px solid rgba(255,255,255,0.15); border-radius:8px; color:white; font-size:14px;">
+                            </div>
+                            <div>
+                                <label style="font-size:12px; font-weight:600; color:#aaa; display:block; margin-bottom:5px;">Licencia Médica</label>
+                                <select id="var-licencia" style="width:100%; padding:10px 12px; background:rgba(0,0,0,0.4); border:1px solid rgba(255,255,255,0.15); border-radius:8px; color:white; font-size:14px;">
+                                    <option value="NO">No</option>
+                                    <option value="SI">Sí (informativo)</option>
+                                </select>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div style="margin-top:24px; display:flex; gap:12px;">
+                        <button onclick="document.getElementById('modal-variables-nomina').style.display='none'" style="flex:1; padding:12px; background:rgba(255,255,255,0.05); border:1px solid rgba(255,255,255,0.1); border-radius:8px; color:#aaa; cursor:pointer; font-size:14px;">Cancelar</button>
+                        <button id="btn-calcular-preview" onclick="previewNomina()" style="flex:2; padding:12px; background:linear-gradient(135deg,#02ba9c,#018570); border:none; border-radius:8px; color:white; font-weight:700; cursor:pointer; font-size:14px;">🔍 Calcular (Preview)</button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- MODAL: PREVIEW / PREVISUALIZACIÓN (PASO 2) -->
+            <div id="modal-preview-nomina" style="display:none; position:fixed; inset:0; background:rgba(0,0,0,0.8); z-index:2100; align-items:center; justify-content:center;">
+                <div style="background:#1a1a2e; border:1px solid rgba(2,186,156,0.3); border-radius:16px; padding:32px; width:580px; max-width:95vw; max-height:90vh; overflow-y:auto; box-shadow: 0 25px 60px rgba(0,0,0,0.5);">
+                    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:20px;">
+                        <div>
+                            <h3 style="margin:0; font-size:18px; color:#02ba9c;">📄 Preview de Liquidación</h3>
+                            <p style="margin:4px 0 0 0; font-size:13px; color:#888;">Paso 2 de 2 · Revisa antes de generar el PDF definitivo</p>
+                        </div>
+                        <button onclick="cerrarPreview()" style="background:none;border:none;color:#888;font-size:22px;cursor:pointer;">✕</button>
+                    </div>
+
+                    <div id="preview-contenido">
+                        <!-- Se rellena dinámicamente por JS -->
+                    </div>
+
+                    <div style="margin-top:24px; display:flex; gap:12px;">
+                        <button onclick="cerrarPreview()" style="flex:1; padding:12px; background:rgba(255,255,255,0.05); border:1px solid rgba(255,255,255,0.1); border-radius:8px; color:#aaa; cursor:pointer; font-size:14px;">← Volver a Editar</button>
+                        <button id="btn-generar-pdf-final" onclick="generarPDFFinal()" style="flex:2; padding:12px; background:linear-gradient(135deg,#e91e8c,#c2185b); border:none; border-radius:8px; color:white; font-weight:700; cursor:pointer; font-size:14px;">✅ Confirmar y Generar PDF</button>
+                    </div>
+                </div>
+            </div>
+
+
+            <!-- VISTA: IMPUESTOS Y F29 (FASE 1) -->
+            <div id="view-impuestos" class="module-view" style="display: none;">
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px;">
+                    <div>
+                        <h2 style="margin: 0; font-size: 24px;">Motor de Impuestos y F29</h2>
+                        <p style="margin: 5px 0 0 0; color: var(--color-text-muted); font-size: 14px;">Calcula el IVA, PPM y genera la propuesta del Formulario 29.</p>
+                    </div>
+                </div>
+
+                <div class="module-card" style="margin-bottom: 20px;">
+                    <div style="display: flex; gap: 15px; align-items: flex-end;">
+                        <div style="flex: 1;">
+                            <label style="color:#aaa; font-size: 13px; font-weight: 500;">RUT Cliente</label>
+                            <select id="imp-rut-cliente" class="form-input" style="width: 100%; padding: 10px; background: rgba(0,0,0,0.5); border: 1px solid var(--color-glass-border); border-radius: 6px; color: white;">
+                                <option value="">Seleccione un cliente...</option>
+                            </select>
+                        </div>
+                        <button class="btn-secondary" id="btn-load-tax-profile" style="padding: 10px 20px; height: 38px;">Cargar Perfil</button>
+                    </div>
+
+                    <div id="tax-profile-container" style="display: none; padding: 15px; background: rgba(2,186,156,0.05); border: 1px solid rgba(2,186,156,0.2); border-radius: 8px; margin-top: 15px;">
+                        <h4 style="margin: 0 0 10px 0; color: var(--color-primary);">Perfil Tributario (Deducido de Onboarding)</h4>
+                        <div style="display: flex; gap: 30px; font-size: 14px;">
+                            <div><span style="color: #888;">Régimen:</span> <strong id="lbl-regimen">-</strong></div>
+                            <div><span style="color: #888;">Tasa PPM:</span> <strong id="lbl-tasa-ppm">-</strong></div>
+                            <div><span style="color: #888;">Afecto a IVA:</span> <strong id="lbl-afecto-iva">-</strong></div>
+                        </div>
+                        <div style="margin-top: 15px;">
+                            <span style="color: #888; font-size: 13px;">Calendario:</span>
+                            <div id="lbl-calendario" style="margin-top: 5px; font-size: 13px; font-weight: 600; color: #ddd;">-</div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Motor Contable Central (DTE) -->
+                <div class="module-card" id="dte-processor" style="display: none;">
+                    <div class="module-header" style="display: flex; justify-content: space-between; align-items: center;">
+                        <h2>Procesamiento DTE (Ventas y Compras)</h2>
+                        <div style="display: flex; gap: 10px;">
+                            <button class="btn-secondary" id="btn-load-client-dte" style="padding: 8px 16px; font-size: 12px; background: rgba(156,39,176,0.3); border-color: rgba(156,39,176,0.5);">📥 Cargar Enviadas por Cliente</button>
+                            <button class="btn-secondary" id="btn-manual-dte" style="padding: 8px 16px; font-size: 12px;">+ Ingreso Manual</button>
+                        </div>
+                    </div>
+
+                    <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 15px; margin-bottom: 20px;">
+                        <div>
+                            <label style="font-size: 12px; color: #aaa; display: block; margin-bottom: 5px;">Mes/Ao</label>
+                            <input type="month" id="dte-mes" class="form-input" style="width: 100%; padding: 10px; background: rgba(0,0,0,0.5); border: 1px solid var(--color-glass-border); border-radius: 6px; color: white;">
+                        </div>
+                        <div>
+                            <label style="font-size: 12px; color: #aaa; display: block; margin-bottom: 5px;">Subir CSV Ventas SII</label>
+                            <input type="file" id="csv-ventas" accept=".csv" class="form-input" style="width: 100%; padding: 7px; background: rgba(0,0,0,0.5); border: 1px solid var(--color-glass-border); border-radius: 6px; color: white; font-size: 11px;">
+                        </div>
+                        <div>
+                            <label style="font-size: 12px; color: #aaa; display: block; margin-bottom: 5px;">Subir CSV Compras SII</label>
+                            <input type="file" id="csv-compras" accept=".csv" class="form-input" style="width: 100%; padding: 7px; background: rgba(0,0,0,0.5); border: 1px solid var(--color-glass-border); border-radius: 6px; color: white; font-size: 11px;">
+                        </div>
+                    </div>
+
+                    <!-- Tabla de Pre-visualización y Clasificación -->
+                    <div style="background: rgba(0,0,0,0.3); border: 1px solid var(--color-glass-border); border-radius: 8px; padding: 15px; margin-bottom: 20px; overflow-x: auto;">
+                        <h4 style="margin: 0 0 15px 0;">Clasificación de Documentos</h4>
+                        <table class="editable-table" id="table-dte-preview" style="min-width: 800px;">
+                            <thead>
+                                <tr>
+                                    <th>TIPO</th>
+                                    <th>FECHA</th>
+                                    <th>RUT</th>
+                                    <th>RAZÓN SOCIAL</th>
+                                    <th>N° DOC</th>
+                                    <th>TOTAL</th>
+                                    <th>CATEGORÍA CONTABLE</th>
+                                    <th>ACCIÓN</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <tr id="row-empty-dte">
+                                    <td colspan="8" style="text-align: center; color: #888; font-style: italic;">Sube un CSV o ingresa manualmente para comenzar a clasificar.</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+
+                    <!-- KPIs Pre-F29 -->
+                    <div style="display: flex; gap: 20px; margin-bottom: 20px; justify-content: space-between; background: rgba(255,255,255,0.05); padding: 15px; border-radius: 8px;">
+                        <div><span style="color: #aaa; font-size: 12px;">Total Ventas Netas:</span> <br><strong id="lbl-total-ventas" style="font-size: 18px; color: #4ade80;">$0</strong></div>
+                        <div><span style="color: #aaa; font-size: 12px;">Total Compras Netas:</span> <br><strong id="lbl-total-compras" style="font-size: 18px; color: #ff6b6b;">$0</strong></div>
+                        <div><span style="color: #aaa; font-size: 12px;">Remanente Anterior:</span> <br>
+                            <input type="number" id="dte-remanente" value="0" class="form-input" style="width: 100px; padding: 5px; background: rgba(0,0,0,0.5); border: 1px solid var(--color-glass-border); border-radius: 4px; color: white; margin-top: 5px;">
+                        </div>
+                    </div>
+
+                    <div style="text-align: right;">
+                        <button id="btn-process-engine" class="btn-primary" style="padding: 12px 24px; font-size: 15px; background: linear-gradient(135deg, #02ba9c, #018a73);">🚀 Procesar al Motor Central</button>
+                    </div>
+                </div>
+
+                <!-- Modal Ingreso Manual -->
+                <div id="modal-manual-dte" style="display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.8); z-index: 1000; justify-content: center; align-items: center;">
+                    <div class="module-card" style="width: 500px; max-width: 90%; background: #1a1a2e; border: 1px solid var(--color-primary);">
+                        <h3 style="margin-top: 0;">Ingreso Manual DTE</h3>
+                        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 15px; margin-top: 15px;">
+                            <div><label style="font-size: 12px; color: #aaa;">Tipo Reg</label><select id="man-tipo-reg" class="form-input" style="width:100%"><option value="VENTA">Venta</option><option value="COMPRA">Compra</option></select></div>
+                            <div><label style="font-size: 12px; color: #aaa;">Tipo Doc</label><select id="man-tipo-doc" class="form-input" style="width:100%"><option value="33">Factura Electrónica (33)</option><option value="39">Boleta Electrónica (39)</option><option value="61">Nota de Crédito (61)</option><option value="56">Nota de Débito (56)</option><option value="43">Liquidación Factura (43)</option><option value="BH">Honorarios (BH)</option></select></div>
+                            <div><label style="font-size: 12px; color: #aaa;">Fecha</label><input type="date" id="man-fecha" class="form-input" style="width:100%"></div>
+                            <div><label style="font-size: 12px; color: #aaa;">Período (Mes/Año)</label><input type="month" id="man-periodo" class="form-input" style="width:100%"></div>
+                            <div><label style="font-size: 12px; color: #aaa;">N° Doc / Folio</label><input type="number" id="man-folio" class="form-input" style="width:100%"></div>
+                            <div><label style="font-size: 12px; color: #aaa;">RUT</label><input type="text" id="man-rut" class="form-input" style="width:100%" placeholder="Ej: 12345678-9" onblur="validarRutInput(this)"></div>
+                            <div><label style="font-size: 12px; color: #aaa;">Razón Social</label><input type="text" id="man-razon" class="form-input" style="width:100%"></div>
+                            <div><label style="font-size: 12px; color: #aaa;">Estado</label><select id="man-estado" class="form-input" style="width:100%"><option value="Vigente">Vigente</option><option value="Anulado">Anulado</option></select></div>
+                            <div><label style="font-size: 12px; color: #aaa;">Monto Neto ($)</label><input type="number" id="man-neto" class="form-input" style="width:100%" onchange="document.getElementById('man-iva').value = Math.round(this.value * 0.19); document.getElementById('man-total').value = Math.round(Number(this.value) + Number(document.getElementById('man-iva').value));"></div>
+                            <div><label style="font-size: 12px; color: #aaa;">IVA ($)</label><input type="number" id="man-iva" class="form-input" style="width:100%"></div>
+                            <div style="grid-column: span 2;"><label style="font-size: 12px; color: #aaa;">Total ($)</label><input type="number" id="man-total" class="form-input" style="width:100%"></div>
+                        </div>
+                        <div style="display: flex; justify-content: flex-end; gap: 10px; margin-top: 20px;">
+                            <button id="btn-close-manual" class="btn-secondary" onclick="document.getElementById('modal-manual-dte').style.display='none'">Cancelar</button>
+                            <button id="btn-save-manual-direct" class="btn-primary" onclick="guardarDteManualDirecto()">Guardar DTE</button>
+                        </div>
+                    </div>
+                </div>
+
+            </div>
+
+            <!-- VISTA: MI NEGOCIO -->
+            <div id="view-mi-negocio" class="module-view" style="display: none;">
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 30px;">
+                    <h2 style="margin: 0; font-size: 24px; font-weight: 700;">Mi negocio / Ingresos por honorarios</h2>
+                    <button class="btn-secondary" style="background: rgba(255,255,255,0.05); border: none; font-size: 18px; padding: 5px 15px;">•••</button>
+                </div>
+
+                <div class="kpis" style="grid-template-columns: repeat(4, 1fr); margin-bottom: 40px; gap: 20px;">
+                    <div class="kpi-box" style="background: rgba(255,255,255,0.03); border: none; padding: 25px; border-radius: 12px;">
+                        <div class="kpi-title" style="color: #aaa; font-size: 14px; margin-bottom: 10px;">Clientes activos</div>
+                        <div class="kpi-value" style="color: white; font-size: 32px; font-weight: 700;">8</div>
+                    </div>
+                    <div class="kpi-box" style="background: rgba(255,255,255,0.03); border: none; padding: 25px; border-radius: 12px;">
+                        <div class="kpi-title" style="color: #aaa; font-size: 14px; margin-bottom: 10px;">Facturado este mes</div>
+                        <div class="kpi-value" style="color: white; font-size: 32px; font-weight: 700;">$367.920</div>
+                    </div>
+                    <div class="kpi-box" style="background: rgba(255,255,255,0.03); border: none; padding: 25px; border-radius: 12px;">
+                        <div class="kpi-title" style="color: #aaa; font-size: 14px; margin-bottom: 10px;">Cobrado</div>
+                        <div class="kpi-value" style="color: #4ade80; font-size: 32px; font-weight: 700;">$275.940</div>
+                    </div>
+                    <div class="kpi-box" style="background: rgba(255,255,255,0.03); border: none; padding: 25px; border-radius: 12px;">
+                        <div class="kpi-title" style="color: #aaa; font-size: 14px; margin-bottom: 10px;">Por cobrar</div>
+                        <div class="kpi-value" style="color: #ff6b6b; font-size: 32px; font-weight: 700;">$91.980</div>
+                    </div>
+                </div>
+
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px;">
+                    <h3 style="margin: 0; font-size: 20px; font-weight: 600;">Estado de pago por cliente</h3>
+                    <button class="btn-secondary" style="background: transparent; border: 1px solid #555; padding: 8px 16px; border-radius: 8px; color: white;">+ Registrar pago</button>
+                </div>
+
+                <div class="table-container" style="background: transparent; border: none;">
+                    <table style="width: 100%; border-collapse: collapse;">
+                        <thead>
+                            <tr style="border-bottom: 1px solid #333;">
+                                <th style="color: #888; font-weight: 500; text-align: left; padding: 15px 0;">Cliente</th>
+                                <th style="color: #888; font-weight: 500; text-align: left; padding: 15px 0;">Plan</th>
+                                <th style="color: #888; font-weight: 500; text-align: left; padding: 15px 0;">Monto</th>
+                                <th style="color: #888; font-weight: 500; text-align: left; padding: 15px 0;">Estado</th>
+                                <th style="color: #888; font-weight: 500; text-align: left; padding: 15px 0;">Vence</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr style="border-bottom: 1px solid #222;">
+                                <td style="color: white; font-weight: 600; padding: 15px 0;">Repuestos Pérez</td>
+                                <td style="color: #ccc; padding: 15px 0;">Base</td>
+                                <td style="color: white; font-weight: 600; padding: 15px 0;">$45.990</td>
+                                <td style="padding: 15px 0;">
+                                    <span class="badge" style="background: rgba(74, 222, 128, 0.15); color: #4ade80; border: 1px solid rgba(74, 222, 128, 0.3); padding: 4px 12px; border-radius: 12px; font-weight: 500;">Pagado</span>
+                                </td>
+                                <td style="color: #aaa; padding: 15px 0;">5 jun</td>
+                            </tr>
+                            <tr style="border-bottom: 1px solid #222;">
+                                <td style="color: white; font-weight: 600; padding: 15px 0;">Panadería Luz</td>
+                                <td style="color: #ccc; padding: 15px 0;">Base</td>
+                                <td style="color: white; font-weight: 600; padding: 15px 0;">$45.990</td>
+                                <td style="padding: 15px 0;">
+                                    <span class="badge" style="background: rgba(74, 222, 128, 0.15); color: #4ade80; border: 1px solid rgba(74, 222, 128, 0.3); padding: 4px 12px; border-radius: 12px; font-weight: 500;">Pagado</span>
+                                </td>
+                                <td style="color: #aaa; padding: 15px 0;">3 jun</td>
+                            </tr>
+                            <tr style="border-bottom: 1px solid #222;">
+                                <td style="color: white; font-weight: 600; padding: 15px 0;">Almacén Soto</td>
+                                <td style="color: #ccc; padding: 15px 0;">Base +Rem.</td>
+                                <td style="color: white; font-weight: 600; padding: 15px 0;">$59.990</td>
+                                <td style="padding: 15px 0;">
+                                    <span class="badge" style="background: rgba(255, 107, 107, 0.15); color: #ff6b6b; border: 1px solid rgba(255, 107, 107, 0.3); padding: 4px 12px; border-radius: 12px; font-weight: 500;">Atrasado</span>
+                                </td>
+                                <td style="color: #ff6b6b; padding: 15px 0;">Hace 9 das</td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+
+            <!-- VISTA: CALENDARIO TRIBUTARIO -->
+            <!-- VISTA: CALENDARIO TRIBUTARIO -->
+            <div id="view-calendario" class="module-view" style="display: none;">
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px;">
+                    <div>
+                        <h2 style="margin: 0; font-size: 24px;">Calendario Tributario Consolidado</h2>
+                        <p style="margin: 5px 0 0 0; color: var(--color-text-muted); font-size: 14px;">Vencimientos de los próximos 15 das de todos tus clientes.</p>
+                    </div>
+                </div>
+                <div style="background: rgba(255,255,255,0.02); border: 1px solid rgba(255,255,255,0.05); border-radius: 12px; overflow: hidden; margin-top: 20px; padding: 20px;">
+                    <h3 style="margin-top: 0; color: #ff6b6b; font-size: 16px;"><i class="fas fa-exclamation-circle"></i> Atrasados</h3>
+                    <div style="margin-bottom: 30px;">
+                        <table style="width: 100%; border-collapse: collapse; text-align: left; font-size: 14px;">
+                            <thead>
+                                <tr style="border-bottom: 1px solid rgba(255,255,255,0.05); background: rgba(255,255,255,0.02);">
+                                    <th style="padding: 15px; font-weight: 500; color: #888;">Cliente</th>
+                                    <th style="padding: 15px; font-weight: 500; color: #888;">Tipo Obligación</th>
+                                    <th style="padding: 15px; font-weight: 500; color: #888;">Periodo</th>
+                                    <th style="padding: 15px; font-weight: 500; color: #888;">Vencimiento</th>
+                                    <th style="padding: 15px; font-weight: 500; color: #888;">Estado</th>
+                                </tr>
+                            </thead>
+                            <tbody id="table-vencimientos-atrasados-body">
+                                <tr><td colspan="5" style="text-align:center; padding: 20px;">Cargando atrasados...</td></tr>
+                            </tbody>
+                        </table>
+                    </div>
+
+                    <h3 style="margin-top: 0; color: #3498db; font-size: 16px;"><i class="fas fa-calendar-alt"></i> Próximos 15 días</h3>
+                    <div>
+                        <table style="width: 100%; border-collapse: collapse; text-align: left; font-size: 14px;">
+                            <thead>
+                                <tr style="border-bottom: 1px solid rgba(255,255,255,0.05); background: rgba(255,255,255,0.02);">
+                                    <th style="padding: 15px; font-weight: 500; color: #888;">Cliente</th>
+                                    <th style="padding: 15px; font-weight: 500; color: #888;">Tipo Obligación</th>
+                                    <th style="padding: 15px; font-weight: 500; color: #888;">Periodo</th>
+                                    <th style="padding: 15px; font-weight: 500; color: #888;">Vencimiento</th>
+                                    <th style="padding: 15px; font-weight: 500; color: #888;">Estado</th>
+                                </tr>
+                            </thead>
+                            <tbody id="table-vencimientos-proximos-body">
+                                <tr><td colspan="5" style="text-align:center; padding: 20px;">Cargando próximos...</td></tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+
+            <!-- VISTA: GESTIÓN DOCUMENTAL -->
+            <div id="view-documental" class="module-view" style="display: none;">
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px;">
+                    <div>
+                        <h2 style="margin: 0; font-size: 24px;">Gestión Documental Transversal</h2>
+                        <p style="margin: 5px 0 0 0; color: var(--color-text-muted); font-size: 14px;">Repositorio transversal para buscar y filtrar documentos de cualquier cliente.</p>
+                    </div>
+                    <button class="btn btn-primary" onclick="openAdminUploadModal()">
+                        <i class="fas fa-upload"></i> Cargar Documento Cliente
+                    </button>
+                </div>
+                
+                <!-- Modal Subida de Documento Contador -->
+                <div id="admin-upload-modal" class="modal-overlay" style="display: none;">
+                    <div class="modal-content" style="max-width: 400px;">
+                        <div class="modal-header">
+                            <h3 style="margin: 0;">Subir Documento a Cliente</h3>
+                            <button class="close-modal" onclick="closeAdminUploadModal()"><i class="fas fa-times"></i></button>
+                        </div>
+                        <div class="modal-body" style="padding: 20px;">
+                            <label style="display: block; margin-bottom: 5px; font-size: 14px; color: #888;">Cliente Destino</label>
+                            <select id="admin-upload-cliente" class="form-input" style="width: 100%; margin-bottom: 15px;"></select>
+                            
+                            <label style="display: block; margin-bottom: 5px; font-size: 14px; color: #888;">Archivo</label>
+                            <input type="file" id="admin-upload-file" class="form-input" style="width: 100%; margin-bottom: 20px;">
+                            
+                            <button class="btn btn-primary" id="btn-admin-upload" style="width: 100%; justify-content: center;" onclick="uploadDocumentAsAdmin()">
+                                <i class="fas fa-cloud-upload-alt"></i> Subir Documento
+                            </button>
+                        </div>
+                    </div>
+                </div>
+                
+                <!-- Filtros Gestión Documental -->
+                <div style="background: rgba(255,255,255,0.02); border: 1px solid rgba(255,255,255,0.05); border-radius: 12px; padding: 20px; margin-bottom: 20px; display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 15px;">
+                    <div>
+                        <label style="display: block; font-size: 13px; color: #888; margin-bottom: 5px;">Cliente</label>
+                        <select id="filtro-doc-cliente" class="form-input" style="width: 100%;" onchange="loadDocumentosGlobales()">
+                            <option value="">Todos los Clientes</option>
+                            <!-- Populated dynamically via populateClientSelects -->
+                        </select>
+                    </div>
+                    <div>
+                        <label style="display: block; font-size: 13px; color: #888; margin-bottom: 5px;">Estado</label>
+                        <select id="filtro-doc-estado" class="form-input" style="width: 100%;" onchange="loadDocumentosGlobales()">
+                            <option value="">Todos los Estados</option>
+                            <option value="sin_clasificar">Sin Clasificar</option>
+                            <option value="clasificado">Clasificado</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label style="display: block; font-size: 13px; color: #888; margin-bottom: 5px;">Subido por</label>
+                        <select id="filtro-doc-subido" class="form-input" style="width: 100%;" onchange="loadDocumentosGlobales()">
+                            <option value="">Todos</option>
+                            <option value="cliente">Cliente</option>
+                            <option value="contador">Contador</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label style="display: block; font-size: 13px; color: #888; margin-bottom: 5px;">Fecha Desde</label>
+                        <input type="date" id="filtro-doc-desde" class="form-input" style="width: 100%;" onchange="loadDocumentosGlobales()">
+                    </div>
+                    <div>
+                        <label style="display: block; font-size: 13px; color: #888; margin-bottom: 5px;">Fecha Hasta</label>
+                        <input type="date" id="filtro-doc-hasta" class="form-input" style="width: 100%;" onchange="loadDocumentosGlobales()">
+                    </div>
+                </div>
+
+                <div style="background: rgba(255,255,255,0.02); border: 1px solid rgba(255,255,255,0.05); border-radius: 12px; overflow: hidden;">
+                    <table style="width: 100%; border-collapse: collapse; text-align: left; font-size: 14px;">
+                        <thead>
+                            <tr style="border-bottom: 1px solid rgba(255,255,255,0.05); background: rgba(255,255,255,0.02);">
+                                <th style="padding: 15px; font-weight: 500; color: #888;">Cliente</th>
+                                <th style="padding: 15px; font-weight: 500; color: #888;">Documento</th>
+                                <th style="padding: 15px; font-weight: 500; color: #888;">Subido Por</th>
+                                <th style="padding: 15px; font-weight: 500; color: #888;">Fecha</th>
+                                <th style="padding: 15px; font-weight: 500; color: #888;">Estado</th>
+                                <th style="padding: 15px; font-weight: 500; color: #888;">Acciones</th>
+                            </tr>
+                        </thead>
+                        <tbody id="table-documentos-body">
+                            <tr><td colspan="5" style="text-align:center; padding: 20px;">Cargando documentos...</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+
+            <!-- VISTA: BANDEJA DOCUMENTOS -->
+            <div id="view-bandeja" class="module-view" style="display: none;">
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px;">
+                    <div>
+                        <h2 style="margin: 0; font-size: 24px; font-weight: 700;">Documentos pendientes de revisión</h2>
+                        <p style="margin: 5px 0 0 0; color: #888; font-size: 14px;">Lo que tus clientes suben desde su portal llega aquí para que lo proceses.</p>
+                    </div>
+                    <button class="btn-secondary" style="background: rgba(255,255,255,0.05); border: none; font-size: 18px; padding: 5px 15px;">•••</button>
+                </div>
+
+                <div class="kpis" style="grid-template-columns: repeat(3, 1fr); margin-bottom: 40px; gap: 20px;">
+                    <div class="kpi-box" style="background: rgba(255,255,255,0.03); border: none; padding: 25px; border-radius: 12px;">
+                        <div class="kpi-title" style="color: #aaa; font-size: 14px; margin-bottom: 10px;">Sin revisar</div>
+                        <div class="kpi-value" style="color: #f59e0b; font-size: 32px; font-weight: 700;">5</div>
+                    </div>
+                    <div class="kpi-box" style="background: rgba(255,255,255,0.03); border: none; padding: 25px; border-radius: 12px;">
+                        <div class="kpi-title" style="color: #aaa; font-size: 14px; margin-bottom: 10px;">Clasificados hoy</div>
+                        <div class="kpi-value" style="color: #4ade80; font-size: 32px; font-weight: 700;">12</div>
+                    </div>
+                    <div class="kpi-box" style="background: rgba(255,255,255,0.03); border: none; padding: 25px; border-radius: 12px;">
+                        <div class="kpi-title" style="color: #aaa; font-size: 14px; margin-bottom: 10px;">Clientes con pendientes</div>
+                        <div class="kpi-value" style="color: white; font-size: 32px; font-weight: 700;">2</div>
+                    </div>
+                </div>
+
+                <div class="table-container" style="background: transparent; border: none;">
+                    <table style="width: 100%; border-collapse: collapse;">
+                        <thead>
+                            <tr style="border-bottom: 1px solid #333;">
+                                <th style="color: #888; font-weight: 500; text-align: left; padding: 15px 0;">Documento</th>
+                                <th style="color: #888; font-weight: 500; text-align: left; padding: 15px 0;">Cliente</th>
+                                <th style="color: #888; font-weight: 500; text-align: left; padding: 15px 0;">Subido</th>
+                                <th style="color: #888; font-weight: 500; text-align: left; padding: 15px 0;">Acción</th>
+                            </tr>
+                        </thead>
+                        <tbody id="table-bandeja-body">
+                            <!-- Dynamic rows via JS -->
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+
+            <!-- VISTA: CENTRO DE ALERTAS -->
+            <div id="view-alertas" class="module-view" style="display: none; width: 100%; max-width: 1200px;">
+                <!-- Header -->
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 25px; padding-bottom: 20px; border-bottom: 1px solid rgba(255,255,255,0.05);">
+                    <div>
+                        <h2 style="margin: 0; font-size: 28px; font-weight: 700; display: flex; align-items: center; gap: 10px;">
+                            <i class="far fa-bell" style="color: #3498db;"></i> Centro de Alertas
+                        </h2>
+                        <p style="margin: 5px 0 0 0; color: #888; font-size: 15px;">Gestiona todas las notificaciones, vencimientos y avisos de tus clientes.</p>
+                    </div>
+                    <div style="display: flex; align-items: center; gap: 15px;">
+                        <span style="background: rgba(255, 107, 107, 0.15); color: #ff6b6b; padding: 6px 14px; border-radius: 20px; font-size: 13px; font-weight: 600; border: 1px solid rgba(255,107,107,0.3);">4 Nuevas Alertas</span>
+                        <button class="btn btn-primary" style="background: rgba(255,255,255,0.05); color: white; border: 1px solid rgba(255,255,255,0.1); padding: 8px 16px; border-radius: 8px; font-weight: 500;">
+                            <i class="fas fa-check-double" style="margin-right: 5px;"></i> Marcar todo como leído
+                        </button>
+                    </div>
+                </div>
+
+                <!-- Lista de Notificaciones Grid -->
+                <div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(350px, 1fr)); gap: 20px;">
+                    <!-- Notificación 1: Alerta crítica -->
+                    <div class="notification-item" style="border-left: 3px solid #ff6b6b;" onclick="setFilter('tesoreria', 'Tesorería'); switchView('view-gestion-central');">
+                        <div style="width: 40px; height: 40px; border-radius: 50%; background: rgba(255, 107, 107, 0.15); display: flex; justify-content: center; align-items: center; border: 1px solid rgba(255, 107, 107, 0.3); flex-shrink: 0;">
+                            <i class="fas fa-exclamation-triangle" style="color: #ff6b6b; font-size: 16px;"></i>
+                        </div>
+                        <div>
+                            <div style="color: white; font-size: 15px; font-weight: 600; margin-bottom: 4px;">Almacén Soto — prioridad doble</div>
+                            <div style="color: #ccc; font-size: 13px; margin-bottom: 8px; line-height: 1.4;">36 movimientos sin conciliar y honorarios atrasados 9 días.</div>
+                            <div style="color: #888; font-size: 12px;"><i class="far fa-clock"></i> Hace 1 hora</div>
+                        </div>
+                    </div>
+
+                    <!-- Notificación 2: Vencimiento -->
+                    <div class="notification-item" style="border-left: 3px solid #daa520;" onclick="switchView('view-impuestos')">
+                        <div style="width: 40px; height: 40px; border-radius: 50%; background: rgba(184, 134, 11, 0.15); display: flex; justify-content: center; align-items: center; border: 1px solid rgba(184, 134, 11, 0.3); flex-shrink: 0;">
+                            <i class="far fa-calendar-alt" style="color: #daa520; font-size: 16px;"></i>
+                        </div>
+                        <div>
+                            <div style="color: white; font-size: 15px; font-weight: 600; margin-bottom: 4px;">F29 de Repuestos Pérez vence en 3 días</div>
+                            <div style="color: #ccc; font-size: 13px; margin-bottom: 8px; line-height: 1.4;">Vence el 25 de junio.</div>
+                            <div style="color: #888; font-size: 12px;"><i class="far fa-clock"></i> Hoy, 09:14</div>
+                        </div>
+                    </div>
+
+                    <!-- Notificación 3: Documento subido -->
+                    <div class="notification-item" style="border-left: 3px solid #3498db;" onclick="switchView('view-bandeja')">
+                        <div style="width: 40px; height: 40px; border-radius: 50%; background: rgba(52, 152, 219, 0.15); display: flex; justify-content: center; align-items: center; border: 1px solid rgba(52, 152, 219, 0.3); flex-shrink: 0;">
+                            <i class="fas fa-file-upload" style="color: #3498db; font-size: 16px;"></i>
+                        </div>
+                        <div>
+                            <div style="color: white; font-size: 15px; font-weight: 600; margin-bottom: 4px;">Almacén Soto subió 2 documentos nuevos</div>
+                            <div style="color: #ccc; font-size: 13px; margin-bottom: 8px; line-height: 1.4;">Pendientes de clasificar en la bandeja de entrada.</div>
+                            <div style="color: #888; font-size: 12px;"><i class="far fa-clock"></i> Hoy, 08:02</div>
+                        </div>
+                    </div>
+
+                    <!-- Notificación 4: Tarea completada -->
+                    <div class="notification-item" style="border-left: 3px solid #2ecc71; opacity: 0.7;" onclick="switchView('view-impuestos')">
+                        <div style="width: 40px; height: 40px; border-radius: 50%; background: rgba(46, 204, 113, 0.15); display: flex; justify-content: center; align-items: center; border: 1px solid rgba(46, 204, 113, 0.3); flex-shrink: 0;">
+                            <i class="fas fa-check" style="color: #2ecc71; font-size: 16px;"></i>
+                        </div>
+                        <div>
+                            <div style="color: white; font-size: 15px; font-weight: 600; margin-bottom: 4px;">Panadería Luz — F29 presentado</div>
+                            <div style="color: #ccc; font-size: 13px; margin-bottom: 8px; line-height: 1.4;">Declaración presentada exitosamente.</div>
+                            <div style="color: #888; font-size: 12px;"><i class="far fa-clock"></i> Ayer, 16:40</div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- VISTA: CONFIGURACIÓN -->
+            <div id="view-configuracion" class="module-view" style="display: none;">
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px;">
+                    <div>
+                        <h2 style="margin: 0; font-size: 24px; font-weight: 700;">Configuración de Plataforma</h2>
+                        <p style="margin: 5px 0 0 0; color: #888; font-size: 14px;">Administra los parámetros legales y del sistema.</p>
+                    </div>
+                </div>
+
+                <div class="module-card" style="margin-top: 20px;">
+                    <h3 style="margin-top: 0; border-bottom: 1px solid rgba(255,255,255,0.1); padding-bottom: 10px;">Parámetros Legales (Remuneraciones)</h3>
+                    <div style="display: flex; gap: 10px; align-items: center; margin-top: 15px; margin-bottom: 20px;">
+                        <label style="color: #aaa; font-size: 14px;">Ao Comercial:</label>
+                        <select id="config-anio" class="form-input" style="padding: 8px; width: 120px;" onchange="loadParametrosLegales()">
+                            <option value="2026" selected>2026</option>
+                            <option value="2025">2025</option>
+                            <option value="2024">2024</option>
+                        </select>
+                        <div style="margin-left: auto; display: flex; gap: 10px;">
+                            <button id="btn-edit-params" class="btn-secondary" onclick="unlockParametrosLegales()" style="padding: 8px 16px;">Editar Parámetros</button>
+                            <button id="btn-save-params" class="btn-primary" onclick="saveParametrosLegales()" style="padding: 8px 16px; display: none;">Guardar Parámetros</button>
+                        </div>
+                    </div>
+
+                    <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 30px;">
+                        <!-- Tasas AFP -->
+                        <div>
+                            <h4 style="color: #4ade80;">Tasas AFP (%)</h4>
+                            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
+                                <div><label style="font-size: 12px; color: #888;">Capital</label><input type="number" step="0.01" id="afp-Capital" class="form-input" style="width: 100%"></div>
+                                <div><label style="font-size: 12px; color: #888;">Cuprum</label><input type="number" step="0.01" id="afp-Cuprum" class="form-input" style="width: 100%"></div>
+                                <div><label style="font-size: 12px; color: #888;">Habitat</label><input type="number" step="0.01" id="afp-Habitat" class="form-input" style="width: 100%"></div>
+                                <div><label style="font-size: 12px; color: #888;">Modelo</label><input type="number" step="0.01" id="afp-Modelo" class="form-input" style="width: 100%"></div>
+                                <div><label style="font-size: 12px; color: #888;">PlanVital</label><input type="number" step="0.01" id="afp-PlanVital" class="form-input" style="width: 100%"></div>
+                                <div><label style="font-size: 12px; color: #888;">ProVida</label><input type="number" step="0.01" id="afp-ProVida" class="form-input" style="width: 100%"></div>
+                                <div><label style="font-size: 12px; color: #888;">Uno</label><input type="number" step="0.01" id="afp-Uno" class="form-input" style="width: 100%"></div>
+                            </div>
+                        </div>
+
+                        <!-- Topes y Salud -->
+                        <div>
+                            <h4 style="color: #4ade80;">Topes y Otros Descuentos</h4>
+                            <div style="display: grid; grid-template-columns: 1fr; gap: 15px;">
+                                <div><label style="font-size: 12px; color: #888;">Tope Imponible AFP/Salud (UF)</label><input type="number" step="0.1" id="param-topeImponibleUF" class="form-input" style="width: 100%"></div>
+                                <div><label style="font-size: 12px; color: #888;">Tasa Salud / Fonasa (%)</label><input type="number" step="0.1" id="param-tasaSalud" class="form-input" style="width: 100%"></div>
+                                <div><label style="font-size: 12px; color: #888;">Seguro Cesantía - Indefinido (%)</label><input type="number" step="0.1" id="param-cesantiaIndefinido" class="form-input" style="width: 100%"></div>
+                                <div><label style="font-size: 12px; color: #888;">Seguro Cesantía - Plazo Fijo (%)</label><input type="number" step="0.1" id="param-cesantiaFijo" class="form-input" style="width: 100%"></div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div style="display: flex; justify-content: space-between; align-items: flex-end; margin-top: 30px; margin-bottom: 5px;">
+                        <h4 style="color: #4ade80; margin: 0;">Tabla de Impuesto Único de Segunda Categoría</h4>
+                        <span style="font-size: 11px; color: #4ade80; background: rgba(74,222,128,0.1); padding: 4px 8px; border-radius: 4px; border: 1px solid rgba(74,222,128,0.2);">
+                            <i class="fas fa-check-circle"></i> Valores verificados — Junio/Julio 2026
+                        </span>
+                    </div>
+                    <p style="font-size: 12px; color: #aaa;">Estos tramos en UTM son <b>fijos por ley (Art. 43 LIR)</b> y no requieren edición mensual (la UTM se actualiza sola vía API). Solo debes modificarlos si el SII anuncia oficialmente una reforma a la estructura del Impuesto Único.</p>
+                    <div style="background: rgba(0,0,0,0.3); border: 1px solid var(--color-glass-border); border-radius: 8px; padding: 15px; overflow-x: auto;">
+                        <table class="editable-table" style="width: 100%; min-width: 600px; text-align: left;">
+                            <thead>
+                                <tr>
+                                    <th>Desde (UTM)</th>
+                                    <th>Hasta (UTM)</th>
+                                    <th>Factor</th>
+                                    <th>Rebaja (UTM)</th>
+                                    <th>Acción</th>
+                                </tr>
+                            </thead>
+                            <tbody id="table-impuesto-body">
+                                <!-- Filas generadas por JS -->
+                            </tbody>
+                        </table>
+                        <button id="btn-add-tramo" class="btn-secondary" onclick="addTramoImpuesto()" style="margin-top: 15px; padding: 6px 12px; font-size: 12px; display: none;">+ Agregar Tramo</button>
+                    </div>
+                </div>
+
+                <!-- SECCIÓN PLAN DE CUENTAS -->
+                <div class="module-card" style="margin-top: 30px;">
+                    <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid rgba(255,255,255,0.1); padding-bottom: 10px;">
+                        <h3 style="margin: 0;">Plan de Cuentas (maestroCuentas)</h3>
+                        <button class="btn-primary" onclick="abrirModalCuenta()" style="padding: 6px 12px; font-size: 13px;">+ Agregar Cuenta</button>
+                    </div>
+                    <p style="font-size: 12px; color: #aaa; margin-top: 10px;">Este es el plan de cuentas base aplicable a todos los clientes. Desactiva (en lugar de eliminar) las cuentas que ya no uses para preservar el historial contable.</p>
+                    
+                    <div style="background: rgba(0,0,0,0.3); border: 1px solid var(--color-glass-border); border-radius: 8px; padding: 15px; margin-top: 15px;">
+                        <table class="editable-table" style="width: 100%; text-align: left; border-collapse: collapse;">
+                            <thead>
+                                <tr>
+                                    <th>Código</th>
+                                    <th>Nombre</th>
+                                    <th>Tipo</th>
+                                    <th>Subtipo</th>
+                                    <th>Estado</th>
+                                    <th>Acciones</th>
+                                </tr>
+                            </thead>
+                            <tbody id="table-cuentas-body">
+                                <tr><td colspan="6" style="text-align: center; color: #888;">Cargando plan de cuentas...</td></tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+
+            </div>
+
+        </div>
+        </main>
+
+        <!-- MODAL: AGREGAR CLIENTE NUEVO -->
+        <div id="modal-add-client" style="display: none; position: fixed; top: 0; left: 0; width: 100vw; height: 100vh; background: rgba(0,0,0,0.85); z-index: 9999; justify-content: center; align-items: center;">
+            <div style="background: #1a1a2e; width: 800px; max-width: 95%; border-radius: 12px; border: 1px solid var(--color-glass-border); display: flex; flex-direction: column;">
+                <!-- Header -->
+                <div style="padding: 25px; border-bottom: 1px solid rgba(255,255,255,0.05); display: flex; justify-content: space-between; align-items: flex-start;">
+                    <div>
+                        <h2 style="margin: 0; font-size: 22px; font-weight: 600;">Agregar cliente nuevo</h2>
+                        <p id="client-step-subtitle" style="margin: 5px 0 0 0; color: #aaa; font-size: 14px;">Paso 1 de 3 — Datos generales</p>
+                    </div>
+                    <button class="btn-secondary" style="background: transparent; border: none; font-size: 20px; color: #888;" onclick="closeAddClientModal()">✕</button>
+                </div>
+
+                <!-- Breadcrumbs -->
+                <div style="padding: 15px 25px; border-bottom: 1px solid rgba(255,255,255,0.05); display: flex; gap: 20px;">
+                    <button id="crumb-1" class="btn-secondary" style="background: transparent; border: 1px solid rgba(52, 152, 219, 0.4); color: #3498db; padding: 6px 16px; border-radius: 16px; font-size: 13px; font-weight: 600;">1. Datos generales</button>
+                    <button id="crumb-2" class="btn-secondary" style="background: transparent; border: none; color: #888; font-size: 13px;">2. Régimen y giro</button>
+                    <button id="crumb-3" class="btn-secondary" style="background: transparent; border: none; color: #888; font-size: 13px;">3. Plan y contrato</button>
+                </div>
+
+                <!-- Modal Body (Form) -->
+                <div style="padding: 25px;" id="client-step-1">
+                    <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 20px; margin-bottom: 30px;">
+                        <div>
+                            <label style="font-size: 13px; color: #ccc; margin-bottom: 8px; display: block;">Razón social</label>
+                            <input type="text" id="add-client-razon" placeholder="Ej. Repuestos Pérez E.I.R.L." class="form-input" style="width: 100%; padding: 12px; background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.1); border-radius: 8px; color: white;">
+                        </div>
+                        <div>
+                            <label style="font-size: 13px; color: #ccc; margin-bottom: 8px; display: block;">RUT empresa</label>
+                            <input type="text" id="add-client-rut" placeholder="76.123.456-7" class="form-input" style="width: 100%; padding: 12px; background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.1); border-radius: 8px; color: white;">
+                        </div>
+                        <div>
+                            <label style="font-size: 13px; color: #ccc; margin-bottom: 8px; display: block;">Nombre de contacto</label>
+                            <input type="text" id="add-client-contacto" placeholder="Ej. Juan Pérez" class="form-input" style="width: 100%; padding: 12px; background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.1); border-radius: 8px; color: white;">
+                        </div>
+                        <div>
+                            <label style="font-size: 13px; color: #ccc; margin-bottom: 8px; display: block;">Teléfono</label>
+                            <input type="text" id="add-client-telefono" placeholder="+56 9 1234 5678" class="form-input" style="width: 100%; padding: 12px; background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.1); border-radius: 8px; color: white;">
+                        </div>
+                        <div>
+                            <label style="font-size: 13px; color: #ccc; margin-bottom: 8px; display: block;">Correo (Se usará para login)</label>
+                            <input type="email" id="add-client-email" placeholder="contacto@negocio.cl" class="form-input" style="width: 100%; padding: 12px; background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.1); border-radius: 8px; color: white;">
+                        </div>
+                        <div>
+                            <label style="font-size: 13px; color: #ccc; margin-bottom: 8px; display: block;">Dirección comercial</label>
+                            <input type="text" id="add-client-direccion" placeholder="Calle, número, comuna" class="form-input" style="width: 100%; padding: 12px; background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.1); border-radius: 8px; color: white;">
+                        </div>
+                    </div>
+                </div>
+
+                <div style="padding: 25px; display: none;" id="client-step-2">
+                    <div style="margin-bottom: 20px;">
+                        <label style="font-size: 13px; color: #ccc; margin-bottom: 8px; display: block;">Régimen Tributario</label>
+                        <select id="add-client-regimen" class="form-input" style="width: 100%; padding: 12px; background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.1); border-radius: 8px; color: white;">
+                            <option value="14 D N3 - Pro Pyme General">14 D N3 — Pro Pyme General</option>
+                            <option value="14 D N8 - Pro Pyme Transparente">14 D N8 — Pro Pyme Transparente</option>
+                            <option value="14 A - Semi Integrado (Renta Efectiva)">14 A — Semi Integrado (Renta Efectiva)</option>
+                            <option value="Renta Presunta">Renta Presunta</option>
+                            <option value="Segunda Categoría (Honorarios)">Segunda Categoría (Honorarios)</option>
+                        </select>
+                    </div>
+                    <div style="margin-bottom: 20px;">
+                        <label style="font-size: 13px; color: #ccc; margin-bottom: 8px; display: block;">Giro o Actividad Económica principal</label>
+                        <input type="text" id="add-client-giro" placeholder="Ej. Servicios informáticos" class="form-input" style="width: 100%; padding: 12px; background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.1); border-radius: 8px; color: white;">
+                    </div>
+                    <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 15px; padding: 15px; background: rgba(255,255,255,0.02); border-radius: 8px; border: 1px solid rgba(255,255,255,0.05);">
+                        <label style="font-size: 14px; color: white; margin: 0;">¿Afecto a IVA?</label>
+                        <label class="switch">
+                            <input type="checkbox" id="add-client-afecto-iva" checked>
+                            <span class="slider"></span>
+                        </label>
+                    </div>
+                    <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 15px; padding: 15px; background: rgba(255,255,255,0.02); border-radius: 8px; border: 1px solid rgba(255,255,255,0.05);">
+                        <label style="font-size: 14px; color: white; margin: 0;">¿Tiene trabajadores?</label>
+                        <label class="switch">
+                            <input type="checkbox" id="add-client-trabajadores">
+                            <span class="slider"></span>
+                        </label>
+                    </div>
+                </div>
+
+                <div style="padding: 25px; display: none;" id="client-step-3">
+                    <div style="margin-bottom: 20px;">
+                        <label style="font-size: 13px; color: #ccc; margin-bottom: 8px; display: block;">Plan contratado</label>
+                        <select id="add-client-plan" class="form-input" style="width: 100%; padding: 12px; background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.1); border-radius: 8px; color: white;">
+                            <option value="Plan Básico (F29 + Remuneraciones)">Plan Básico (F29 + Remuneraciones)</option>
+                            <option value="Plan Pro (Básico + Contabilidad completa)">Plan Pro (Básico + Contabilidad completa)</option>
+                            <option value="Plan Premium (Asesoría mensual)">Plan Premium (Asesoría mensual)</option>
+                        </select>
+                    </div>
+                    <div style="margin-bottom: 20px;">
+                        <label style="font-size: 13px; color: #ccc; margin-bottom: 8px; display: block;">Monto Mensual (CLP)</label>
+                        <input type="number" id="add-client-valor" placeholder="Ej. 45990" class="form-input" style="width: 100%; padding: 12px; background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.1); border-radius: 8px; color: white;">
+                    </div>
+                    <div style="margin-bottom: 20px;">
+                        <label style="font-size: 13px; color: #ccc; margin-bottom: 8px; display: block;">Fecha de inicio del contrato</label>
+                        <input type="date" id="add-client-fecha-inicio" class="form-input" style="width: 100%; padding: 12px; background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.1); border-radius: 8px; color: white;">
+                    </div>
+                    <div style="margin-bottom: 20px;">
+                        <label style="font-size: 13px; color: #ccc; margin-bottom: 8px; display: block;">Día de cobro mensual (1-28)</label>
+                        <input type="number" id="add-client-dia-cobro" placeholder="Ej. 5" min="1" max="28" class="form-input" style="width: 100%; padding: 12px; background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.1); border-radius: 8px; color: white;">
+                    </div>
+                </div>
+
+                <!-- Modal Footer -->
+                <div style="padding: 20px 25px; border-top: 1px solid rgba(255,255,255,0.05); display: flex; justify-content: flex-end; gap: 15px;">
+                    <button class="btn-secondary" id="btn-client-back" style="display: none; background: transparent; border: 1px solid #555; padding: 10px 20px; border-radius: 8px; color: white; font-weight: 500;" onclick="prevClientStep()">← Volver</button>
+                    <button class="btn-secondary" id="btn-client-cancel" style="background: transparent; border: 1px solid #555; padding: 10px 20px; border-radius: 8px; color: white; font-weight: 500;" onclick="closeAddClientModal()">Cancelar</button>
+                    <button id="btn-create-client" class="btn-primary" style="background: rgba(52, 152, 219, 0.2); border: 1px solid rgba(52, 152, 219, 0.5); padding: 10px 20px; border-radius: 8px; color: #3498db; font-weight: 600;" onclick="nextClientStep()">Continuar →</button>
+                </div>
+            </div>
+        </div>
+        <script>
+            let currentClientStep = 1;
+            function updateClientStepUI() {
+                document.getElementById('client-step-1').style.display = currentClientStep === 1 ? 'block' : 'none';
+                document.getElementById('client-step-2').style.display = currentClientStep === 2 ? 'block' : 'none';
+                document.getElementById('client-step-3').style.display = currentClientStep === 3 ? 'block' : 'none';
+                
+                document.getElementById('client-step-subtitle').innerText = `Paso ${currentClientStep} de 3`;
+                
+                document.getElementById('crumb-1').style.border = currentClientStep === 1 ? '1px solid rgba(52, 152, 219, 0.4)' : 'none';
+                document.getElementById('crumb-2').style.border = currentClientStep === 2 ? '1px solid rgba(52, 152, 219, 0.4)' : 'none';
+                document.getElementById('crumb-3').style.border = currentClientStep === 3 ? '1px solid rgba(52, 152, 219, 0.4)' : 'none';
+                
+                document.getElementById('btn-client-back').style.display = currentClientStep > 1 ? 'block' : 'none';
+                document.getElementById('btn-client-cancel').style.display = currentClientStep === 1 ? 'block' : 'none';
+                
+                const btnNext = document.getElementById('btn-create-client');
+                if (currentClientStep === 3) {
+                    btnNext.innerText = 'Guardar Cliente';
+                } else {
+                    btnNext.innerText = 'Continuar →';
+                }
+            }
+            function nextClientStep() {
+                if (currentClientStep === 1) {
+                    if (!document.getElementById('add-client-rut').value || !document.getElementById('add-client-email').value) {
+                        return alert("RUT y Correo son obligatorios.");
+                    }
+                }
+                if (currentClientStep < 3) {
+                    currentClientStep++;
+                    updateClientStepUI();
+                } else {
+                    createClient();
+                }
+            }
+            function prevClientStep() {
+                if (currentClientStep > 1) {
+                    currentClientStep--;
+                    updateClientStepUI();
+                }
+            }
+            function closeAddClientModal() {
+                document.getElementById('modal-add-client').style.display = 'none';
+                currentClientStep = 1;
+                updateClientStepUI();
+            }
+        </script>
+
+    <!-- MODAL: AGREGAR/EDITAR CUENTA -->
+    <div id="modal-cuenta" style="display: none; position: fixed; top: 0; left: 0; width: 100vw; height: 100vh; background: rgba(0,0,0,0.85); z-index: 9999; justify-content: center; align-items: center;">
+        <div style="background: #1a1a2e; width: 500px; max-width: 95%; border-radius: 12px; border: 1px solid var(--color-glass-border); display: flex; flex-direction: column; padding: 25px;">
+            <h2 id="modal-cuenta-title" style="margin: 0 0 20px 0; font-size: 20px;">Agregar Cuenta</h2>
+            <input type="hidden" id="modal-cuenta-id">
+            
+            <label style="font-size: 13px; color: #ccc; margin-bottom: 5px;">Código</label>
+            <input type="text" id="modal-cuenta-codigo" class="form-input" style="width: 100%; margin-bottom: 15px; padding: 10px;">
+            
+            <label style="font-size: 13px; color: #ccc; margin-bottom: 5px;">Nombre de la Cuenta</label>
+            <input type="text" id="modal-cuenta-nombre" class="form-input" style="width: 100%; margin-bottom: 15px; padding: 10px;">
+            
+            <label style="font-size: 13px; color: #ccc; margin-bottom: 5px;">Tipo</label>
+            <select id="modal-cuenta-tipo" class="form-input" style="width: 100%; margin-bottom: 15px; padding: 10px;">
+                <option value="Activo">Activo</option>
+                <option value="Pasivo">Pasivo</option>
+                <option value="Patrimonio">Patrimonio</option>
+                <option value="Ingreso">Ingreso</option>
+                <option value="Gasto">Gasto</option>
+            </select>
+            
+            <label style="font-size: 13px; color: #ccc; margin-bottom: 5px;">Subtipo</label>
+            <input type="text" id="modal-cuenta-subtipo" placeholder="Ej. Activo Circulante" class="form-input" style="width: 100%; margin-bottom: 25px; padding: 10px;">
+            
+            <div style="display: flex; justify-content: flex-end; gap: 10px;">
+                <button class="btn-secondary" onclick="cerrarModalCuenta()">Cancelar</button>
+                <button class="btn-primary" onclick="guardarCuenta()">Guardar Cuenta</button>
+            </div>
+        </div>
+    </div>
+
+    <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-app-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-auth-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-firestore-compat.js"></script>
+    <script src="./js/firebase-config.js"></script>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.5.28/jspdf.plugin.autotable.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/xlsx/dist/xlsx.full.min.js"></script>
+    <script src="./js/admin.js"></script>
+    <script>
+        const ADMIN_SESSION_KEY = 'sv_admin_session';
+
+        function hasAdminSession() {
+            return localStorage.getItem(ADMIN_SESSION_KEY) === '1';
+        }
+
+        function clearAdminSession() {
+            localStorage.removeItem(ADMIN_SESSION_KEY);
+            localStorage.removeItem('sv_admin_email');
+        }
+
+        // Auth Protection
+        firebase.auth().onAuthStateChanged((user) => {
+            if (hasAdminSession()) {
+                document.getElementById('app-loader').style.display = 'none';
+                document.getElementById('app-content').style.display = 'flex';
+                return;
+            }
+
+            if (!user) {
+                window.location.href = 'login.html';
+            } else {
+                document.getElementById('app-loader').style.display = 'none';
+                document.getElementById('app-content').style.display = 'flex';
+            }
+        });
+
+        // Prevenir carga desde bfcache (botón atrás)
+        window.addEventListener('pageshow', (event) => {
+            if (event.persisted) {
+                window.location.reload();
+            }
+        });
+
+        // Logout
+        async function logout() {
+            try {
+                clearAdminSession();
+                await firebase.auth().signOut();
+                window.location.replace('login.html');
+            } catch (err) {
+                console.error("Error al cerrar sesión", err);
+            }
+        }
+
+        async function createClient() {
+            const rutEmpresa = document.getElementById('add-client-rut').value;
+            const razonSocial = document.getElementById('add-client-razon').value;
+            const contacto = document.getElementById('add-client-contacto').value;
+            const telefono = document.getElementById('add-client-telefono').value;
+            const email = document.getElementById('add-client-email').value;
+            const direccion = document.getElementById('add-client-direccion').value;
+
+            // Paso 2
+            const regimenTributario = document.getElementById('add-client-regimen').value;
+            const giro = document.getElementById('add-client-giro').value;
+            const afectoIVA = document.getElementById('add-client-afecto-iva').checked;
+            const tieneTrabajadores = document.getElementById('add-client-trabajadores').checked;
+
+            // Paso 3
+            const planContratado = document.getElementById('add-client-plan').value;
+            const montoMensualCLP = document.getElementById('add-client-valor').value ? parseInt(document.getElementById('add-client-valor').value) : 0;
+            const fechaInicioContrato = document.getElementById('add-client-fecha-inicio').value;
+            const diaCobro = document.getElementById('add-client-dia-cobro').value ? parseInt(document.getElementById('add-client-dia-cobro').value) : null;
+
+            if(!rutEmpresa || !email) return alert("RUT y Correo son obligatorios.");
+            if(!diaCobro || diaCobro < 1 || diaCobro > 28) return alert("El día de cobro debe ser un número entre 1 y 28.");
+            if(!fechaInicioContrato) return alert("La fecha de inicio de contrato es obligatoria.");
+
+            const btn = document.getElementById('btn-create-client');
+            btn.disabled = true;
+            btn.innerText = "Creando...";
+
+            const payload = {
+                rutEmpresa, razonSocial, contacto, telefono, email, direccion,
+                regimenTributario, giro, afectoIVA, tieneTrabajadores,
+                planContratado, montoMensualCLP, fechaInicioContrato, diaCobro
+            };
+
+            try {
+                const res = await fetch('http://localhost:3000/api/admin/create-client', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload)
+                });
+                const data = await res.json();
+                
+                if(data.success) {
+                    alert(`✅ Cliente y cuenta Auth creados con éxito.\n\nContraseña temporal para el cliente:\n${data.tempPassword}\n\nPor favor, guarda esta contraseña y compártela con el cliente.`);
+                    if(typeof closeAddClientModal === 'function') {
+                        closeAddClientModal();
+                    } else {
+                        document.getElementById('modal-add-client').style.display = 'none';
+                    }
+                    // Limpiar formulario
+                    document.getElementById('add-client-rut').value = '';
+                    document.getElementById('add-client-razon').value = '';
+                    document.getElementById('add-client-contacto').value = '';
+                    document.getElementById('add-client-telefono').value = '';
+                    document.getElementById('add-client-email').value = '';
+                    document.getElementById('add-client-direccion').value = '';
+                    
+                    if(typeof loadClientes === 'function') loadClientes();
+                } else {
+                    alert("Error: " + data.error);
+                }
+            } catch(e) {
+                console.error(e);
+                alert("Error de conexión al crear cliente");
+            } finally {
+                btn.disabled = false;
+                btn.innerText = "Guardar Cliente";
+            }
+        }
+
+        function switchView(viewId) {
+            document.querySelectorAll('.module-view').forEach(v => v.style.display = 'none');
+            document.getElementById(viewId).style.display = 'block';
+            
+            // Actualizar estilo del sidebar
+            document.querySelectorAll('.menu-item').forEach(m => m.classList.remove('active'));
+            const activeMenu = document.querySelector(`.menu-item[data-view="${viewId}"]`);
+            if(activeMenu) activeMenu.classList.add('active');
+
+            if(viewId === 'view-gestion-central' || viewId === 'view-dashboard') {
+                document.getElementById('topbar-title').innerText = "Gestión Central";
+            } else if(viewId === 'view-directorio') {
+                document.getElementById('topbar-title').innerText = "Directorio de Clientes";
+                if(typeof loadClientes === 'function') loadClientes();
+            } else if (viewId === 'view-client-detail') {
+                document.getElementById('topbar-title').innerText = "Detalle del Cliente";
+            } else if (viewId === 'view-remuneraciones') {
+                document.getElementById('topbar-title').innerText = "Motor de Nómina";
+                if(typeof loadAdminRemuneraciones === 'function') loadAdminRemuneraciones();
+            } else if (viewId === 'view-rcv-global') {
+                document.getElementById('topbar-title').innerText = "Registro de Compras y Ventas";
+            } else if (viewId === 'view-conciliacion') {
+                document.getElementById('topbar-title').innerText = "Tesorería y Conciliación";
+            } else if (viewId === 'view-contabilidad-global') {
+                document.getElementById('topbar-title').innerText = "Contabilidad General";
+            } else if (viewId === 'view-configuracion') {
+                document.getElementById('topbar-title').innerText = "Configuración del Sistema";
+            } else if (viewId === 'view-reportes') {
+                document.getElementById('topbar-title').innerText = "Reportes Generales";
+            } else if (viewId === 'view-mi-negocio') {
+                document.getElementById('topbar-title').innerText = "Mi Negocio";
+            } else if (viewId === 'view-calendario') {
+                document.getElementById('topbar-title').innerText = "Calendario Tributario";
+            } else if (viewId === 'view-documental') {
+                document.getElementById('topbar-title').innerText = "Gestión Documental";
+            } else if (viewId === 'view-bandeja') {
+                document.getElementById('topbar-title').innerText = "Bandeja de Documentos";
+            } else if (viewId === 'view-alertas') {
+                document.getElementById('topbar-title').innerText = "Centro de Alertas";
+            }
+        }
+    </script>
+    </div> <!-- /app-content -->
+
+</body>
+</html>
