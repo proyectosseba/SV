@@ -1,7 +1,0 @@
-content = open('js/admin.js', 'r', encoding='utf-8').read()
-o_brace = content.count('{')
-c_brace = content.count('}')
-o_paren = content.count('(')
-c_paren = content.count(')')
-print(f'{{: {o_brace}, }}: {c_brace}')
-print(f'(: {o_paren}, ): {c_paren}')

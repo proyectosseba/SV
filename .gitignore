@@ -1,4 +1,31 @@
+# Dependencias
 node_modules/
+
+# Secretos y variables de entorno locales (mantener .env.example versionado)
 .env
+.env.*
+!.env.example
 serviceAccountKey.json
+*service-account*.json
+*-credentials.json
+*.pem
+*.key
+
+# Logs locales, emuladores y gestores de proceso
+*.log
+logs/
+firebase-debug.log
+firestore-debug.log
+
+# Archivos subidos localmente (nunca versionar documentos de clientes)
+legacy/uploads/clientes/
+/legacy/uploads/qa-demo/
+
+# Respaldo local de scripts/parches obsoletos y caché local de herramientas CLI
+archive/
+.gemini/*
+!.gemini/settings.json
+
+# Archivos temporales del sistema operativo
 .DS_Store
+Thumbs.db
