@@ -1,0 +1,61 @@
+# Plantilla alternativa con Caddy (HTTPS automático con Let's Encrypt)
+# Ubicación sugerida: /etc/caddy/Caddyfile
+# Reemplaza `portal.tudominio.cl` por tu dominio real.
+
+portal.tudominio.cl {
+    encode zstd gzip
+
+    # Límite de cuerpo para PDFs de hasta 10 MB codificados en Base64
+    request_body {
+        max_size 16MB
+    }
+
+    # Bloquear rutas sensibles directamente en el borde
+    @blocked path /.env* /serviceAccountKey.json /server.js /package*.json /uploads/*
+    respond @blocked 403
+
+    header {
+        Strict-Transport-Security "max-age=31536000; includeSubDomains"
+        -Server
+    }
+
+    # Descarga/visualización privada sin buffering ni caché intermedia
+    handle /api/documentos/ver/* {
+        reverse_proxy 127.0.0.1:3000 {
+            flush_interval -1
+            transport http {
+                dial_timeout 10s
+                response_header_timeout 90s
+            }
+        }
+    }
+
+    # Subida documental con timeout extendido
+    handle /api/*documentos/upload {
+        reverse_proxy 127.0.0.1:3000 {
+            transport http {
+                dial_timeout 10s
+                response_header_timeout 120s
+            }
+        }
+    }
+
+    # Resto de endpoints y portales
+    handle {
+        reverse_proxy 127.0.0.1:3000 {
+            transport http {
+                dial_timeout 10s
+                response_header_timeout 60s
+            }
+        }
+    }
+
+    log {
+        output file /var/log/caddy/sv-access.log {
+            roll_size 10mb
+            roll_keep 14
+            roll_keep_for 336h
+        }
+        format json
+    }
+}

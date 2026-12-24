@@ -1,10 +1,80 @@
-const API_BASE_URL = 'http://localhost:3000/api';
+/**
+ * @file admin.js
+ * @description Lógica del Portal Contador (SV Contabilidades): contexto global de cliente por pestaña
+ *              (`SVTenantContext`), sanitización de errores (`SVErrorSanitizer`), Directorio, Tesorería,
+ *              RCV/DTEs, Impuestos F29, Cuadratura Integral, Remuneraciones, Honorarios (2ª Categoría),
+ *              Alertas transversales y Gestión Documental.
+ *
+ * Efectos secundarios: Peticiones autenticadas a `/api/*`, persistencia de cliente activo en `sessionStorage`,
+ * y limpieza de estado operativo en memoria/DOM al cambiar de tenant o expirar la sesión.
+ */
+const API_BASE_URL = (typeof window !== 'undefined' && window.location && /^https?:$/i.test(window.location.protocol))
+    ? (['localhost', '127.0.0.1'].includes(window.location.hostname) && window.location.port && window.location.port !== '3000'
+        ? `${window.location.protocol}//${window.location.hostname}:3000/api`
+        : `${window.location.origin}/api`)
+    : 'http://localhost:3000/api';
+
+function safeAdminError(err, fallback = 'No se pudo completar la operación. Intenta nuevamente.', httpStatus) {
+    if (typeof window !== 'undefined' && window.SVErrorSanitizer) {
+        return window.SVErrorSanitizer.handleUiError(err, fallback, { httpStatus });
+    }
+    return fallback;
+}
+
+async function adminAuthHeaders() {
+    if (typeof window !== 'undefined' && window.SVErrorSanitizer && window.SVErrorSanitizer.isSessionExpiredHandled()) {
+        throw window.SVErrorSanitizer.buildSessionExpiredError();
+    }
+    const authInstance = typeof firebase !== 'undefined' && firebase.auth ? firebase.auth() : null;
+    const currentUser = authInstance ? authInstance.currentUser : null;
+    if (!currentUser) {
+        if (typeof window !== 'undefined' && window.SVErrorSanitizer) {
+            window.SVErrorSanitizer.handleExpiredSession({ auth: authInstance });
+            throw window.SVErrorSanitizer.buildSessionExpiredError();
+        }
+        throw new Error('Tu sesión expiró por seguridad. Vuelve a iniciar sesión para continuar.');
+    }
+    try {
+        return { Authorization: `Bearer ${await currentUser.getIdToken()}` };
+    } catch (tokenErr) {
+        if (typeof window !== 'undefined' && window.SVErrorSanitizer) {
+            if (window.SVErrorSanitizer.isSessionExpiredError(tokenErr)) {
+                window.SVErrorSanitizer.handleExpiredSession({ error: tokenErr, auth: authInstance });
+                throw window.SVErrorSanitizer.buildSessionExpiredError();
+            }
+            throw new Error(window.SVErrorSanitizer.sanitizeErrorMessage(tokenErr, 'No pudimos validar tu sesión.'));
+        }
+        throw new Error('Tu sesión expiró por seguridad. Vuelve a iniciar sesión para continuar.');
+    }
+}
 
 let adminDataCache = [];
 let currentAdminTab = 'pendientes';
 let currentClientRut = '';
 window.maestroCuentas = [];
 let currentGlobalCartolaFile = null;
+let currentGlobalCartolaCsv = '';
+let currentGlobalCartolaRows = [];
+
+function clearAdminTenantState() {
+    adminDataCache = [];
+    currentClientRut = '';
+    currentGlobalCartolaFile = null;
+    currentGlobalCartolaCsv = '';
+    currentGlobalCartolaRows = [];
+    if (typeof window !== 'undefined') {
+        window.clientesData = [];
+        window.adminAlertsCache = [];
+        window.adminTrabajadores = [];
+        window.currentF29Calculation = null;
+        window.documentosGlobalesCache = [];
+        window.maestroCuentas = [];
+    }
+}
+
+if (typeof window !== 'undefined' && window.SVErrorSanitizer) {
+    window.SVErrorSanitizer.registerTenantStateCleaner(clearAdminTenantState);
+}
 
 // Toggle Sidebar Logic
 window.toggleSidebar = function() {
@@ -44,6 +114,7 @@ function isSheetJSLoaded() {
 // Al cargar la página
 document.addEventListener('DOMContentLoaded', () => {
     loadClientes();
+    loadAdminAlerts();
 
     const btnRefreshClientes = document.getElementById('btn-refresh-clientes');
     if(btnRefreshClientes) {
@@ -74,6 +145,7 @@ document.addEventListener('DOMContentLoaded', () => {
 // 1. CARGAR LISTA DE CLIENTES
 window.clientesData = [];
 window.currentFilter = null;
+window.alertClientIdsByType = null;
 
 async function loadClientes() {
     const tbody = document.getElementById('table-clientes-body');
@@ -84,48 +156,22 @@ async function loadClientes() {
     try {
         const response = await fetch(`${API_BASE_URL}/get-clientes`);
         const result = await response.json();
-        
-        // Ahora usamos la data real del backend que trae los rollups listos
-        if (result && result.success && result.data) {
-            window.clientesData = result.data;
-        } else {
-            console.warn("No se encontraron clientes o el backend falló.");
-            window.clientesData = [];
+
+        if (!response.ok || !result || result.success !== true || !Array.isArray(result.data)) {
+            throw new Error(result && result.error ? result.error : `No se pudieron cargar clientes (HTTP ${response.status}).`);
         }
+
+        window.clientesData = result.data;
         
-        updateDashboardSummary(window.clientesData);
         renderClientesTable(window.currentFilter);
         populateClientSelects(window.clientesData);
         
     } catch (error) {
         console.error("Error al cargar clientes:", error);
-        // Fallback a mock data en caso de error de red
-        const mockData = [
-            {
-                rut: "76.123.456-7",
-                razon_social: "TechSolutions SpA",
-                resumenAlertas: { tesoreria: 12, impuestos: 0, remuneraciones: 0, estadoGeneral: 'requiere_accion' }
-            },
-            {
-                rut: "77.888.999-3",
-                razon_social: "Constructora Innova Ltda",
-                resumenAlertas: { tesoreria: 46, impuestos: 2, remuneraciones: 1, estadoGeneral: 'requiere_accion' }
-            },
-            {
-                rut: "78.456.789-0",
-                razon_social: "Estudio Jurídico Silva",
-                resumenAlertas: { tesoreria: 0, impuestos: 0, remuneraciones: 0, estadoGeneral: 'sin_movimientos' }
-            },
-            {
-                rut: "79.111.222-1",
-                razon_social: "Agencia Creativa Digital",
-                resumenAlertas: { tesoreria: 0, impuestos: 15, remuneraciones: 0, estadoGeneral: 'requiere_accion' }
-            }
-        ];
-        window.clientesData = mockData;
-        updateDashboardSummary(window.clientesData);
-        renderClientesTable(window.currentFilter);
-        populateClientSelects(window.clientesData);
+        window.clientesData = [];
+        populateClientSelects([]);
+        tbody.innerHTML = '<tr><td colspan="5" style="text-align:center; color:#ff6b6b; padding:20px;">No se pudo sincronizar el directorio. Revisa la conexión y vuelve a intentar.</td></tr>';
+        return;
     }
 
     // Configurar el botón de actualizar
@@ -135,21 +181,292 @@ async function loadClientes() {
     }
 }
 
+window.adminAlertsCache = [];
+window.currentAdminAlertFilter = 'todas';
+
+window.setAdminAlertFilter = function(filterType) {
+    window.currentAdminAlertFilter = filterType || 'todas';
+    document.querySelectorAll('.alert-filter-btn').forEach(btn => {
+        const isActive = btn.getAttribute('data-alert-filter') === window.currentAdminAlertFilter;
+        btn.classList.toggle('btn-primary', isActive);
+        btn.classList.toggle('btn-secondary', !isActive);
+    });
+    renderAdminAlertsList();
+};
+
+function openAdminAlertDestination(alerta) {
+    const viewId = alerta.destinoVista || 'view-alertas';
+    if (typeof switchView === 'function' && viewId !== 'view-alertas') {
+        switchView(viewId);
+    }
+    if (alerta.clienteId) {
+        if (viewId === 'view-conciliacion') {
+            const sel = document.getElementById('admin-conciliacion-rut');
+            if (sel) { sel.value = alerta.clienteId; if (typeof loadGlobalConciliacion === 'function') loadGlobalConciliacion(); }
+        } else if (viewId === 'view-rcv-global') {
+            const sel = document.getElementById('admin-rcv-rut');
+            if (sel) { sel.value = alerta.clienteId; if (typeof loadGlobalInvoicesData === 'function') loadGlobalInvoicesData(); }
+        }
+    }
+}
+
+window.openResolveAlertModal = function(alerta, defaultEstado = 'resuelta') {
+    if (!alerta || !alerta.id) return;
+    document.getElementById('resp-alerta-id').value = alerta.id;
+    document.getElementById('resp-alerta-meta').textContent = `${alerta.clienteNombre || alerta.clienteId || 'Cliente'} · ${alerta.titulo || alerta.tipo || 'Alerta'}`;
+    document.getElementById('resp-alerta-mensaje').textContent = alerta.mensaje || 'Sin detalle adicional.';
+    document.getElementById('resp-alerta-estado').value = defaultEstado === 'en_proceso' ? 'en_proceso' : 'resuelta';
+    document.getElementById('resp-alerta-texto').value = alerta.respuestaContador || '';
+    const fileInput = document.getElementById('resp-alerta-archivo');
+    if (fileInput) fileInput.value = '';
+    document.getElementById('modal-responder-alerta').style.display = 'flex';
+};
+
+window.closeResolveAlertModal = function() {
+    const modal = document.getElementById('modal-responder-alerta');
+    if (modal) modal.style.display = 'none';
+};
+
+window.submitResolveAlertModal = async function() {
+    const alertaId = document.getElementById('resp-alerta-id')?.value;
+    if (!alertaId) return;
+
+    const estado = document.getElementById('resp-alerta-estado')?.value || 'resuelta';
+    const respuestaContador = document.getElementById('resp-alerta-texto')?.value.trim() || '';
+    const fileInput = document.getElementById('resp-alerta-archivo');
+    const file = fileInput && fileInput.files && fileInput.files[0] ? fileInput.files[0] : null;
+
+    if (file && file.size > 10 * 1024 * 1024) {
+        alert('El archivo adjunto excede el límite de 10MB.');
+        return;
+    }
+
+    const btn = document.getElementById('btn-submit-resp-alerta');
+    const originalHtml = btn ? btn.innerHTML : '';
+    if (btn) {
+        btn.disabled = true;
+        btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Enviando...';
+    }
+
+    try {
+        let adjunto = null;
+        if (file) {
+            const fileBase64 = await new Promise((resolve, reject) => {
+                const reader = new FileReader();
+                reader.onload = () => resolve(reader.result);
+                reader.onerror = () => reject(new Error('No se pudo leer el archivo seleccionado.'));
+                reader.readAsDataURL(file);
+            });
+            adjunto = {
+                fileBase64,
+                filename: file.name,
+                mimeType: file.type || 'application/octet-stream'
+            };
+        }
+
+        const response = await fetch(`${API_BASE_URL}/admin/alertas/${encodeURIComponent(alertaId)}/estado`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', ...await adminAuthHeaders() },
+            body: JSON.stringify({ estado, leida: true, respuestaContador, adjunto })
+        });
+        const rawText = await response.text();
+        let result = null;
+        try { result = JSON.parse(rawText); } catch (_) {}
+
+        if (!result || !response.ok || !result.success) {
+            alert(safeAdminError(result && result.error, 'No se pudo actualizar la alerta.', response.status));
+            return;
+        }
+
+        alert(result.message || 'Respuesta guardada.');
+        closeResolveAlertModal();
+        await loadAdminAlerts();
+        if (typeof loadDocumentosGlobales === 'function' && document.getElementById('view-documental')?.style.display !== 'none') {
+            loadDocumentosGlobales();
+        }
+    } catch (error) {
+        console.error('Error respondiendo alerta:', window.SVErrorSanitizer ? window.SVErrorSanitizer.sanitizeForLog(error) : 'reply_alert_error');
+        alert(safeAdminError(error, 'Error de conexión al guardar la respuesta.'));
+    } finally {
+        if (btn) {
+            btn.disabled = false;
+            btn.innerHTML = originalHtml;
+        }
+    }
+};
+
+window.updateAdminAlertState = async function(alertaId, estado, askReply = false) {
+    const alerta = (window.adminAlertsCache || []).find(a => a.id === alertaId);
+    if (askReply && alerta) {
+        openResolveAlertModal(alerta, estado);
+        return;
+    }
+    try {
+        const response = await fetch(`${API_BASE_URL}/admin/alertas/${encodeURIComponent(alertaId)}/estado`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', ...await adminAuthHeaders() },
+            body: JSON.stringify({ estado, leida: true })
+        });
+        const result = await response.json();
+        if (!response.ok || !result.success) {
+            alert(safeAdminError(result.error, 'No se pudo actualizar la alerta.', response.status));
+            return;
+        }
+        await loadAdminAlerts();
+    } catch (error) {
+        console.error('Error actualizando alerta:', window.SVErrorSanitizer ? window.SVErrorSanitizer.sanitizeForLog(error) : 'update_alert_error');
+        alert(safeAdminError(error, 'Error de conexión al actualizar la alerta.'));
+    }
+};
+
+function renderAdminAlertsList() {
+    const list = document.getElementById('admin-alerts-list');
+    if (!list) return;
+    const filter = window.currentAdminAlertFilter || 'todas';
+    const alertas = (window.adminAlertsCache || []).filter(a => filter === 'todas' || a.tipo === filter);
+
+    list.replaceChildren();
+    if (alertas.length === 0) {
+        list.textContent = filter === 'todas'
+            ? 'No hay alertas activas sincronizadas.'
+            : 'No hay alertas activas en esta categoría.';
+        return;
+    }
+
+    const typeLabels = {
+        documentos: { label: 'Documentos', color: '#38bdf8' },
+        remuneraciones: { label: 'Remuneraciones', color: '#c084fc' },
+        impuestos: { label: 'Facturas / Impuestos', color: '#fbbf24' },
+        tesoreria: { label: 'Tesorería', color: '#4ade80' },
+        reportes: { label: 'Reportes', color: '#60a5fa' },
+        solicitud: { label: 'Solicitud', color: '#f472b6' }
+    };
+
+    alertas.forEach(alerta => {
+        const meta = typeLabels[alerta.tipo] || { label: alerta.tipo || 'Alerta', color: '#94a3b8' };
+        const card = document.createElement('div');
+        card.className = 'notification-item';
+        card.style.cssText = `border-left: 3px solid ${alerta.severidad === 'alta' ? '#ff6b6b' : meta.color}; flex-direction: column; align-items: stretch; gap: 8px; cursor: default;`;
+
+        const header = document.createElement('div');
+        header.style.cssText = 'display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;';
+        const badge = document.createElement('span');
+        badge.className = 'badge';
+        badge.style.cssText = `background: rgba(255,255,255,0.08); color: ${meta.color}; font-size: 11px;`;
+        badge.textContent = meta.label;
+        const dateEl = document.createElement('span');
+        dateEl.style.cssText = 'color:#888; font-size:11px;';
+        dateEl.textContent = alerta.creadaEn ? new Date(alerta.creadaEn).toLocaleString('es-CL') : '';
+        header.append(badge, dateEl);
+
+        const title = document.createElement('div');
+        title.style.cssText = 'color:white;font-size:15px;font-weight:600;';
+        title.textContent = `${alerta.clienteNombre || alerta.clienteId || 'Cliente'} — ${alerta.titulo || meta.label}`;
+
+        const message = document.createElement('div');
+        message.style.cssText = 'color:#ccc;font-size:13px;line-height:1.4;';
+        message.textContent = alerta.mensaje || 'Requiere revisión.';
+
+        const actions = document.createElement('div');
+        actions.style.cssText = 'display:flex; gap:8px; flex-wrap:wrap; margin-top:4px;';
+
+        if (alerta.destinoVista && alerta.destinoVista !== 'view-alertas') {
+            const btnGo = document.createElement('button');
+            btnGo.className = 'btn-secondary';
+            btnGo.style.cssText = 'padding:5px 10px; font-size:12px; border-radius:6px;';
+            btnGo.textContent = 'Ir al módulo';
+            btnGo.addEventListener('click', () => openAdminAlertDestination(alerta));
+            actions.appendChild(btnGo);
+        }
+
+        if (alerta.solicitudId && alerta.estado !== 'en_proceso') {
+            const btnProgress = document.createElement('button');
+            btnProgress.className = 'btn-secondary';
+            btnProgress.style.cssText = 'padding:5px 10px; font-size:12px; border-radius:6px; border-color:#60a5fa; color:#60a5fa;';
+            btnProgress.textContent = 'En proceso';
+            btnProgress.addEventListener('click', () => updateAdminAlertState(alerta.id, 'en_proceso', true));
+            actions.appendChild(btnProgress);
+        }
+
+        const btnResolve = document.createElement('button');
+        btnResolve.className = 'btn-primary';
+        btnResolve.style.cssText = 'padding:5px 10px; font-size:12px; border-radius:6px;';
+        btnResolve.textContent = alerta.solicitudId ? 'Responder / Adjuntar' : 'Resolver / Adjuntar';
+        btnResolve.addEventListener('click', () => openResolveAlertModal(alerta, 'resuelta'));
+        actions.appendChild(btnResolve);
+
+        card.append(header, title, message, actions);
+        list.appendChild(card);
+    });
+}
+
+async function loadAdminAlerts() {
+    const list = document.getElementById('admin-alerts-list');
+    if (!list) return;
+
+    list.innerHTML = '<p style="color:#888;">Cargando alertas desde Firestore...</p>';
+    try {
+        const response = await fetch(`${API_BASE_URL}/alertas-globales`);
+        const result = await response.json();
+        if (!response.ok || !result || result.success !== true || !Array.isArray(result.data)) {
+            throw new Error(result && result.error ? result.error : `No se pudieron cargar alertas (HTTP ${response.status}).`);
+        }
+        if (!result.summary || !['tesoreria', 'impuestos', 'remuneraciones'].every(key => Number.isFinite(result.summary[key]) && result.summary[key] >= 0)) {
+            throw new Error('El resumen de alertas recibido no es válido.');
+        }
+
+        const alertas = result.data.filter(alerta => alerta.resuelta !== true);
+        window.adminAlertsCache = alertas;
+        const noLeidas = alertas.filter(alerta => alerta.leida !== true).length;
+        updateDashboardSummary(result.summary);
+        window.alertClientIdsByType = {
+            tesoreria: new Set(),
+            impuestos: new Set(),
+            remuneraciones: new Set()
+        };
+        alertas.forEach(alerta => {
+            const ids = window.alertClientIdsByType[alerta.tipo];
+            if (ids && alerta.clienteId) ids.add(String(alerta.clienteId));
+        });
+        const badge = document.getElementById('admin-alerts-badge');
+        const count = document.getElementById('admin-alerts-count');
+        if (badge) badge.textContent = String(alertas.length);
+        if (count) count.textContent = `${alertas.length} alertas activas (${noLeidas} sin leer)`;
+
+        renderAdminAlertsList();
+    } catch (error) {
+        console.error('Error al cargar alertas:', error);
+        updateDashboardSummary(null);
+        window.alertClientIdsByType = null;
+        window.adminAlertsCache = [];
+        const badge = document.getElementById('admin-alerts-badge');
+        const count = document.getElementById('admin-alerts-count');
+        if (badge) badge.textContent = '!';
+        if (count) count.textContent = 'Alertas no disponibles';
+        list.textContent = 'No se pudieron sincronizar alertas. Revisa la conexión y vuelve a intentar.';
+    }
+}
+
 function populateClientSelects(clientes) {
     const selects = [
+        document.getElementById('global-active-client-select'),
+        document.getElementById('admin-rem-filter-cliente'),
         document.getElementById('admin-rem-empresa'),
         document.getElementById('admin-conciliacion-rut'),
         document.getElementById('imp-rut-cliente'),
         document.getElementById('admin-rcv-rut'),
         document.getElementById('admin-contabilidad-rut'),
+        document.getElementById('admin-honorarios-rut'),
         document.getElementById('filtro-doc-cliente')
     ];
 
     selects.forEach(select => {
         if (!select) return;
-        
-        // Mantener la opción por defecto
-        const defaultOption = select.querySelector('option[value=""]') || new Option("Seleccione un cliente...", "");
+        const prevVal = select.value;
+        const isGlobalHeader = select.id === 'global-active-client-select';
+        const defaultLabel = isGlobalHeader ? 'Sin cliente activo...' : 'Seleccione un cliente...';
+        const defaultOption = new Option(defaultLabel, '');
+        if (isGlobalHeader) defaultOption.style.cssText = 'background:#14141c; color:#cbd5e1;';
         select.innerHTML = '';
         select.appendChild(defaultOption);
 
@@ -158,35 +475,31 @@ function populateClientSelects(clientes) {
             const nombre = c.razonSocial || c.razon_social || c.nombre || c.NOMBRE_EMPRESA || c.nombre_empresa || 'Empresa Desconocida';
             if (rut) {
                 const opt = new Option(`${rut} - ${nombre}`, rut);
+                if (isGlobalHeader) opt.style.cssText = 'background:#14141c; color:#ffffff;';
                 select.appendChild(opt);
             }
         });
+
+        if (prevVal && Array.from(select.options).some(o => o.value === prevVal)) {
+            select.value = prevVal;
+        }
     });
+
+    if (typeof window.initAdminTenantContextWithClients === 'function') {
+        window.initAdminTenantContextWithClients(clientes);
+    }
 }
 
-function updateDashboardSummary(clientes) {
-    let countTesoreria = 0;
-    let countImpuestos = 0;
-    let countRemuneraciones = 0;
-
-    clientes.forEach(cliente => {
-        const resumen = cliente.resumenAlertas || {};
-        const alertasTesoreria = resumen.tesoreria || 0;
-        const alertasImpuestos = resumen.impuestos || 0;
-        const alertasRemuneraciones = resumen.remuneraciones || 0;
-
-        if (alertasTesoreria > 0) countTesoreria++;
-        if (alertasImpuestos > 0) countImpuestos++;
-        if (alertasRemuneraciones > 0) countRemuneraciones++;
+function updateDashboardSummary(summary) {
+    const values = {
+        'count-tesoreria': summary && summary.tesoreria,
+        'count-impuestos': summary && summary.impuestos,
+        'count-remuneraciones': summary && summary.remuneraciones
+    };
+    Object.entries(values).forEach(([id, value]) => {
+        const element = document.getElementById(id);
+        if (element) element.textContent = Number.isFinite(value) && value >= 0 ? String(value) : '—';
     });
-
-    const elTesoreria = document.getElementById('count-tesoreria');
-    const elImpuestos = document.getElementById('count-impuestos');
-    const elRemuneraciones = document.getElementById('count-remuneraciones');
-
-    if (elTesoreria) elTesoreria.innerText = countTesoreria;
-    if (elImpuestos) elImpuestos.innerText = countImpuestos;
-    if (elRemuneraciones) elRemuneraciones.innerText = countRemuneraciones;
 }
 
 function setFilter(filterType, filterName) {
@@ -211,8 +524,14 @@ document.addEventListener('DOMContentLoaded', () => {
     const cardRemu = document.getElementById('card-task-remuneraciones');
     const btnClear = document.getElementById('btn-clear-filter');
 
-    if(cardTeso) cardTeso.onclick = () => setFilter('tesoreria', 'Tesorería');
-    if(cardImpu) cardImpu.onclick = () => setFilter('impuestos', 'Impuestos');
+    if(cardTeso) cardTeso.onclick = () => {
+        setFilter('tesoreria', 'Tesorería');
+        if (typeof switchView === 'function') switchView('view-directorio');
+    };
+    if(cardImpu) cardImpu.onclick = () => {
+        setFilter('impuestos', 'Impuestos');
+        if (typeof switchView === 'function') switchView('view-directorio');
+    };
     if(cardRemu) cardRemu.onclick = () => { if(typeof switchView === 'function') switchView('view-remuneraciones'); };
     if(btnClear) btnClear.onclick = () => setFilter(null, '');
 });
@@ -232,11 +551,20 @@ function renderClientesTable(filter) {
 
     // Aplicar Filtro
     if (filter === 'tesoreria') {
-        clientesToShow = clientesToShow.filter(c => c.resumenAlertas?.tesoreria > 0);
+        const ids = window.alertClientIdsByType && window.alertClientIdsByType.tesoreria;
+        clientesToShow = clientesToShow.filter(c => ids
+            ? ids.has(String(c.id || '')) || ids.has(String(c.rut || c.RUT_EMPRESA || c.rut_empresa || ''))
+            : c.resumenAlertas?.tesoreria > 0);
     } else if (filter === 'impuestos') {
-        clientesToShow = clientesToShow.filter(c => c.resumenAlertas?.impuestos > 0);
+        const ids = window.alertClientIdsByType && window.alertClientIdsByType.impuestos;
+        clientesToShow = clientesToShow.filter(c => ids
+            ? ids.has(String(c.id || '')) || ids.has(String(c.rut || c.RUT_EMPRESA || c.rut_empresa || ''))
+            : c.resumenAlertas?.impuestos > 0);
     } else if (filter === 'remuneraciones') {
-        clientesToShow = clientesToShow.filter(c => c.resumenAlertas?.remuneraciones > 0);
+        const ids = window.alertClientIdsByType && window.alertClientIdsByType.remuneraciones;
+        clientesToShow = clientesToShow.filter(c => ids
+            ? ids.has(String(c.id || '')) || ids.has(String(c.rut || c.RUT_EMPRESA || c.rut_empresa || ''))
+            : c.resumenAlertas?.remuneraciones > 0);
     }
 
     if (clientesToShow.length === 0) {
@@ -271,7 +599,10 @@ function renderClientesTable(filter) {
         let estadoGeneral = 'Al Día';
         let estadoClass = 'badge-success';
         
-        if(resumen.estadoGeneral === 'requiere_accion') {
+        if (cliente.estado === 'pendiente_revision') {
+            estadoGeneral = 'Pendiente de revisión';
+            estadoClass = 'badge-warning';
+        } else if(resumen.estadoGeneral === 'requiere_accion') {
             estadoGeneral = 'Requiere Acción';
             estadoClass = 'badge-warning';
         } else if(resumen.estadoGeneral === 'sin_movimientos') {
@@ -279,52 +610,175 @@ function renderClientesTable(filter) {
             estadoClass = 'badge-info';
         }
 
-        let modulosHtml = '';
-        
-        if(alertasTesoreria > 0) {
-            modulosHtml += `<span class="badge" style="background: rgba(255,193,7,0.2); color: #ffc107; border: 1px solid #ffc107; margin-right: 5px;">💰 Tesorería: ${alertasTesoreria} alertas</span>`;
-        } else {
-            modulosHtml += `<span class="badge" style="background: rgba(74,222,128,0.2); color: #4ade80; border: 1px solid #4ade80; margin-right: 5px;">💰 Tesorería: Sin alertas</span>`;
-        }
+        const clienteRutRaw = cliente.rut || cliente.RUT_EMPRESA || cliente.rut_empresa || '';
+        const clienteRut = /^(undefined|null|nan|n\/a|rut cliente actual)$/i.test(String(clienteRutRaw).trim())
+            ? ''
+            : String(clienteRutRaw).trim();
+        const clienteNombre = cliente.razonSocial || cliente.razon_social || cliente.nombre || cliente.NOMBRE_EMPRESA || cliente.nombre_empresa || '';
+        const contacto = cliente.nombreContacto || cliente.nombre_contacto || cliente.contacto || cliente.CONTACTO || '';
+        const email = cliente.email || cliente.correo || cliente.EMAIL || cliente.CORREO || '';
+        const telefono = cliente.telefono || cliente.TELEFONO || cliente.phone || '';
+        const clienteCell = document.createElement('td');
+        clienteCell.style.fontWeight = '600';
+        clienteCell.textContent = clienteRut || 'RUT pendiente';
+        const legalName = document.createElement('span');
+        legalName.style.cssText = 'display:block;font-size:11px;color:#888;font-weight:400;';
+        legalName.textContent = clienteNombre || 'Razón social pendiente';
+        clienteCell.appendChild(legalName);
 
-        if (alertasImpuestos > 0) {
-            modulosHtml += `<span class="badge" style="background: rgba(255,193,7,0.2); color: #ffc107; border: 1px solid #ffc107; margin-right: 5px;">📄 Impuestos: ${alertasImpuestos} alertas</span>`;
-        } else {
-            modulosHtml += `<span class="badge" style="background: rgba(74,222,128,0.2); color: #4ade80; border: 1px solid #4ade80; margin-right: 5px;">📄 Impuestos: Sin alertas</span>`;
-        }
+        const regimenNorm = window.SVHonorariosDomain
+            ? window.SVHonorariosDomain.normalizeRegimenTributario(cliente.regimenTributario)
+            : (cliente.regimenTributario || 'PRO_PYME_GENERAL');
+        const regBadge = document.createElement('span');
+        regBadge.className = 'badge';
+        regBadge.style.cssText = regimenNorm === 'SEGUNDA_CATEGORIA_HONORARIOS'
+            ? 'display:inline-block;margin-top:4px;font-size:10px;background:rgba(168,85,247,0.18);color:#d8b4fe;border:1px solid rgba(168,85,247,0.35);'
+            : 'display:inline-block;margin-top:4px;font-size:10px;background:rgba(59,130,246,0.16);color:#93c5fd;border:1px solid rgba(59,130,246,0.3);';
+        regBadge.textContent = regimenNorm;
+        clienteCell.appendChild(regBadge);
 
-        if (alertasRemuneraciones > 0) {
-            modulosHtml += `<span class="badge" style="background: rgba(255,193,7,0.2); color: #ffc107; border: 1px solid #ffc107; margin-right: 5px;">👥 Remuneraciones: ${alertasRemuneraciones} alertas</span>`;
-        } else {
-            modulosHtml += `<span class="badge" style="background: rgba(74,222,128,0.2); color: #4ade80; border: 1px solid #4ade80; margin-right: 5px;">👥 Remuneraciones: Sin alertas</span>`;
-        }
+        const contactCell = document.createElement('td');
+        const contactLines = [contacto, email, telefono].filter(value => value !== null && value !== undefined && String(value).trim());
+        contactCell.textContent = contactLines.length ? contactLines.join('\n') : 'Datos de contacto pendientes';
+        contactCell.style.whiteSpace = 'pre-line';
 
-        const clienteRut = cliente.rut || cliente.RUT_EMPRESA || cliente.rut_empresa || 'Desconocido';
-        const clienteNombre = cliente.razonSocial || cliente.razon_social || cliente.nombre || cliente.NOMBRE_EMPRESA || cliente.nombre_empresa || 'Empresa Desconocida';
+        const statusCell = document.createElement('td');
+        const statusBadge = document.createElement('span');
+        statusBadge.className = `badge ${estadoClass}`;
+        statusBadge.textContent = estadoGeneral;
+        statusCell.appendChild(statusBadge);
 
-        tr.innerHTML = `
-            <td style="font-weight: 600;">${clienteRut}<br><span style="font-size: 11px; color: #888; font-weight: 400;">${clienteNombre}</span></td>
-            <td><span class="badge ${estadoClass}">${estadoGeneral}</span></td>
-            <td style="max-width: 450px;">
-                <div style="display: flex; flex-wrap: wrap; gap: 8px; line-height: 1.5;">
-                    ${modulosHtml}
-                </div>
-            </td>
-            <td style="text-align: right;">
-                <button class="btn-primary" onclick="openClientDetail('${clienteRut}', '${clienteNombre}')" style="font-size: 13px; padding: 8px 12px; white-space: nowrap;">Ver Detalle</button>
-            </td>
-        `;
+        const modulesCell = document.createElement('td');
+        modulesCell.style.maxWidth = '450px';
+        const modulesContainer = document.createElement('div');
+        modulesContainer.style.cssText = 'display:flex;flex-wrap:wrap;gap:8px;line-height:1.5;';
+        [
+            { label: '💰 Tesorería', count: alertasTesoreria },
+            { label: '📄 Impuestos', count: alertasImpuestos },
+            { label: '👥 Remuneraciones', count: alertasRemuneraciones }
+        ].forEach(module => {
+            const badge = document.createElement('span');
+            badge.className = 'badge';
+            const hasAlerts = Number(module.count) > 0;
+            badge.style.cssText = hasAlerts
+                ? 'background:rgba(255,193,7,0.2);color:#ffc107;border:1px solid #ffc107;'
+                : 'background:rgba(74,222,128,0.2);color:#4ade80;border:1px solid #4ade80;';
+            badge.textContent = hasAlerts
+                ? `${module.label}: ${module.count} alertas`
+                : `${module.label}: Sin alertas`;
+            modulesContainer.appendChild(badge);
+        });
+        modulesCell.appendChild(modulesContainer);
+
+        const actionCell = document.createElement('td');
+        actionCell.style.cssText = 'text-align:right;white-space:nowrap;';
+        const activateBtn = document.createElement('button');
+        activateBtn.className = 'btn-secondary';
+        activateBtn.textContent = 'Activar';
+        activateBtn.style.cssText = 'font-size:12px;padding:7px 10px;margin-right:6px;';
+        activateBtn.disabled = !clienteRut;
+        activateBtn.addEventListener('click', () => {
+            if (typeof window.handleGlobalTenantSelectChange === 'function') {
+                window.handleGlobalTenantSelectChange(clienteRut);
+            }
+        });
+
+        const detailButton = document.createElement('button');
+        detailButton.className = 'btn-primary';
+        detailButton.textContent = 'Ver Detalle';
+        detailButton.style.cssText = 'font-size:13px;padding:8px 12px;white-space:nowrap;';
+        detailButton.disabled = !clienteRut;
+        detailButton.title = clienteRut ? '' : 'Completa el RUT para abrir el detalle del cliente.';
+        detailButton.addEventListener('click', () => openClientDetail(clienteRut, clienteNombre || 'Desconocido', cliente));
+        actionCell.append(activateBtn, detailButton);
+
+        tr.append(clienteCell, contactCell, statusCell, modulesCell, actionCell);
         tbody.appendChild(tr);
     });
 }
 
 // 2. ABRIR DETALLE DEL CLIENTE
-async function openClientDetail(rut, nombre) {
+async function openClientDetail(rut, nombre, cliente = {}) {
     currentClientRut = rut;
-    document.getElementById('detail-rut').innerText = rut;
-    document.getElementById('detail-nombre').innerText = nombre || 'Desconocido';
+    const valueOrFallback = (...values) => {
+        const value = values.find(item => item !== undefined && item !== null && String(item).trim() !== '');
+        return value === undefined ? 'No informado' : String(value);
+    };
+    const setDetailValue = (id, value) => {
+        const element = document.getElementById(id);
+        if (element) element.textContent = value;
+    };
+    const displayRut = valueOrFallback(rut);
+    const displayName = valueOrFallback(
+        cliente.razonSocial,
+        cliente.razon_social,
+        cliente.nombre,
+        cliente.NOMBRE_EMPRESA,
+        cliente.nombre_empresa,
+        nombre
+    );
+    setDetailValue('detail-rut', displayRut);
+    setDetailValue('detail-nombre', displayName);
+    setDetailValue('detail-rut-card', displayRut);
+    setDetailValue('detail-razon-social', displayName);
+    setDetailValue('detail-giro', valueOrFallback(cliente.giro, cliente.GIRO));
+    setDetailValue('detail-direccion', valueOrFallback(cliente.direccion, cliente.dirección, cliente.DIRECCION, cliente.DIRECCIÓN));
+    setDetailValue('detail-contacto', valueOrFallback(cliente.nombreContacto, cliente.nombre_contacto, cliente.contacto, cliente.CONTACTO));
+    setDetailValue('detail-email', valueOrFallback(cliente.email, cliente.correo, cliente.EMAIL, cliente.CORREO));
+    setDetailValue('detail-telefono', valueOrFallback(cliente.telefono, cliente.TELEFONO, cliente.phone));
+    const taxProfile = cliente.perfilTributario || {};
+    const regimenNorm = window.SVHonorariosDomain
+        ? window.SVHonorariosDomain.normalizeRegimenTributario(
+            cliente.regimenTributario || cliente.regimen_tributario || cliente.REGIMEN_TRIBUTARIO || taxProfile.regimenInferido
+        )
+        : valueOrFallback(cliente.regimenTributario, cliente.regimen_tributario, cliente.REGIMEN_TRIBUTARIO, taxProfile.regimenInferido);
+    setDetailValue('detail-regimen', regimenNorm);
+    const detailRegSelect = document.getElementById('detail-regimen-select');
+    if (detailRegSelect) detailRegSelect.value = regimenNorm;
+    if (typeof window.handleGlobalTenantSelectChange === 'function' && rut) {
+        window.handleGlobalTenantSelectChange(rut, { skipViewReload: true, fallbackClient: { ...cliente, rut, razonSocial: displayName, regimenTributario: regimenNorm } });
+    }
+
+    const afectoIva = cliente.afectoIVA ?? cliente.afectoIva ?? cliente.AFECTO_IVA ?? taxProfile.afectoIva;
+    setDetailValue('detail-afecto-iva', afectoIva === true ? 'Sí' : afectoIva === false ? 'No' : valueOrFallback(afectoIva));
+    const trabajadores = cliente.tieneTrabajadores ?? cliente.trabajadores ?? cliente.TIENE_TRABAJADORES ?? taxProfile.tieneTrabajadores;
+    setDetailValue('detail-trabajadores', trabajadores === true ? 'Sí' : trabajadores === false ? 'No' : valueOrFallback(trabajadores));
+
+    const plan = cliente.planContratado || cliente.plan_contratado
+        || (typeof cliente.plan === 'string' ? cliente.plan : cliente.plan && cliente.plan.nombre);
+    setDetailValue('detail-plan', valueOrFallback(plan));
+    const monto = cliente.montoMensualCLP ?? cliente.monto_mensual_clp;
+    const formattedMonto = Number.isFinite(Number(monto)) && monto !== '' && monto !== null && monto !== undefined
+        ? new Intl.NumberFormat('es-CL', { style: 'currency', currency: 'CLP', maximumFractionDigits: 0 }).format(Number(monto))
+        : 'No informado';
+    setDetailValue('detail-monto', formattedMonto);
+    setDetailValue('detail-fecha-inicio', valueOrFallback(cliente.fechaInicioContrato, cliente.fecha_inicio_contrato));
+    setDetailValue('detail-dia-cobro', valueOrFallback(cliente.diaCobro, cliente.dia_cobro));
+
+    const status = document.getElementById('detail-estado');
+    const estadoGeneral = cliente.estado === 'pendiente_revision'
+        ? 'pendiente_revision'
+        : cliente.resumenAlertas && cliente.resumenAlertas.estadoGeneral;
+    if (status) {
+        if (estadoGeneral === 'pendiente_revision') {
+            status.textContent = 'Pendiente de revisión';
+            status.style.cssText = 'background:rgba(255,193,7,0.2);color:#ffc107;padding:6px 12px;font-size:13px;';
+        } else if (estadoGeneral === 'requiere_accion') {
+            status.textContent = 'Requiere acción';
+            status.style.cssText = 'background:rgba(184,134,11,0.2);color:#daa520;padding:6px 12px;font-size:13px;';
+        } else if (estadoGeneral === 'sin_movimientos') {
+            status.textContent = 'Sin movimientos';
+            status.style.cssText = 'background:rgba(52,152,219,0.15);color:#74c0fc;padding:6px 12px;font-size:13px;';
+        } else if (estadoGeneral === 'al_dia') {
+            status.textContent = 'Al día';
+            status.style.cssText = 'background:rgba(74,222,128,0.15);color:#4ade80;padding:6px 12px;font-size:13px;';
+        } else {
+            status.textContent = 'Estado no informado';
+            status.style.cssText = 'background:rgba(255,255,255,0.08);color:#ccc;padding:6px 12px;font-size:13px;';
+        }
+    }
     switchView('view-client-detail');
-    switchClientTab('tesoreria'); // Por defecto al abrir el detalle
+    switchClientTab('perfil');
     // await loadClientDashboard(); // Desactivado temporalmente mientras se maqueta
 }
 
@@ -449,6 +903,15 @@ async function loadReconciliationData() {
         if (result.success) {
             const movimientos = result.movimientos || [];
             const facturas = result.facturas || [];
+
+            const conciliadosCount = movimientos.filter(m => m.conciliado === true || String(m.conciliado) === 'true').length;
+            const pendientesCount = movimientos.length - conciliadosCount;
+            const elTotal = document.getElementById('tesoreria-kpi-total');
+            const elConc = document.getElementById('tesoreria-kpi-conciliados');
+            const elPend = document.getElementById('tesoreria-kpi-pendientes');
+            if (elTotal) elTotal.textContent = String(movimientos.length);
+            if (elConc) elConc.textContent = String(conciliadosCount);
+            if (elPend) elPend.textContent = String(pendientesCount);
             
             // Filtrar solo los NO conciliados
             const sinConciliar = movimientos.filter(m => !m.conciliado).sort((a,b) => new Date(a.fecha) - new Date(b.fecha));
@@ -512,11 +975,11 @@ async function confirmMatch(movimientoId, facturaId, action) {
             await loadReconciliationData();
             await loadClientDashboard(); // Refresh overall KPI if needed
         } else {
-            alert("Error al guardar: " + result.error);
+            alert(safeAdminError(result.error, 'No se pudo guardar el resultado.', response.status));
         }
     } catch (e) {
-        console.error(e);
-        alert("Error de red");
+        console.error('Error guardando match:', window.SVErrorSanitizer ? window.SVErrorSanitizer.sanitizeForLog(e) : 'match_error');
+        alert(safeAdminError(e, 'Error de red.'));
     }
 }
 
@@ -961,7 +1424,9 @@ async function guardarDteManualDirecto() {
         neto: parseInt(document.getElementById('man-neto').value) || 0,
         iva: parseInt(document.getElementById('man-iva').value) || 0,
         total: parseInt(document.getElementById('man-total').value) || 0,
-        estado: document.getElementById('man-estado').value
+        estado: document.getElementById('man-estado').value,
+        tratamientoIva: document.getElementById('man-tratamiento-iva')?.value || 'credito_fiscal',
+        facturaReferenciaFolio: document.getElementById('man-ref-folio')?.value.trim() || ''
     };
 
     if (!factura.fecha || !factura.folio || !factura.rut || !factura.total || !factura.periodo) {
@@ -971,20 +1436,20 @@ async function guardarDteManualDirecto() {
     try {
         const response = await fetch(`${API_BASE_URL}/facturas/manual`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: { 'Content-Type': 'application/json', ...await adminAuthHeaders() },
             body: JSON.stringify({ rutEmpresa: globalRcvRut, factura })
         });
         const result = await response.json();
         if (result.success) {
-            alert("DTE agregado exitosamente.");
+            alert(result.message || "DTE registrado y contabilizado.");
             document.getElementById('modal-manual-dte').style.display = 'none';
             loadGlobalInvoicesData();
         } else {
-            alert("Error: " + result.error);
+            alert(safeAdminError(result.error, 'No se pudo registrar el DTE.', response.status));
         }
     } catch (e) {
-        console.error(e);
-        alert("Error de red.");
+        console.error('Error registrando DTE:', window.SVErrorSanitizer ? window.SVErrorSanitizer.sanitizeForLog(e) : 'dte_error');
+        alert(safeAdminError(e, 'Error de red.'));
     }
 }
 
@@ -1113,7 +1578,7 @@ async function importarCsvSII(event, tipoRegistro) {
         try {
             const response = await fetch(`${API_BASE_URL}/facturas/importar`, {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                headers: { 'Content-Type': 'application/json', ...await adminAuthHeaders() },
                 body: JSON.stringify({ rutEmpresa: globalRcvRut, facturas })
             });
             const result = await response.json();
@@ -1121,11 +1586,11 @@ async function importarCsvSII(event, tipoRegistro) {
                 alert(`CSV importado: ${result.insertados} importados, ${result.omitidos} ya existían, ${errores} con errores.`);
                 loadGlobalInvoicesData();
             } else {
-                alert("Error: " + result.error);
+                alert(safeAdminError(result.error, 'No se pudo importar el archivo CSV.', response.status));
             }
         } catch (error) {
-            console.error(error);
-            alert("Error importando CSV.");
+            console.error('Error importando CSV:', window.SVErrorSanitizer ? window.SVErrorSanitizer.sanitizeForLog(error) : 'csv_error');
+            alert(safeAdminError(error, 'Error importando CSV.'));
         }
         event.target.value = '';
     };
@@ -1260,6 +1725,61 @@ async function ejecutarConciliacionSII() {
 // CONTABILIDAD (GLOBAL MODULE)
 // ==========================================
 let globalContabilidadRut = null;
+
+async function sincronizarDtesAContabilidad() {
+    const rutSelect = document.getElementById('admin-contabilidad-rut');
+    const rut = (rutSelect && rutSelect.value) || globalContabilidadRut;
+    if (!rut) {
+        alert('Primero selecciona un cliente en Contabilidad.');
+        return;
+    }
+
+    const periodoInput = document.getElementById('contabilidad-periodo');
+    let periodo = periodoInput && periodoInput.value ? periodoInput.value : '';
+    if (!periodo) {
+        periodo = new Date().toISOString().slice(0, 7);
+        if (periodoInput) periodoInput.value = periodo;
+    }
+
+    const btn = document.getElementById('btn-sync-dtes-asientos');
+    const originalHtml = btn ? btn.innerHTML : '';
+    if (btn) {
+        btn.disabled = true;
+        btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Sincronizando...';
+    }
+
+    try {
+        const response = await fetch(`${API_BASE_URL}/admin/asientos/sincronizar-dtes`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', ...await adminAuthHeaders() },
+            body: JSON.stringify({ rutCliente: rut, periodo })
+        });
+        const rawText = await response.text();
+        let result = null;
+        try { result = JSON.parse(rawText); } catch (_) {}
+
+        if (!result) {
+            alert(response.status === 404
+                ? 'El servidor backend no tiene cargado el endpoint de sincronización (HTTP 404). Reinicia el servidor (node legacy/server.js) y vuelve a intentar.'
+                : `Error del servidor (HTTP ${response.status}) al sincronizar DTEs.`);
+            return;
+        }
+        if (response.ok && result.success) {
+            alert(`Sincronización completada para ${result.periodo || periodo}: ${result.contabilizados} DTE contabilizados, ${result.omitidos} ya tenían asiento (sin duplicar).`);
+            await loadGlobalContabilidadData();
+        } else {
+            alert(safeAdminError(result.error, 'No se pudieron sincronizar los DTEs.', response.status));
+        }
+    } catch (e) {
+        console.error('Error sincronizando DTEs:', window.SVErrorSanitizer ? window.SVErrorSanitizer.sanitizeForLog(e) : 'sync_dte_error');
+        alert(safeAdminError(e, 'Error de conexión al sincronizar DTEs.'));
+    } finally {
+        if (btn) {
+            btn.disabled = false;
+            btn.innerHTML = originalHtml;
+        }
+    }
+}
 
 async function loadGlobalContabilidadData() {
     const rutInput = document.getElementById('admin-contabilidad-rut').value;
@@ -1504,6 +2024,9 @@ async function loadGlobalConciliacion() {
     }
     const fileInput = document.getElementById('global-file-upload-cartola');
     if (fileInput) fileInput.value = '';
+    currentGlobalCartolaFile = null;
+    currentGlobalCartolaCsv = '';
+    currentGlobalCartolaRows = [];
 
     await loadGlobalReconciliationData();
 }
@@ -1513,7 +2036,7 @@ async function executeGlobalReconciliation() {
     if (!globalConciliacionRut) return;
     
     const file = currentGlobalCartolaFile;
-    if (!file) {
+    if (!file && (!currentGlobalCartolaRows || currentGlobalCartolaRows.length === 0)) {
         return alert("Por favor, sube una cartola bancaria primero.");
     }
 
@@ -1521,41 +2044,68 @@ async function executeGlobalReconciliation() {
     btnExecuteMatch.innerText = "Ejecutando IA...";
 
     try {
-        const reader = new FileReader();
-        reader.onload = async (e) => {
-            const csvText = e.target.result;
-            
-            try {
-                const response = await fetch(`${API_BASE_URL}/ai-reconciliation`, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ 
-                        rutEmpresa: globalConciliacionRut,
-                        cartolaText: csvText 
-                    })
-                });
-                
-                const result = await response.json();
-        
-                if (result.success) {
-                    const insertadosMsg = result.procesados > 0 ? `Se insertaron ${result.procesados} movimientos bancarios nuevos.` : 'No se insertaron movimientos nuevos (eran duplicados).';
-                    const matchesMsg = result.matchesEncontrados > 0 ? `¡La IA encontró ${result.matchesEncontrados} sugerencias de match!` : 'La IA no encontró matches seguros.';
-                    alert(`¡Análisis Finalizado!\n${insertadosMsg}\n${matchesMsg}`);
-                    currentGlobalCartolaFile = null; // Limpiar
-                    await loadGlobalReconciliationData();
-                } else {
-                    alert('Error en el análisis: ' + result.error);
-                }
-            } catch(e) {
-                alert('Hubo un error de conexión con la IA.');
-            } finally {
-                btnExecuteMatch.disabled = false;
-                btnExecuteMatch.innerText = "⚡ Ejecutar IA de Cruce";
+        let csvText = currentGlobalCartolaCsv || '';
+        if (!csvText && file) {
+            if (window.XLSX && file.name && file.name.toLowerCase().match(/\.(xlsx|xls)$/)) {
+                const data = await file.arrayBuffer();
+                const workbook = window.XLSX.read(data);
+                const firstSheetName = workbook.SheetNames[0];
+                csvText = window.XLSX.utils.sheet_to_csv(workbook.Sheets[firstSheetName], { strip: true, blankrows: false });
+            } else {
+                csvText = await file.text();
             }
-        };
-        reader.readAsText(file);
+        }
+
+        const cuentaBancaria = document.getElementById('cartola-cuenta')?.value.trim() || '';
+        const saldoInicialRaw = document.getElementById('cartola-saldo-inicial')?.value.trim();
+        const saldoFinalRaw = document.getElementById('cartola-saldo-final')?.value.trim();
+
+        const response = await fetch(`${API_BASE_URL}/ai-reconciliation`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ 
+                rutEmpresa: globalConciliacionRut,
+                cartolaText: csvText,
+                movimientosPrevia: currentGlobalCartolaRows,
+                cuentaBancaria,
+                saldoInicial: saldoInicialRaw !== '' && saldoInicialRaw !== undefined ? Number(saldoInicialRaw) : undefined,
+                saldoFinal: saldoFinalRaw !== '' && saldoFinalRaw !== undefined ? Number(saldoFinalRaw) : undefined
+            })
+        });
+        
+        const rawText = await response.text();
+        let result = null;
+        try { result = JSON.parse(rawText); } catch (_) {}
+
+        if (!result) {
+            alert(`El servidor respondió con error HTTP ${response.status}. Verifica que el backend esté reiniciado.`);
+            return;
+        }
+
+        if (response.ok && result.success) {
+            let insertadosMsg;
+            if (result.procesados > 0) {
+                insertadosMsg = `Se insertaron ${result.procesados} movimientos bancarios nuevos${result.duplicados > 0 ? ` (${result.duplicados} duplicados omitidos)` : ''}.`;
+            } else if (result.duplicados > 0) {
+                insertadosMsg = `No se insertaron movimientos nuevos (${result.duplicados} ya existían en Tesorería).`;
+            } else {
+                insertadosMsg = 'No se encontraron movimientos nuevos para insertar.';
+            }
+            const matchesMsg = result.matchesEncontrados > 0
+                ? `¡La IA encontró ${result.matchesEncontrados} sugerencias de match!`
+                : 'No se encontraron matches automáticos pendientes.';
+            alert(`¡Análisis Finalizado!\n${insertadosMsg}\n${matchesMsg}`);
+            currentGlobalCartolaFile = null;
+            currentGlobalCartolaCsv = '';
+            currentGlobalCartolaRows = [];
+            await loadGlobalReconciliationData();
+        } else {
+            alert(safeAdminError(result.error, 'No se pudo completar el análisis de conciliación.', response.status));
+        }
     } catch(e) {
-        alert('Error al leer el archivo.');
+        console.error('Error ejecutando conciliación IA:', window.SVErrorSanitizer ? window.SVErrorSanitizer.sanitizeForLog(e) : 'reconcile_error');
+        alert(safeAdminError(e, 'Hubo un error de conexión al ejecutar la conciliación.'));
+    } finally {
         btnExecuteMatch.disabled = false;
         btnExecuteMatch.innerText = "⚡ Ejecutar IA de Cruce";
     }
@@ -1586,6 +2136,8 @@ async function handleGlobalCartolaPreview(file) {
         
         // Convertir a CSV (limpio)
         const csvData = window.XLSX.utils.sheet_to_csv(worksheet, { strip: true, blankrows: false });
+        currentGlobalCartolaCsv = csvData;
+        currentGlobalCartolaRows = [];
 
         dropZone.innerHTML = `<div style="font-size: 24px; margin-bottom: 5px;">✨🤖</div>
                               <div style="font-weight: 600; font-size: 14px; color: var(--color-primary);">IA Analizando Cartola...</div>
@@ -1625,6 +2177,15 @@ async function handleGlobalCartolaPreview(file) {
         tbody.innerHTML = '';
 
         if (result.success && result.data && result.data.rows) {
+            currentGlobalCartolaRows = result.data.rows;
+            const sIniEl = document.getElementById('cartola-saldo-inicial');
+            const sFinEl = document.getElementById('cartola-saldo-final');
+            if (sIniEl && result.data.saldo_inicial !== null && result.data.saldo_inicial !== undefined) {
+                sIniEl.value = Math.round(Number(result.data.saldo_inicial) || 0);
+            }
+            if (sFinEl && result.data.saldo_final !== null && result.data.saldo_final !== undefined) {
+                sFinEl.value = Math.round(Number(result.data.saldo_final) || 0);
+            }
             result.data.rows.forEach(row => {
                 const tr = document.createElement('tr');
                 
@@ -1647,6 +2208,7 @@ async function handleGlobalCartolaPreview(file) {
             
             previewContainer.style.display = 'block';
             btnExecuteMatch.disabled = false;
+            if (typeof actualizarCuadraturaPreviaCartola === 'function') actualizarCuadraturaPreviaCartola();
             
             dropZone.innerHTML = `<div style="font-size: 24px; margin-bottom: 5px;">✅</div>
                                   <div style="font-weight: 600; font-size: 14px; color: #4ade80;">Cartola procesada correctamente.</div>
@@ -1656,11 +2218,48 @@ async function handleGlobalCartolaPreview(file) {
         }
 
     } catch (err) {
-        console.error("Error procesando cartola:", err);
-        alert(err.message);
+        console.error("Error procesando cartola:", window.SVErrorSanitizer ? window.SVErrorSanitizer.sanitizeForLog(err) : 'cartola_error');
+        alert(safeAdminError(err, 'No se pudo procesar la cartola. Intenta nuevamente.'));
         dropZone.innerHTML = originalHtml;
     }
 }
+
+window.actualizarCuadraturaPreviaCartola = function() {
+    const statusEl = document.getElementById('cartola-cuadratura-status');
+    if (!statusEl) return;
+    const sIniRaw = document.getElementById('cartola-saldo-inicial')?.value.trim();
+    const sFinRaw = document.getElementById('cartola-saldo-final')?.value.trim();
+    if (!sIniRaw && !sFinRaw) {
+        statusEl.style.color = '#cbd5e1';
+        statusEl.textContent = 'Ingresa saldos para validar cuadratura';
+        return;
+    }
+    if (!sIniRaw || !sFinRaw) {
+        statusEl.style.color = '#fbbf24';
+        statusEl.textContent = 'Completa ambos saldos (Inicial y Final)';
+        return;
+    }
+    const inicial = Number(sIniRaw) || 0;
+    const finalEsperado = Number(sFinRaw) || 0;
+    let abonos = 0;
+    let cargos = 0;
+    (currentGlobalCartolaRows || []).forEach(row => {
+        const monto = Math.abs(Number(row.monto) || 0);
+        const tipo = String(row.tipo || row.cargoAbono || '').toUpperCase();
+        const isIngreso = tipo === 'INGRESO' || tipo === 'ABONO' || (!tipo && Number(row.monto) > 0);
+        if (isIngreso) abonos += monto;
+        else cargos += monto;
+    });
+    const calculado = Math.round(inicial + abonos - cargos);
+    const diff = Math.round(calculado - finalEsperado);
+    if (Math.abs(diff) <= 1) {
+        statusEl.style.color = '#4ade80';
+        statusEl.textContent = `✅ Cuadra exacto ($${calculado.toLocaleString('es-CL')})`;
+    } else {
+        statusEl.style.color = '#f87171';
+        statusEl.textContent = `❌ Descuadre: Calc $${calculado.toLocaleString('es-CL')} vs Final $${finalEsperado.toLocaleString('es-CL')} (Dif $${diff.toLocaleString('es-CL')})`;
+    }
+};
 
 async function loadGlobalReconciliationData() {
     const tbody = document.getElementById('global-table-reconciliation-body');
@@ -1675,6 +2274,15 @@ async function loadGlobalReconciliationData() {
         if (result.success) {
             const movimientos = result.movimientos || [];
             const facturas = result.facturas || [];
+
+            const conciliadosCount = movimientos.filter(m => m.conciliado === true || String(m.conciliado) === 'true').length;
+            const pendientesCount = movimientos.length - conciliadosCount;
+            const elTotal = document.getElementById('tesoreria-kpi-total');
+            const elConc = document.getElementById('tesoreria-kpi-conciliados');
+            const elPend = document.getElementById('tesoreria-kpi-pendientes');
+            if (elTotal) elTotal.textContent = String(movimientos.length);
+            if (elConc) elConc.textContent = String(conciliadosCount);
+            if (elPend) elPend.textContent = String(pendientesCount);
             
             // Llenar la tabla de Facturas Pendientes
             const tbodyFacturas = document.getElementById('global-table-facturas-body');
@@ -1688,16 +2296,21 @@ async function loadGlobalReconciliationData() {
                         const tr = document.createElement('tr');
                         const tipoStr = f.tipo || f.TIPO || 'Fac';
                         const folioStr = f.folio || f.FOLIO || '-';
-                        const contraparteStr = f.nombre || f.razonSocial || f.RAZON_SOCIAL || f.razon_social || f.razon_social_contraparte || 'Desconocido';
+                        const contraparteStr = f.nombre || f.razonSocial || f.RAZON_SOCIAL || f.RAZON_SOCIAL_RECEPTOR || f.RAZON_SOCIAL_EMISOR || f.razon_social || f.razon_social_contraparte || 'Desconocido';
                         const totalNum = Number(f.total || f.TOTAL || f.monto_total || f.MONTO_TOTAL || 0);
+                        const saldoPend = f.saldoPendiente !== undefined && f.saldoPendiente !== null ? Number(f.saldoPendiente) : totalNum;
                         const estadoStr = f.ESTADO || f.estado || 'PENDIENTE';
+                        const isParcial = String(estadoStr).toUpperCase() === 'PARCIAL' || (saldoPend > 0 && saldoPend < totalNum);
+                        const montoDisplay = isParcial
+                            ? `$${saldoPend.toLocaleString('es-CL')} <span style="font-size:11px; color:#93c5fd;">(de $${totalNum.toLocaleString('es-CL')})</span>`
+                            : `$${totalNum.toLocaleString('es-CL')}`;
                         
                         tr.innerHTML = `
                             <td style="color: #aaa;">${tipoStr}</td>
                             <td style="color: white; font-weight: 500;">${folioStr}</td>
                             <td style="color: white;">${contraparteStr}</td>
-                            <td style="color: white; text-align: right; font-weight: 600;">$${totalNum.toLocaleString('es-CL')}</td>
-                            <td><span class="badge" style="background: rgba(255,193,7,0.1); color: #ffc107; border: 1px solid #ffc107;">${estadoStr}</span></td>
+                            <td style="color: white; text-align: right; font-weight: 600;">${montoDisplay}</td>
+                            <td><span class="badge" style="background: ${isParcial ? 'rgba(96,165,250,0.18)' : 'rgba(255,193,7,0.1)'}; color: ${isParcial ? '#60a5fa' : '#ffc107'}; border: 1px solid ${isParcial ? '#60a5fa' : '#ffc107'};">${estadoStr}</span></td>
                         `;
                         tbodyFacturas.appendChild(tr);
                     });
@@ -1738,8 +2351,11 @@ async function loadGlobalReconciliationData() {
                             const icon = mov.posibleMatch.confianza === 'alta' ? '🔥' : '🤔';
                             const color = mov.posibleMatch.confianza === 'alta' ? '#4ade80' : '#ffc107';
                             const facFolio = factura.folio || factura.FOLIO || '';
+                            const partialNote = mov.posibleMatch.esPagoParcial
+                                ? ` · Abono Parcial (saldo $${Number(mov.posibleMatch.saldoRestanteEstimado || 0).toLocaleString('es-CL')})`
+                                : '';
                             matchHtml = `<span class="badge" style="background: rgba(255,255,255,0.05); color: ${color}; border: 1px solid ${color};">
-                                ${icon} Match IA: ${factura.tipo || factura.TIPO || 'Fac'} N°${facFolio}
+                                ${icon} Match IA: ${factura.tipo || factura.TIPO || 'Fac'} N°${facFolio}${partialNote}
                             </span>`;
                             
                             actionsHtml = `
@@ -1836,11 +2452,11 @@ async function confirmMatchGlobal(movimientoId, targetId, action, tipoMatch = 'f
             alert(action === 'confirm' ? '¡Match confirmado y conciliado!' : 'Sugerencia rechazada.');
             await loadGlobalReconciliationData();
         } else {
-            alert("Error al guardar: " + result.error);
+            alert(safeAdminError(result.error, 'No se pudo guardar el resultado.', response.status));
         }
     } catch (e) {
-        console.error(e);
-        alert("Error de red");
+        console.error('Error guardando match:', window.SVErrorSanitizer ? window.SVErrorSanitizer.sanitizeForLog(e) : 'match_error');
+        alert(safeAdminError(e, 'Error de red.'));
     }
 }
 
@@ -1868,44 +2484,11 @@ async function manualConciliateGlobal(movimientoId) {
             alert('¡Movimiento clasificado y conciliado exitosamente!');
             await loadGlobalReconciliationData();
         } else {
-            alert("Error al clasificar: " + result.error);
+            alert(safeAdminError(result.error, 'No se pudo clasificar el movimiento.', response.status));
         }
     } catch (e) {
-        console.error(e);
-        alert("Error de red");
-    }
-}
-async function addInvoice(tipo) {
-    if (!currentClientRut) return alert("Primero selecciona un cliente.");
-    
-    const folio = document.getElementById(`test-fac-folio-${tipo}`).value;
-    const nombre = document.getElementById(`test-fac-nombre-${tipo}`).value;
-    const monto = document.getElementById(`test-fac-monto-${tipo}`).value;
-    
-    if (!monto) return alert("Debe ingresar un monto.");
-    
-    try {
-        const response = await fetch(`${API_BASE_URL}/test-invoice`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ rutEmpresa: currentClientRut, tipo, folio, nombre, monto })
-        });
-        const result = await response.json();
-        
-        if (result.success) {
-            alert(`Factura de ${tipo} ingresada exitosamente (Folio: ${folio || 'Auto'})`);
-            document.getElementById(`test-fac-folio-${tipo}`).value = '';
-            document.getElementById(`test-fac-nombre-${tipo}`).value = '';
-            document.getElementById(`test-fac-monto-${tipo}`).value = '';
-            
-            // Recargar tabla de ventas o compras
-            loadInvoicesData();
-        } else {
-            alert("Error: " + result.error);
-        }
-    } catch(e) {
-        console.error(e);
-        alert("Error de red");
+        console.error('Error clasificando movimiento:', window.SVErrorSanitizer ? window.SVErrorSanitizer.sanitizeForLog(e) : 'manual_reconcile_error');
+        alert(safeAdminError(e, 'Error de red.'));
     }
 }
 
@@ -2029,17 +2612,48 @@ async function loadAdminRemuneraciones() {
 window.adminTrabajadores = [];   // cache de trabajadores
 window.currentPreviewData = null; // datos del preview actual
 
+window.onRemuneracionesClientChange = function() {
+    const filterSel = document.getElementById('admin-rem-filter-cliente');
+    const empresaSel = document.getElementById('admin-rem-empresa');
+    const selected = filterSel ? filterSel.value : '';
+    if (empresaSel && selected) empresaSel.value = selected;
+    window.adminTrabajadores = [];
+    window.currentPreviewData = null;
+    loadAdminRemuneraciones();
+};
+
 async function loadAdminRemuneraciones() {
     const tbody = document.getElementById('table-admin-rem-body');
     if (!tbody) return;
-    tbody.innerHTML = `<tr><td colspan="6" style="text-align:center; padding: 20px;">⏳ Cargando trabajadores...</td></tr>`;
+
+    const filterSel = document.getElementById('admin-rem-filter-cliente');
+    const empresaSel = document.getElementById('admin-rem-empresa');
+    const selectedClient = (filterSel && filterSel.value) || (empresaSel && empresaSel.value) || '';
+    const caption = document.getElementById('admin-rem-client-caption');
+
+    if (!selectedClient) {
+        window.adminTrabajadores = [];
+        if (caption) caption.textContent = 'Selecciona un cliente para consultar su nómina';
+        tbody.innerHTML = `<tr><td colspan="7" style="text-align:center; padding: 20px; color: #aaa;">Selecciona un cliente arriba para cargar únicamente su nómina de trabajadores.</td></tr>`;
+        const liqBody = document.getElementById('table-liquidaciones-body');
+        if (liqBody) liqBody.innerHTML = `<tr><td colspan="5" style="text-align:center; padding: 15px; color: #888;">Selecciona un cliente para ver sus liquidaciones.</td></tr>`;
+        return;
+    }
+
+    if (filterSel && filterSel.value !== selectedClient) filterSel.value = selectedClient;
+    if (empresaSel && empresaSel.value !== selectedClient) empresaSel.value = selectedClient;
+    if (caption) caption.textContent = `Cliente activo: ${selectedClient}`;
+
+    tbody.innerHTML = `<tr><td colspan="7" style="text-align:center; padding: 20px;">⏳ Cargando trabajadores de ${escapeDocHtml(selectedClient)}...</td></tr>`;
 
     try {
-        const response = await fetch(`${API_BASE_URL}/remuneraciones/trabajadores`);
+        const response = await fetch(`${API_BASE_URL}/remuneraciones/trabajadores?clienteId=${encodeURIComponent(selectedClient)}`);
         const result = await response.json();
 
         if (!result.success || !result.data || result.data.length === 0) {
-            tbody.innerHTML = `<tr><td colspan="6" style="text-align:center; padding: 20px; color: #ffc107;">No hay trabajadores registrados en Firestore.<br><small style="color:#666;">Registra trabajadores en la subcolección clientes/{id}/trabajadores</small></td></tr>`;
+            window.adminTrabajadores = [];
+            tbody.innerHTML = `<tr><td colspan="7" style="text-align:center; padding: 20px; color: #ffc107;">No hay trabajadores registrados para ${escapeDocHtml(selectedClient)}.<br><small style="color:#888;">Registra un trabajador arriba o aprueba las solicitudes enviadas por este cliente.</small></td></tr>`;
+            loadLiquidaciones();
             return;
         }
 
@@ -2047,17 +2661,34 @@ async function loadAdminRemuneraciones() {
         tbody.innerHTML = '';
 
         result.data.forEach((t, idx) => {
-            const nombre = `${t.NOMBRES || ''} ${t.APELLIDO_PATERNO || ''}`.trim() || '-';
-            const sueldo = t.SUELDO_BASE ? '$' + Number(t.SUELDO_BASE).toLocaleString('es-CL') : '-';
+            const nombre = `${t.NOMBRES || ''} ${t.APELLIDO_PATERNO || ''}`.trim() || t.nombres || '-';
+            const sueldo = (t.SUELDO_BASE || t.sueldo_base) ? '$' + Number(t.SUELDO_BASE || t.sueldo_base).toLocaleString('es-CL') : '-';
+            const estadoVal = t.estadoValidacion || (t.ACTIVO === false ? 'pendiente_validacion' : 'aprobado');
+            let estadoBadge = '<span class="badge" style="background:rgba(74,222,128,0.18);color:#4ade80;">Activo</span>';
+            if (estadoVal === 'pendiente_validacion') {
+                estadoBadge = '<span class="badge" style="background:rgba(255,193,7,0.2);color:#ffc107;">Pendiente validación</span>';
+            } else if (estadoVal === 'observado') {
+                estadoBadge = '<span class="badge" style="background:rgba(248,113,113,0.2);color:#f87171;">Observado</span>';
+            }
+
             const tr = document.createElement('tr');
+            const clientIdEsc = escapeDocHtml(t.clienteId || t.rutEmpresa || '');
+            const workerIdEsc = escapeDocHtml(t.id || '');
+            const approvalBtns = estadoVal !== 'aprobado'
+                ? `<button onclick="validarTrabajadorCliente('${clientIdEsc}', '${workerIdEsc}', 'aprobar')" style="padding:6px 10px; background:#16a34a; border:none; border-radius:6px; color:white; font-size:12px; font-weight:600; cursor:pointer; margin-right:6px;">Aprobar</button>
+                   <button onclick="validarTrabajadorCliente('${clientIdEsc}', '${workerIdEsc}', 'observar')" style="padding:6px 10px; background:transparent; border:1px solid #f87171; border-radius:6px; color:#f87171; font-size:12px; cursor:pointer; margin-right:6px;">Observar</button>`
+                : '';
+
             tr.innerHTML = `
-                <td style="font-size:13px; font-weight: 600;">${t.rutEmpresa || '-'}</td>
-                <td style="font-size:13px;">${t.id || '-'}</td>
-                <td style="font-weight:600;">${nombre}</td>
+                <td style="font-size:13px; font-weight: 600;">${escapeDocHtml(t.rutEmpresa || '-')}</td>
+                <td style="font-size:13px;">${workerIdEsc || '-'}</td>
+                <td style="font-weight:600;">${escapeDocHtml(nombre)}</td>
                 <td>${sueldo}</td>
-                <td><span class="badge" style="background:rgba(2,186,156,0.15);color:#02ba9c;border:1px solid rgba(2,186,156,0.3);">${t.TIPO_CONTRATO || '-'}</span></td>
+                <td><span class="badge" style="background:rgba(2,186,156,0.15);color:#02ba9c;border:1px solid rgba(2,186,156,0.3);">${escapeDocHtml(t.TIPO_CONTRATO || t.tipo_contrato || '-')}</span></td>
+                <td>${estadoBadge}</td>
                 <td>
-                    <button onclick="openVariablesModal(${idx})" style="padding:6px 14px; background:linear-gradient(135deg,#02ba9c,#018570); border:none; border-radius:6px; color:white; font-size:12px; font-weight:600; cursor:pointer;">
+                    ${approvalBtns}
+                    <button onclick="openVariablesModal(${idx})" style="padding:6px 12px; background:linear-gradient(135deg,#02ba9c,#018570); border:none; border-radius:6px; color:white; font-size:12px; font-weight:600; cursor:pointer;">
                         Procesar Mes
                     </button>
                 </td>
@@ -2070,9 +2701,38 @@ async function loadAdminRemuneraciones() {
 
     } catch (error) {
         console.error('Error cargando trabajadores:', error);
-        tbody.innerHTML = `<tr><td colspan="6" style="text-align:center; padding: 20px; color: #ff6b6b;">Error de conexión con el servidor.</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="7" style="text-align:center; padding: 20px; color: #ff6b6b;">Error de conexión con el servidor.</td></tr>`;
     }
 }
+
+window.validarTrabajadorCliente = async function(clienteId, trabajadorId, accion) {
+    let observacion = '';
+    if (accion === 'observar') {
+        const input = prompt('Indica al cliente qué dato falta o debe corregir en la ficha del trabajador:', '');
+        if (input === null || !input.trim()) return;
+        observacion = input.trim();
+    } else if (!confirm(`¿Aprobar y activar al trabajador ${trabajadorId} en nómina?`)) {
+        return;
+    }
+
+    try {
+        const res = await fetch(`${API_BASE_URL}/admin/trabajadores/${encodeURIComponent(clienteId)}/${encodeURIComponent(trabajadorId)}/aprobar`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', ...await adminAuthHeaders() },
+            body: JSON.stringify({ accion, observacion })
+        });
+        const result = await res.json();
+        if (res.ok && result.success) {
+            alert(result.message || 'Estado del trabajador actualizado.');
+            await Promise.all([loadAdminRemuneraciones(), loadAdminAlerts()]);
+        } else {
+            alert(safeAdminError(result.error, 'No se pudo validar el trabajador.', res.status));
+        }
+    } catch (error) {
+        console.error('Error validando trabajador:', window.SVErrorSanitizer ? window.SVErrorSanitizer.sanitizeForLog(error) : 'validate_worker_error');
+        alert(safeAdminError(error, 'Error de conexión al validar el trabajador.'));
+    }
+};
 
 async function guardarTrabajador() {
     const btn = event.target;
@@ -2097,7 +2757,7 @@ async function guardarTrabajador() {
         btn.disabled = true;
         btn.innerText = "Guardando...";
         
-        const res = await fetch('http://localhost:3000/api/remuneraciones/trabajadores/guardar', {
+        const res = await fetch(`${API_BASE_URL}/remuneraciones/trabajadores/guardar`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -2126,11 +2786,11 @@ async function guardarTrabajador() {
             // Recargar tabla
             if (typeof loadAdminRemuneraciones === 'function') loadAdminRemuneraciones();
         } else {
-            alert("Error al guardar trabajador: " + data.error);
+            alert(safeAdminError(data.error, 'No se pudo guardar el trabajador.', res.status));
         }
     } catch (e) {
-        console.error(e);
-        alert("Error de conexión al guardar trabajador.");
+        console.error('Error guardando trabajador:', window.SVErrorSanitizer ? window.SVErrorSanitizer.sanitizeForLog(e) : 'save_worker_error');
+        alert(safeAdminError(e, 'Error de conexión al guardar trabajador.'));
     } finally {
         btn.disabled = false;
         btn.innerText = btnText;
@@ -2159,6 +2819,23 @@ function openVariablesModal(idx) {
     document.getElementById('var-licencia').value = 'NO';
 
     document.getElementById('modal-variables-nomina').style.display = 'flex';
+
+    // Si el cliente envió variables para este trabajador y período, precargarlas automáticamente
+    const periodoActualVal = document.getElementById('var-periodo').value;
+    if (t.clienteId && t.id && periodoActualVal) {
+        fetch(`${API_BASE_URL}/admin/variables-cliente?clienteId=${encodeURIComponent(t.clienteId)}&periodo=${encodeURIComponent(periodoActualVal)}&rutTrabajador=${encodeURIComponent(t.id)}`)
+            .then(r => r.json())
+            .then(res => {
+                if (res.success && Array.isArray(res.data) && res.data.length > 0) {
+                    const v = res.data[0];
+                    document.getElementById('var-dias').value = Math.max(0, 30 - (Number(v.ausencias) || 0));
+                    document.getElementById('var-he').value = Number(v.horas_extras) || 0;
+                    document.getElementById('var-bonos').value = Number(v.bonos) || 0;
+                    document.getElementById('var-anticipos').value = Number(v.anticipos) || 0;
+                }
+            })
+            .catch(() => {});
+    }
 }
 
 async function previewNomina() {
@@ -2190,7 +2867,7 @@ async function previewNomina() {
         const result = await response.json();
 
         if (!result.success) {
-            alert('❌ Error al calcular: ' + (result.error || 'Error desconocido'));
+            alert(safeAdminError(result.error, 'No se pudo calcular la liquidación.', response.status));
             return;
         }
 
@@ -2280,6 +2957,23 @@ function cerrarPreview() {
     document.getElementById('modal-preview-nomina').style.display = 'none';
     // Reabrir modal de variables para poder editar
     document.getElementById('modal-variables-nomina').style.display = 'flex';
+
+    // Si el cliente envió variables para este trabajador y período, precargarlas automáticamente
+    const periodoActualVal = document.getElementById('var-periodo').value;
+    if (t.clienteId && t.id && periodoActualVal) {
+        fetch(`${API_BASE_URL}/admin/variables-cliente?clienteId=${encodeURIComponent(t.clienteId)}&periodo=${encodeURIComponent(periodoActualVal)}&rutTrabajador=${encodeURIComponent(t.id)}`)
+            .then(r => r.json())
+            .then(res => {
+                if (res.success && Array.isArray(res.data) && res.data.length > 0) {
+                    const v = res.data[0];
+                    document.getElementById('var-dias').value = Math.max(0, 30 - (Number(v.ausencias) || 0));
+                    document.getElementById('var-he').value = Number(v.horas_extras) || 0;
+                    document.getElementById('var-bonos').value = Number(v.bonos) || 0;
+                    document.getElementById('var-anticipos').value = Number(v.anticipos) || 0;
+                }
+            })
+            .catch(() => {});
+    }
 }
 
 async function generarPDFFinal() {
@@ -2305,7 +2999,7 @@ async function generarPDFFinal() {
         const result = await response.json();
 
         if (!result.success) {
-            alert('❌ Error al generar el PDF: ' + (result.error || 'Error desconocido'));
+            alert(safeAdminError(result.error, 'No se pudo generar el PDF.', response.status));
             return;
         }
 
@@ -2315,12 +3009,12 @@ async function generarPDFFinal() {
 
         // Caso 1: Storage disponible → usar Signed URL
         if (result.urlPDF) {
-            alert('✅ ¡Liquidación generada y guardada en Firebase Storage!\n\nDescargando PDF...');
+            alert('✅ ¡Liquidación generada y guardada en la nube!\n\nDescargando PDF...');
             descargarPDF(result.urlPDF, window.currentPreviewData.clienteId);
 
-        // Caso 2: Sin Storage → descarga directa desde base64
+        // Caso 2: Sin Storage nube (plan Spark / modo local) → descarga directa desde base64
         } else if (result.pdfBase64) {
-            alert('✅ ¡Liquidación generada exitosamente!\n\nEl PDF se descargará ahora.\n\n(Nota: Firebase Storage no está activo — el PDF no se guardó en la nube, pero los metadatos sí quedaron en Firestore)');
+            alert('✅ ¡Liquidación generada exitosamente!\n\nEl PDF se descargará ahora y quedó respaldado en el sistema.');
             const byteChars = atob(result.pdfBase64);
             const byteNums = new Array(byteChars.length);
             for (let i = 0; i < byteChars.length; i++) byteNums[i] = byteChars.charCodeAt(i);
@@ -2351,27 +3045,21 @@ async function generarPDFFinal() {
 async function loadLiquidaciones() {
     const tbody = document.getElementById('table-liquidaciones-body');
     if (!tbody) return;
-    tbody.innerHTML = `<tr><td colspan="5" style="text-align:center; padding:15px; color:#888;">Cargando liquidaciones...</td></tr>`;
+    const selectedClient = document.getElementById('admin-rem-filter-cliente')?.value || document.getElementById('admin-rem-empresa')?.value || '';
+    if (!selectedClient) {
+        tbody.innerHTML = `<tr><td colspan="5" style="text-align:center; padding:15px; color:#888;">Selecciona un cliente para ver sus liquidaciones.</td></tr>`;
+        return;
+    }
+    tbody.innerHTML = `<tr><td colspan="5" style="text-align:center; padding:15px; color:#888;">Cargando liquidaciones de ${escapeDocHtml(selectedClient)}...</td></tr>`;
 
     try {
-        // Cargar liquidaciones de todos los clientes que tenemos en cache
-        const clienteIds = [...new Set((window.adminTrabajadores || []).map(t => t.clienteId).filter(Boolean))];
-
-        if (clienteIds.length === 0) {
-            tbody.innerHTML = `<tr><td colspan="5" style="text-align:center; padding:15px; color:#888;">No hay clientes con trabajadores registrados.</td></tr>`;
-            return;
-        }
-
-        const allLiqs = [];
-        for (const clienteId of clienteIds) {
-            const res = await fetch('/api/remuneraciones/lista-liquidaciones', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ clienteId })
-            });
-            const data = await res.json();
-            if (data.success && data.data) allLiqs.push(...data.data);
-        }
+        const res = await fetch(`${API_BASE_URL}/remuneraciones/lista-liquidaciones`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ clienteId: selectedClient })
+        });
+        const data = await res.json();
+        const allLiqs = (data.success && Array.isArray(data.data)) ? data.data : [];
 
         if (allLiqs.length === 0) {
             tbody.innerHTML = `<tr><td colspan="5" style="text-align:center; padding:15px; color:#888;">No hay liquidaciones generadas aún.</td></tr>`;
@@ -2411,34 +3099,33 @@ async function loadLiquidaciones() {
 
 async function descargarPDF(filePath, clienteId) {
     try {
-        // Obtener token Firebase Auth del usuario actual
-        let token = '';
-        if (typeof firebase !== 'undefined' && firebase.auth && firebase.auth().currentUser) {
-            token = await firebase.auth().currentUser.getIdToken();
-        }
+        const authHeaders = await adminAuthHeaders();
 
         const response = await fetch('/api/remuneraciones/descargar-pdf', {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json',
-                'Authorization': token ? `Bearer ${token}` : ''
+                ...authHeaders
             },
             body: JSON.stringify({ filePath, clienteId })
         });
 
         const result = await response.json();
 
-        if (!result.success || !result.url) {
-            alert('❌ Error al generar el enlace de descarga: ' + (result.error || 'Sin respuesta'));
+        if (!response.ok || !result.success || (!result.url && !result.pdfBase64)) {
+            alert(safeAdminError(result.error, 'No se pudo generar el enlace de descarga.', response.status));
             return;
         }
 
-        // Abrir la URL firmada en una pestaña nueva
-        window.open(result.url, '_blank');
+        if (result.url) {
+            window.open(result.url, '_blank');
+        } else if (result.pdfBase64) {
+            descargarPDFBase64(result.pdfBase64, result.filename || 'liquidacion.pdf');
+        }
 
     } catch (error) {
-        console.error('Error descargando PDF:', error);
-        alert('❌ Error de conexión al descargar el PDF.');
+        console.error('Error descargando PDF:', window.SVErrorSanitizer ? window.SVErrorSanitizer.sanitizeForLog(error) : 'download_pdf_error');
+        alert(safeAdminError(error, 'Error de conexión al descargar el PDF.'));
     }
 }
 
@@ -2481,18 +3168,18 @@ window.deleteDocumentAdmin = async function(documentoId) {
         
         if(data.success) {
             // Recargar vistas
-            if (document.getElementById('view-documentos-global')?.style.display !== 'none') {
+            if (document.getElementById('view-documental')?.style.display !== 'none') {
                 loadDocumentosGlobales();
             }
             if (document.getElementById('view-bandeja')?.style.display !== 'none') {
-                loadBandejaEntrada();
+                loadBandejaPendientes();
             }
         } else {
-            alert('Error al eliminar: ' + data.error);
+            alert(safeAdminError(data.error, 'No se pudo eliminar el documento.', res.status));
         }
     } catch(e) {
-        console.error(e);
-        alert('Error de conexión con el servidor al intentar eliminar.');
+        console.error('Error eliminando documento:', window.SVErrorSanitizer ? window.SVErrorSanitizer.sanitizeForLog(e) : 'delete_doc_error');
+        alert(safeAdminError(e, 'Error de conexión con el servidor al intentar eliminar.'));
     }
 };
 
@@ -2936,78 +3623,571 @@ async function processMotorCentral() {
 
         const response = await fetch('http://localhost:3000/api/procesar-facturas', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: { 'Content-Type': 'application/json', ...await adminAuthHeaders() },
             body: JSON.stringify(payload)
         });
 
         const result = await response.json();
 
         if (result.success) {
-            alert("¡Éxito! El Motor Contable Central procesó las facturas, generó el F29 y envió a Conciliación Bancaria.");
+            alert("¡Éxito! Los DTE quedaron guardados, se generaron los asientos contables y el F29. El portal cliente verá los datos al actualizar sus módulos.");
             window.facturasDTE = [];
             renderDteTable();
             
             // Refrescar perfil para ver nuevo remanente si hubiese
             loadTaxProfile();
         } else {
-            alert("Error del motor: " + (result.error || "Desconocido"));
+            alert(safeAdminError(result.error, 'No se pudieron procesar los DTEs.', response.status));
         }
     } catch(e) {
-        console.error(e);
-        alert("Error de conexión al servidor");
+        console.error('Error procesando DTEs:', window.SVErrorSanitizer ? window.SVErrorSanitizer.sanitizeForLog(e) : 'motor_error');
+        alert(safeAdminError(e, 'Error de conexión al servidor.'));
     } finally {
         btn.disabled = false;
         btn.innerHTML = "🚀 Procesar al Motor Central";
     }
 }
 
-async function loadTaxProfile() {
-    const rut = document.getElementById('imp-rut-cliente').value;
+window.currentF29Calculation = null;
+
+function formatF29Money(value) {
+    const num = Math.round(Number(value) || 0);
+    return num < 0 ? `-$${Math.abs(num).toLocaleString('es-CL')}` : `$${num.toLocaleString('es-CL')}`;
+}
+
+function readPropuestaSiiInputs() {
+    const propuesta = {};
+    document.querySelectorAll('.f29-sii-input').forEach(input => {
+        const code = input.getAttribute('data-code');
+        const val = input.value.trim();
+        if (code && val !== '') {
+            propuesta[code] = Number(val);
+        }
+    });
+    return propuesta;
+}
+
+window.recalcularContrasteSiiEnVivo = function() {
+    if (!window.currentF29Calculation || !window.currentF29Calculation.calculado) return;
+    const calc = window.currentF29Calculation.calculado;
+    const codigos = calc.codigos || {};
+    let hasAny = false;
+    let diffs = 0;
+
+    document.querySelectorAll('.f29-sii-input').forEach(input => {
+        const code = input.getAttribute('data-code');
+        const svVal = Math.round(Number(codigos[code]?.monto) || 0);
+        const raw = input.value.trim();
+        const diffCell = document.getElementById(`f29-diff-${code}`);
+        const statusCell = document.getElementById(`f29-status-${code}`);
+
+        if (raw === '') {
+            if (diffCell) { diffCell.textContent = '—'; diffCell.style.color = '#888'; }
+            if (statusCell) { statusCell.innerHTML = '<span style="color:#888; font-size:12px;">Sin contrastar</span>'; }
+            return;
+        }
+
+        hasAny = true;
+        const siiVal = Math.round(Number(raw) || 0);
+        const diff = svVal - siiVal;
+        const cuadra = Math.abs(diff) <= 10;
+        if (!cuadra) diffs++;
+
+        if (diffCell) {
+            diffCell.textContent = formatF29Money(diff);
+            diffCell.style.color = cuadra ? '#4ade80' : '#f87171';
+            diffCell.style.fontWeight = '700';
+        }
+        if (statusCell) {
+            statusCell.innerHTML = cuadra
+                ? '<span class="badge" style="background:rgba(74,222,128,0.18); color:#4ade80;">Cuadra con SII</span>'
+                : `<span class="badge" style="background:rgba(248,113,113,0.2); color:#f87171;">Diferencia (${diff > 0 ? 'SV > SII' : 'SII > SV'})</span>`;
+        }
+    });
+
+    const badge = document.getElementById('f29-contraste-badge');
+    if (badge) {
+        if (!hasAny) {
+            badge.style.background = 'rgba(255,255,255,0.08)';
+            badge.style.color = '#cbd5e1';
+            badge.textContent = 'Sin propuesta SII ingresada';
+        } else if (diffs === 0) {
+            badge.style.background = 'rgba(74,222,128,0.2)';
+            badge.style.color = '#4ade80';
+            badge.textContent = '✅ Cuadrado con propuesta SII';
+        } else {
+            badge.style.background = 'rgba(248,113,113,0.22)';
+            badge.style.color = '#f87171';
+            badge.textContent = `⚠️ ${diffs} diferencia(s) con propuesta SII`;
+        }
+    }
+};
+
+window.copiarCalculoSvAPropuestaSii = function() {
+    if (!window.currentF29Calculation || !window.currentF29Calculation.calculado) return;
+    const codigos = window.currentF29Calculation.calculado.codigos || {};
+    document.querySelectorAll('.f29-sii-input').forEach(input => {
+        const code = input.getAttribute('data-code');
+        if (codigos[code] !== undefined) {
+            input.value = Math.round(Number(codigos[code].monto) || 0);
+        }
+    });
+    recalcularContrasteSiiEnVivo();
+};
+
+window.limpiarPropuestaSii = function() {
+    document.querySelectorAll('.f29-sii-input').forEach(input => { input.value = ''; });
+    recalcularContrasteSiiEnVivo();
+};
+
+window.calcularF29DesdeRegistros = async function(useCustomParams = false) {
+    const rut = document.getElementById('imp-rut-cliente')?.value;
+    const periodoInput = document.getElementById('f29-periodo');
+    if (periodoInput && !periodoInput.value) {
+        periodoInput.value = new Date().toISOString().slice(0, 7);
+    }
+    const periodo = periodoInput?.value;
+
+    if (!rut) {
+        alert('Selecciona un cliente para calcular el F29.');
+        return;
+    }
+
     const btn = document.getElementById('btn-load-tax-profile');
-    const container = document.getElementById('tax-profile-container');
-    const dteProcessor = document.getElementById('dte-processor');
+    const originalHtml = btn ? btn.innerHTML : '';
+    if (btn) {
+        btn.disabled = true;
+        btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Calculando...';
+    }
 
-    if(!rut) return alert("Ingresa un RUT de cliente válido");
-
-    btn.disabled = true;
-    btn.innerText = "Cargando...";
+    const body = { rutCliente: rut, periodo };
+    if (useCustomParams) {
+        const ppmVal = document.getElementById('f29-param-ppm')?.value;
+        const remVal = document.getElementById('f29-param-remanente')?.value;
+        const impUnicoVal = document.getElementById('f29-param-imp-unico')?.value;
+        const honVal = document.getElementById('f29-param-honorarios')?.value;
+        const utmVal = document.getElementById('f29-param-utm')?.value;
+        const usoComunVal = document.getElementById('f29-param-uso-comun')?.value;
+        if (ppmVal !== '' && ppmVal !== undefined) body.tasaPPM = Number(ppmVal) / 100;
+        if (remVal !== '' && remVal !== undefined) body.remanenteAnterior = Number(remVal);
+        if (impUnicoVal !== '' && impUnicoVal !== undefined) body.impuestoUnicoManual = Number(impUnicoVal);
+        if (honVal !== '' && honVal !== undefined) body.retencionHonorariosManual = Number(honVal);
+        if (utmVal !== '' && utmVal !== undefined) body.utmActual = Number(utmVal);
+        if (usoComunVal !== '' && usoComunVal !== undefined) body.factorUsoComun = Number(usoComunVal) / 100;
+        body.propuestaSii = readPropuestaSiiInputs();
+    }
 
     try {
-        const response = await fetch('http://localhost:3000/api/get-clientes');
-        const data = await response.json();
-        
-        let client = null;
-        if (data.data) {
-            client = data.data.find(c => c.RUT_EMPRESA === rut);
+        const response = await fetch(`${API_BASE_URL}/admin/f29/calcular`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', ...await adminAuthHeaders() },
+            body: JSON.stringify(body)
+        });
+        const rawText = await response.text();
+        let data = null;
+        try { data = JSON.parse(rawText); } catch (_) {}
+
+        if (!data || !response.ok || !data.success) {
+            alert(safeAdminError(data && data.error, 'No se pudo calcular el F29.', response.status));
+            return;
         }
 
-        if (client && client.REGIMEN_TRIBUTARIO) {
-            document.getElementById('lbl-regimen').innerText = client.REGIMEN_TRIBUTARIO;
-            document.getElementById('lbl-tasa-ppm').innerText = `${client.TASA_PPM * 100}%`;
-            document.getElementById('lbl-afecto-iva').innerText = client.AFECTO_IVA;
+        window.currentF29Calculation = data;
+        renderF29Workspace(data, useCustomParams);
+        cargarHistorialF29Admin(rut);
+    } catch (e) {
+        console.error('Error calculando F29:', window.SVErrorSanitizer ? window.SVErrorSanitizer.sanitizeForLog(e) : 'calc_f29_error');
+        alert(safeAdminError(e, 'Error de conexión al calcular el F29.'));
+    } finally {
+        if (btn) {
+            btn.disabled = false;
+            btn.innerHTML = originalHtml;
+        }
+    }
+};
 
-            try {
-                const cal = JSON.parse(client.CALENDARIO);
-                const calHtml = cal.map(c => `<li style="margin-bottom: 5px;">✅ ${c.obligacion}: <b>${c.vencimiento}</b> (${c.frecuencia})</li>`).join('');
-                document.getElementById('lbl-calendario').innerHTML = `<ul style="margin:0; padding-left: 20px;">${calHtml}</ul>`;
-            } catch(e) {
-                document.getElementById('lbl-calendario').innerText = client.CALENDARIO;
-            }
+function renderF29Workspace(data, preserveParamInputs = false) {
+    const container = document.getElementById('tax-profile-container');
+    const workspace = document.getElementById('f29-workspace');
+    const dteProcessor = document.getElementById('dte-processor');
+    if (container) container.style.display = 'block';
+    if (workspace) workspace.style.display = 'block';
+    if (dteProcessor) dteProcessor.style.display = 'block';
 
-            container.style.display = 'block';
-            if(dteProcessor) dteProcessor.style.display = 'block';
+    const cli = data.cliente || {};
+    const calc = data.calculado || {};
+    const resDocs = calc.resumenDocumentos || {};
+
+    document.getElementById('lbl-regimen').textContent = cli.regimenTributario || 'Pro Pyme General (14 D3)';
+    document.getElementById('lbl-afecto-iva').textContent = cli.afectoIVA ? 'Sí' : 'No (Exento)';
+    document.getElementById('lbl-tasa-ppm').textContent = `${((Number(calc.tasaPPM) || 0) * 100).toFixed(2)}%`;
+    const docsCountEl = document.getElementById('f29-lbl-docs-count');
+    if (docsCountEl) {
+        docsCountEl.textContent = `${resDocs.cantidadVentas || 0} ventas · ${resDocs.cantidadCompras || 0} compras · ${resDocs.cantidadLiquidaciones || 0} liq.`;
+    }
+
+    if (!preserveParamInputs) {
+        const panelCuad = document.getElementById('f29-cuadratura-panel');
+        if (panelCuad) { panelCuad.style.display = 'none'; panelCuad.innerHTML = ''; }
+        const chkPpm = document.getElementById('f29-check-ppm');
+        const chkRem = document.getElementById('f29-check-remanente');
+        if (chkPpm) chkPpm.checked = false;
+        if (chkRem) chkRem.checked = false;
+        document.getElementById('f29-param-ppm').value = ((Number(calc.tasaPPM) || 0) * 100).toFixed(2);
+        document.getElementById('f29-param-remanente').value = Math.round(Number(calc.remanenteAnterior) || 0);
+        document.getElementById('f29-param-imp-unico').value = Math.round(Number(calc.impuestoUnico) || 0);
+        document.getElementById('f29-param-honorarios').value = Math.round(Number(calc.retencionHonorarios) || 0);
+        document.getElementById('f29-param-utm').value = calc.utmActual ? Math.round(Number(calc.utmActual)) : '';
+    }
+
+    const estadoPeriodo = String(data.estadoPeriodo || 'ABIERTO').toUpperCase();
+    const lockBadge = document.getElementById('f29-periodo-lock-badge');
+    const btnCerrar = document.getElementById('btn-f29-cerrar-periodo');
+    const btnReabrir = document.getElementById('btn-f29-reabrir-periodo');
+    const isClosed = estadoPeriodo === 'CERRADO';
+    if (lockBadge) {
+        lockBadge.textContent = isClosed ? '🔒 Período CERRADO' : 'Período ABIERTO';
+        lockBadge.style.background = isClosed ? 'rgba(248,113,113,0.2)' : 'rgba(74,222,128,0.18)';
+        lockBadge.style.color = isClosed ? '#f87171' : '#4ade80';
+    }
+    if (btnCerrar) btnCerrar.style.display = isClosed ? 'none' : 'inline-block';
+    if (btnReabrir) btnReabrir.style.display = isClosed ? 'inline-block' : 'none';
+
+    const estadoBadge = document.getElementById('f29-estado-actual-badge');
+    if (estadoBadge) {
+        const saved = data.registroGuardado;
+        estadoBadge.textContent = saved ? `Guardado: ${saved.estado.toUpperCase()}${saved.folioSii ? ` · Folio ${saved.folioSii}` : ''}` : 'Borrador (aún sin guardar)';
+        estadoBadge.style.background = saved && ['declarado', 'pagado'].includes(saved.estado) ? 'rgba(74,222,128,0.2)' : 'rgba(255,193,7,0.18)';
+        estadoBadge.style.color = saved && ['declarado', 'pagado'].includes(saved.estado) ? '#4ade80' : '#ffc107';
+    }
+    if (data.registroGuardado && !preserveParamInputs) {
+        document.getElementById('f29-save-estado').value = data.registroGuardado.estado || 'borrador';
+        document.getElementById('f29-save-folio').value = data.registroGuardado.folioSii || '';
+        document.getElementById('f29-save-obs').value = data.registroGuardado.observaciones || '';
+    } else if (!preserveParamInputs) {
+        document.getElementById('f29-save-estado').value = 'borrador';
+        document.getElementById('f29-save-folio').value = '';
+        document.getElementById('f29-save-obs').value = '';
+    }
+
+    // Advertencias
+    const advBox = document.getElementById('f29-advertencias');
+    if (advBox) {
+        const advs = calc.advertencias || [];
+        if (advs.length > 0) {
+            advBox.style.display = 'block';
+            advBox.innerHTML = `<div style="background:rgba(245,158,11,0.14); border:1px solid rgba(245,158,11,0.4); color:#fcd34d; padding:12px 14px; border-radius:8px; font-size:13px;">${advs.map(a => `<div>⚠️ ${escapeDocHtml(a)}</div>`).join('')}</div>`;
         } else {
-            alert("No se encontró configuración tributaria para este cliente. Probablemente no ha completado el Onboarding en su Portal Cliente.");
-            container.style.display = 'none';
-            if(dteProcessor) dteProcessor.style.display = 'none';
+            advBox.style.display = 'none';
+            advBox.innerHTML = '';
+        }
+    }
+
+    // KPIs
+    document.getElementById('f29-kpi-debito').textContent = formatF29Money(calc.ivaVentas);
+    document.getElementById('f29-kpi-ventas-netas').textContent = `Ventas netas: ${formatF29Money(calc.ventasNetas)}${calc.ventasExentas ? ` · Exentas: ${formatF29Money(calc.ventasExentas)}` : ''}`;
+    document.getElementById('f29-kpi-credito').textContent = formatF29Money(calc.creditoFiscalTotal);
+    document.getElementById('f29-kpi-compras-netas').textContent = `Compras netas: ${formatF29Money(calc.comprasNetas)} · Rem. ant.: ${formatF29Money(calc.remanenteAnterior)}`;
+    document.getElementById('f29-kpi-iva').textContent = formatF29Money(calc.ivaAPagar);
+    document.getElementById('f29-kpi-remanente-sig').textContent = `Remanente sig.: ${formatF29Money(calc.remanenteSiguiente)}${calc.remanenteSiguienteUtm ? ` (${calc.remanenteSiguienteUtm} UTM)` : ''}`;
+    document.getElementById('f29-kpi-ppm').textContent = formatF29Money((calc.ppm || 0) + (calc.impuestoUnico || 0) + (calc.retencionHonorarios || 0));
+    document.getElementById('f29-kpi-retenciones').textContent = `PPM: ${formatF29Money(calc.ppm)} · Imp. Único: ${formatF29Money(calc.impuestoUnico)} · Hon.: ${formatF29Money(calc.retencionHonorarios)}`;
+    document.getElementById('f29-kpi-total').textContent = formatF29Money(calc.totalPagarF29);
+
+    // Tabla de Contraste SII
+    const tbodyContraste = document.getElementById('f29-contraste-body');
+    if (tbodyContraste) {
+        const lineas = (data.contrasteSii && data.contrasteSii.lineas) || [];
+        tbodyContraste.innerHTML = '';
+        lineas.forEach(line => {
+            const tr = document.createElement('tr');
+            const isTotal = line.codigo === '91';
+            if (isTotal) tr.style.background = 'rgba(245,158,11,0.08)';
+            const siiValStr = line.sii !== null && line.sii !== undefined ? String(line.sii) : '';
+            tr.innerHTML = `
+                <td style="font-weight:700; color:#60a5fa;">Cód. ${escapeDocHtml(line.codigo)}</td>
+                <td style="${isTotal ? 'font-weight:700; color:#fde047;' : 'color:white;'}">${escapeDocHtml(line.nombre)}</td>
+                <td style="text-align:right; font-weight:700; color:${isTotal ? '#fde047' : 'white'};">${formatF29Money(line.sistema)}</td>
+                <td style="text-align:right;">
+                    <input type="number" class="form-input f29-sii-input" data-code="${escapeDocHtml(line.codigo)}" value="${escapeDocHtml(siiValStr)}" placeholder="Monto SII" oninput="recalcularContrasteSiiEnVivo()" style="width:140px; text-align:right; padding:6px 8px;">
+                </td>
+                <td id="f29-diff-${escapeDocHtml(line.codigo)}" style="text-align:right;">—</td>
+                <td id="f29-status-${escapeDocHtml(line.codigo)}"></td>
+            `;
+            tbodyContraste.appendChild(tr);
+        });
+        recalcularContrasteSiiEnVivo();
+    }
+
+    // Tabla Documentos considerados (con selector de tratamiento IVA RCV en compras)
+    const tbodyDocs = document.getElementById('f29-docs-body');
+    if (tbodyDocs) {
+        const docs = calc.documentosIncluidos || [];
+        if (docs.length === 0) {
+            tbodyDocs.innerHTML = '<tr><td colspan="9" style="text-align:center; color:#888; padding:16px;">No hay DTEs registrados en este período.</td></tr>';
+        } else {
+            tbodyDocs.innerHTML = '';
+            const cliIdEsc = escapeDocHtml(cli.id || cli.rut || '');
+            docs.forEach(d => {
+                const tr = document.createElement('tr');
+                const badgeColor = d.tipo === 'VENTA' ? '#4ade80' : (d.tipo === 'COMPRA' ? '#fbbf24' : '#c084fc');
+                const tratActual = d.tratamientoIva || 'credito_fiscal';
+                const tratCell = d.tipo === 'COMPRA' && d.id
+                    ? `<select class="form-input" style="padding:4px 6px; font-size:12px;" onchange="cambiarTratamientoIvaCompra('${cliIdEsc}', '${escapeDocHtml(d.id)}', this.value)" ${isClosed ? 'disabled' : ''}>
+                            <option value="credito_fiscal" ${tratActual === 'credito_fiscal' ? 'selected' : ''}>Crédito Fiscal</option>
+                            <option value="iva_no_recuperable" ${tratActual === 'iva_no_recuperable' ? 'selected' : ''}>IVA No Recuperable</option>
+                            <option value="uso_comun" ${tratActual === 'uso_comun' ? 'selected' : ''}>Uso Común</option>
+                            <option value="no_incluir" ${tratActual === 'no_incluir' ? 'selected' : ''}>No Incluir RCV</option>
+                       </select>`
+                    : '<span style="color:#888; font-size:12px;">N/A</span>';
+                tr.innerHTML = `
+                    <td><span class="badge" style="background:rgba(255,255,255,0.08); color:${badgeColor};">${escapeDocHtml(d.tipo)}</span></td>
+                    <td>${escapeDocHtml(d.tipoDoc)}</td>
+                    <td>${escapeDocHtml(d.folio)}</td>
+                    <td>${escapeDocHtml(d.fecha)}</td>
+                    <td>${escapeDocHtml(d.razonSocial)}</td>
+                    <td>${tratCell}</td>
+                    <td style="text-align:right;">${formatF29Money(d.neto)}</td>
+                    <td style="text-align:right;">${formatF29Money(d.iva)}</td>
+                    <td style="text-align:right; font-weight:600;">${formatF29Money(d.total)}</td>
+                `;
+                tbodyDocs.appendChild(tr);
+            });
+        }
+    }
+}
+
+window.cambiarTratamientoIvaCompra = async function(clienteId, facturaId, tratamientoIva) {
+    const factorPct = Number(document.getElementById('f29-param-uso-comun')?.value);
+    const factorUsoComun = Number.isFinite(factorPct) ? factorPct / 100 : 1;
+    try {
+        const res = await fetch(`${API_BASE_URL}/admin/facturas/${encodeURIComponent(clienteId)}/${encodeURIComponent(facturaId)}/tratamiento-iva`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json', ...await adminAuthHeaders() },
+            body: JSON.stringify({ tratamientoIva, factorUsoComun })
+        });
+        const result = await res.json();
+        if (!res.ok || !result.success) {
+            alert(safeAdminError(result.error, 'No se pudo actualizar el tratamiento IVA.', res.status));
+        }
+        await calcularF29DesdeRegistros(true);
+    } catch (e) {
+        console.error('Error actualizando tratamiento IVA:', window.SVErrorSanitizer ? window.SVErrorSanitizer.sanitizeForLog(e) : 'iva_error');
+        alert(safeAdminError(e, 'Error de conexión al actualizar el tratamiento IVA.'));
+    }
+};
+
+window.cerrarPeriodoContable = async function() {
+    const rut = document.getElementById('imp-rut-cliente')?.value;
+    const periodo = document.getElementById('f29-periodo')?.value;
+    if (!rut || !periodo) return;
+    if (!confirm(`¿Cerrar formalmente el período ${periodo}? Se bloquearán creaciones y ediciones de DTEs, asientos y conciliaciones.`)) return;
+    const motivo = prompt('Motivo o nota de cierre (opcional):', 'F29 revisado y cerrado.') ?? '';
+    try {
+        const res = await fetch(`${API_BASE_URL}/admin/periodos/cerrar`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', ...await adminAuthHeaders() },
+            body: JSON.stringify({ rutCliente: rut, periodo, motivo })
+        });
+        const result = await res.json();
+        if (res.ok && result.success) {
+            alert(result.message || 'Período cerrado.');
+            await calcularF29DesdeRegistros(true);
+        } else {
+            alert(safeAdminError(result.error, 'No se pudo cerrar el período.', res.status));
         }
     } catch (e) {
-        console.error(e);
-        alert("Error al cargar perfil tributario");
-    } finally {
-        btn.disabled = false;
-        btn.innerText = "Cargar Perfil";
+        alert(safeAdminError(e, 'Error de conexión al cerrar período.'));
     }
+};
+
+window.reabrirPeriodoContable = async function() {
+    const rut = document.getElementById('imp-rut-cliente')?.value;
+    const periodo = document.getElementById('f29-periodo')?.value;
+    if (!rut || !periodo) return;
+    const motivo = prompt(`Motivo OBLIGATORIO de auditoría para reabrir el período cerrado ${periodo}:`, '');
+    if (motivo === null) return;
+    if (motivo.trim().length < 5) {
+        alert('Debes ingresar un motivo de al menos 5 caracteres para auditar la reapertura.');
+        return;
+    }
+    try {
+        const res = await fetch(`${API_BASE_URL}/admin/periodos/reabrir`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', ...await adminAuthHeaders() },
+            body: JSON.stringify({ rutCliente: rut, periodo, motivo: motivo.trim() })
+        });
+        const result = await res.json();
+        if (res.ok && result.success) {
+            alert(result.message || 'Período reabierto con auditoría.');
+            await calcularF29DesdeRegistros(true);
+        } else {
+            alert(safeAdminError(result.error, 'No se pudo reabrir el período.', res.status));
+        }
+    } catch (e) {
+        alert(safeAdminError(e, 'Error de conexión al reabrir período.'));
+    }
+};
+
+window.guardarF29Admin = async function() {
+    if (!window.currentF29Calculation || !window.currentF29Calculation.calculado) {
+        alert('Primero calcula el F29 de un cliente y período.');
+        return;
+    }
+
+    const rut = document.getElementById('imp-rut-cliente')?.value;
+    const periodo = document.getElementById('f29-periodo')?.value;
+    const estado = document.getElementById('f29-save-estado')?.value || 'borrador';
+    const folioSii = document.getElementById('f29-save-folio')?.value.trim() || '';
+    const observaciones = document.getElementById('f29-save-obs')?.value.trim() || '';
+    const ppmValidado = Boolean(document.getElementById('f29-check-ppm')?.checked);
+    const remanenteValidado = Boolean(document.getElementById('f29-check-remanente')?.checked);
+    const notificarCliente = Boolean(document.getElementById('f29-save-notificar')?.checked);
+    const propuestaSii = readPropuestaSiiInputs();
+
+    if (['revisado', 'declarado', 'pagado'].includes(estado) && (!ppmValidado || !remanenteValidado)) {
+        alert('Antes de marcar el F29 como revisado/declarado/pagado debes confirmar ambas casillas de validación (PPM y Remanente anterior).');
+        return;
+    }
+
+    const btn = document.getElementById('btn-guardar-f29');
+    const origHtml = btn ? btn.innerHTML : '';
+    if (btn) {
+        btn.disabled = true;
+        btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Guardando...';
+    }
+
+    try {
+        const res = await fetch(`${API_BASE_URL}/admin/f29/guardar`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', ...await adminAuthHeaders() },
+            body: JSON.stringify({
+                rutCliente: rut,
+                periodo,
+                calculado: window.currentF29Calculation.calculado,
+                propuestaSii,
+                estado,
+                folioSii,
+                observaciones,
+                ppmValidado,
+                remanenteValidado,
+                notificarCliente
+            })
+        });
+        const result = await res.json();
+        if (res.ok && result.success) {
+            alert(result.message || 'F29 guardado correctamente.');
+            await calcularF29DesdeRegistros(true);
+        } else {
+            alert(safeAdminError(result.error, 'No se pudo guardar el F29.', res.status));
+        }
+    } catch (e) {
+        console.error('Error guardando F29:', window.SVErrorSanitizer ? window.SVErrorSanitizer.sanitizeForLog(e) : 'save_f29_error');
+        alert(safeAdminError(e, 'Error de conexión al guardar el F29.'));
+    } finally {
+        if (btn) {
+            btn.disabled = false;
+            btn.innerHTML = origHtml;
+        }
+    }
+};
+
+window.ejecutarCuadraturaIntegral = async function() {
+    const rut = document.getElementById('imp-rut-cliente')?.value;
+    const periodo = document.getElementById('f29-periodo')?.value;
+    const panel = document.getElementById('f29-cuadratura-panel');
+    if (!rut || !periodo || !panel) return;
+
+    panel.style.display = 'block';
+    panel.innerHTML = '<div style="color:#93c5fd; font-size:13px;">⏳ Ejecutando cuadratura transversal...</div>';
+
+    const ppmVal = document.getElementById('f29-param-ppm')?.value;
+    const remVal = document.getElementById('f29-param-remanente')?.value;
+    const usoVal = document.getElementById('f29-param-uso-comun')?.value;
+    try {
+        const res = await fetch(`${API_BASE_URL}/admin/cuadratura`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', ...await adminAuthHeaders() },
+            body: JSON.stringify({
+                rutCliente: rut,
+                periodo,
+                tasaPPM: ppmVal !== '' ? Number(ppmVal) / 100 : undefined,
+                remanenteAnterior: remVal !== '' ? Number(remVal) : undefined,
+                factorUsoComun: usoVal !== '' ? Number(usoVal) / 100 : 1
+            })
+        });
+        const result = await res.json();
+        if (!res.ok || !result.success) {
+            panel.innerHTML = `<div style="color:#f87171;">${escapeDocHtml(safeAdminError(result.error, 'No se pudo ejecutar la cuadratura.', res.status))}</div>`;
+            return;
+        }
+        const q = result.data;
+        const rowsHtml = (q.checks || []).map(c => {
+            const ok = c.estado === 'OK';
+            return `<tr style="border-bottom:1px solid rgba(255,255,255,0.06);">
+                <td style="padding:8px; font-weight:600; color:white;">${escapeDocHtml(c.nombre)}</td>
+                <td style="padding:8px;"><span class="badge" style="background:${ok ? 'rgba(74,222,128,0.18)' : 'rgba(248,113,113,0.2)'}; color:${ok ? '#4ade80' : '#f87171'};">${escapeDocHtml(c.estado)}</span></td>
+                <td style="padding:8px; text-align:right; color:${c.diferencia === 0 ? '#4ade80' : '#f87171'};">${formatF29Money(c.diferencia)}</td>
+                <td style="padding:8px; font-size:12px; color:#cbd5e1;">${escapeDocHtml(c.mensaje)}</td>
+            </tr>`;
+        }).join('');
+        panel.innerHTML = `
+            <div style="background:rgba(0,0,0,0.28); border:1px solid ${q.estadoGlobal === 'OK' ? 'rgba(74,222,128,0.35)' : 'rgba(248,113,113,0.4)'}; border-radius:8px; padding:12px;">
+                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+                    <strong style="color:white;">Cuadratura Integral (${escapeDocHtml(q.periodo)})</strong>
+                    <span class="badge" style="background:${q.estadoGlobal === 'OK' ? 'rgba(74,222,128,0.2)' : 'rgba(248,113,113,0.22)'}; color:${q.estadoGlobal === 'OK' ? '#4ade80' : '#f87171'};">Estado Global: ${escapeDocHtml(q.estadoGlobal)}</span>
+                </div>
+                <table style="width:100%; border-collapse:collapse; font-size:13px;">
+                    <thead><tr><th style="text-align:left; padding:6px; color:#888;">Bloque</th><th style="text-align:left; padding:6px; color:#888;">Estado</th><th style="text-align:right; padding:6px; color:#888;">Diferencia</th><th style="text-align:left; padding:6px; color:#888;">Detalle</th></tr></thead>
+                    <tbody>${rowsHtml}</tbody>
+                </table>
+            </div>`;
+    } catch (e) {
+        panel.innerHTML = `<div style="color:#f87171;">Error de conexión al ejecutar cuadratura.</div>`;
+    }
+};
+
+async function cargarHistorialF29Admin(rutCliente) {
+    const tbody = document.getElementById('f29-historial-body');
+    if (!tbody || !rutCliente) return;
+    tbody.innerHTML = '<tr><td colspan="9" style="text-align:center; color:#888; padding:16px;">Cargando historial...</td></tr>';
+    try {
+        const res = await fetch(`${API_BASE_URL}/admin/f29/historial?rutCliente=${encodeURIComponent(rutCliente)}`);
+        const result = await res.json();
+        if (!res.ok || !result.success || !Array.isArray(result.data) || result.data.length === 0) {
+            tbody.innerHTML = '<tr><td colspan="9" style="text-align:center; color:#888; padding:16px;">Sin declaraciones F29 guardadas aún para este cliente.</td></tr>';
+            return;
+        }
+        tbody.innerHTML = '';
+        result.data.forEach(item => {
+            const tr = document.createElement('tr');
+            const cEstado = item.contrasteEstado === 'CUADRADO'
+                ? '<span class="badge" style="background:rgba(74,222,128,0.18); color:#4ade80;">Cuadrado</span>'
+                : item.contrasteEstado === 'CON_DIFERENCIAS'
+                    ? `<span class="badge" style="background:rgba(248,113,113,0.2); color:#f87171;">${item.contrasteDiferencias || 1} dif.</span>`
+                    : '<span style="color:#888; font-size:12px;">Sin contraste</span>';
+            const estadoLabel = escapeDocHtml((item.estado || 'borrador').toUpperCase());
+            tr.innerHTML = `
+                <td style="font-weight:600;">${escapeDocHtml(item.mesAno || item.id)}</td>
+                <td style="text-align:right;">${formatF29Money(item.ventasNetas)}</td>
+                <td style="text-align:right;">${formatF29Money(item.comprasNetas)}</td>
+                <td style="text-align:right;">${formatF29Money(item.ivaAPagar)}</td>
+                <td style="text-align:right; color:#60a5fa;">${formatF29Money(item.remanenteSiguiente)}</td>
+                <td style="text-align:right;">${formatF29Money(item.ppm)}</td>
+                <td style="text-align:right; font-weight:700; color:#fde047;">${formatF29Money(item.totalPagarF29)}</td>
+                <td>${cEstado}</td>
+                <td><span class="badge" style="background:rgba(255,255,255,0.08); color:white;">${estadoLabel}</span></td>
+            `;
+            tbody.appendChild(tr);
+        });
+    } catch (e) {
+        console.error('Error cargando historial F29:', e);
+        tbody.innerHTML = '<tr><td colspan="9" style="text-align:center; color:#f87171; padding:16px;">Error cargando historial.</td></tr>';
+    }
+}
+
+async function loadTaxProfile() {
+    return calcularF29DesdeRegistros(false);
 }
 
 // ==========================================
@@ -3162,79 +4342,225 @@ function openAdminUploadModal() {
     }
 }
 
+let isAdminDocumentUploadInFlight = false;
+let pendingAdminUploadAttemptKey = null;
+let pendingAdminUploadFingerprint = '';
+
+function createAdminUploadIdempotencyKey() {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+        return `adm-${crypto.randomUUID()}`;
+    }
+    return `adm-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function readFileAsDataUrl(file) {
+    return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = () => reject(new Error('No se pudo leer el archivo seleccionado.'));
+        reader.onabort = () => reject(new Error('La lectura del archivo fue cancelada.'));
+        reader.readAsDataURL(file);
+    });
+}
+
+function formatAdminDocumentError(data, httpStatus, fallback) {
+    const code = data && typeof data.code === 'string' ? data.code : '';
+    const serverMsg = data && typeof data.error === 'string' ? data.error : '';
+    if (httpStatus === 413 || code === 'FILE_TOO_LARGE') {
+        return safeAdminError(serverMsg || 'El archivo excede el tamaño máximo permitido (10 MB).', 'El archivo excede el tamaño máximo permitido (10 MB).', 413);
+    }
+    if (code === 'SUSPICIOUS_DOUBLE_EXTENSION') {
+        return safeAdminError(serverMsg || 'Nombre de archivo rechazado por doble extensión sospechosa.', 'Nombre de archivo rechazado por doble extensión sospechosa.', 415);
+    }
+    if (code === 'INVALID_FILE_SIGNATURE') {
+        return safeAdminError(serverMsg || 'El contenido real del archivo está dañado o no corresponde al formato declarado.', 'El contenido real del archivo está dañado o no corresponde al formato declarado.', 415);
+    }
+    if (httpStatus === 415 || code === 'UNSUPPORTED_FILE_TYPE' || code === 'INVALID_MIME_TYPE') {
+        return safeAdminError(serverMsg || 'Tipo de archivo no permitido. Verifica los formatos habilitados (PDF por defecto).', 'Tipo de archivo no permitido. Verifica los formatos habilitados (PDF por defecto).', 415);
+    }
+    if (httpStatus === 403 || code === 'ACCESS_DENIED') {
+        return safeAdminError(serverMsg || 'No tienes permiso para realizar esta acción sobre el documento.', 'No tienes permiso para realizar esta acción sobre el documento.', 403);
+    }
+    if (httpStatus === 404 || code === 'DOCUMENT_NOT_FOUND') {
+        return safeAdminError(serverMsg || 'El documento solicitado no está disponible.', 'El documento solicitado no está disponible.', 404);
+    }
+    if (httpStatus === 409 || code === 'UPLOAD_IN_PROGRESS') {
+        return safeAdminError(serverMsg || 'Ya hay una subida en curso para este documento. Espera unos segundos.', 'Ya hay una subida en curso para este documento. Espera unos segundos.', 409);
+    }
+    return safeAdminError(serverMsg, fallback || 'No se pudo completar la operación documental.', httpStatus);
+}
+
 function closeAdminUploadModal() {
     const modal = document.getElementById('admin-upload-modal');
-    if(modal) modal.style.display = 'none';
-    
-    // Limpiar input
+    if (modal) modal.style.display = 'none';
+
+    // Limpiar input, categoría y clave de intento al cerrar
     const fileInput = document.getElementById('admin-upload-file');
-    if(fileInput) fileInput.value = '';
+    if (fileInput) fileInput.value = '';
+    const categoriaSelect = document.getElementById('admin-upload-categoria');
+    if (categoriaSelect) categoriaSelect.value = 'documentos';
+    pendingAdminUploadAttemptKey = null;
+    pendingAdminUploadFingerprint = '';
 }
 
 async function uploadDocumentAsAdmin() {
+    if (isAdminDocumentUploadInFlight) {
+        return;
+    }
+
     const fileInput = document.getElementById('admin-upload-file');
     const clienteId = document.getElementById('admin-upload-cliente').value;
+    const categoriaEl = document.getElementById('admin-upload-categoria');
+    const categoria = categoriaEl ? String(categoriaEl.value || 'documentos').trim() : 'documentos';
     const btn = document.getElementById('btn-admin-upload');
-    
+
     if (!clienteId) {
-        alert("Selecciona un cliente destino.");
+        alert('Selecciona un cliente destino.');
         return;
     }
-    
+
     if (!fileInput.files || fileInput.files.length === 0) {
-        alert("Selecciona un archivo para subir.");
+        alert('Selecciona un archivo para subir.');
         return;
     }
-    
+
     const file = fileInput.files[0];
+    const maxAdminUploadBytes = 10 * 1024 * 1024;
+    if (!file || file.size === 0) {
+        alert('El archivo seleccionado está vacío.');
+        return;
+    }
+    if (file.size > maxAdminUploadBytes) {
+        alert('El archivo excede el tamaño máximo permitido (10 MB).');
+        return;
+    }
+    const nameParts = String(file.name || '').toLowerCase().split('.').filter(Boolean);
+    const suspiciousIntermediateExts = new Set(['exe', 'bat', 'cmd', 'js', 'mjs', 'php', 'sh', 'ps1', 'html', 'htm', 'svg', 'vbs', 'dll', 'msi', 'scr']);
+    if (nameParts.length > 2 && nameParts.slice(1, -1).some(ext => suspiciousIntermediateExts.has(ext))) {
+        alert('Nombre de archivo rechazado por doble extensión sospechosa.');
+        return;
+    }
+
+    const fingerprint = `${clienteId}::${categoria}::${file.name}::${file.size}::${file.lastModified}`;
+    if (!pendingAdminUploadAttemptKey || pendingAdminUploadFingerprint !== fingerprint) {
+        pendingAdminUploadAttemptKey = createAdminUploadIdempotencyKey();
+        pendingAdminUploadFingerprint = fingerprint;
+    }
+
+    isAdminDocumentUploadInFlight = true;
     btn.disabled = true;
     btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Subiendo...';
-    
+
     try {
-        const reader = new FileReader();
-        reader.readAsDataURL(file);
-        
-        reader.onload = async function() {
-            const base64 = reader.result;
-            const token = await auth.currentUser.getIdToken();
-            
-            const res = await fetch(`${API_BASE_URL}/admin/documentos/upload`, {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    'Authorization': 'Bearer ' + token
-                },
-                body: JSON.stringify({
-                    fileBase64: base64,
-                    filename: file.name,
-                    mimeType: file.type,
-                    clienteId: clienteId
-                })
-            });
-            
-            const data = await res.json();
-            if (data.success) {
-                closeAdminUploadModal();
-                loadDocumentosGlobales(); // Refrescar la tabla
-            } else {
-                alert("Error al subir el documento: " + data.error);
+        const base64 = await readFileAsDataUrl(file);
+        const authHeaders = await adminAuthHeaders();
+
+        const res = await fetch(`${API_BASE_URL}/admin/documentos/upload`, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'X-Idempotency-Key': pendingAdminUploadAttemptKey,
+                ...authHeaders
+            },
+            body: JSON.stringify({
+                fileBase64: base64,
+                filename: file.name,
+                mimeType: file.type,
+                clienteId: clienteId,
+                categoria: categoria,
+                idempotencyKey: pendingAdminUploadAttemptKey
+            })
+        });
+
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data.success) {
+            pendingAdminUploadAttemptKey = null;
+            pendingAdminUploadFingerprint = '';
+            if (data.posibleDuplicado) {
+                alert('⚠️ Documento subido, pero se detectó un posible duplicado con un archivo anterior de este cliente.');
             }
-        };
-    } catch (e) {
-        console.error(e);
-        alert("Error: " + e.message);
+            closeAdminUploadModal();
+            loadDocumentosGlobales(); // Refrescar la tabla
+            if (typeof loadBandejaPendientes === 'function') loadBandejaPendientes();
+            return;
+        }
+
+        if (data.estadoConciliacion === 'pendiente_conciliacion') {
+            pendingAdminUploadAttemptKey = null;
+            pendingAdminUploadFingerprint = '';
+            const incidentRef = data.incidentId ? ` (Ref: ${data.incidentId})` : '';
+            alert(
+                safeAdminError(
+                    data.error,
+                    'El archivo se cargó pero quedó pendiente de conciliación. Reporta esta referencia al equipo técnico.',
+                    res.status
+                ) + incidentRef
+            );
+            return;
+        }
+
+        alert(formatAdminDocumentError(data, res.status, 'No se pudo subir el documento.'));
+    } catch (uploadErr) {
+        console.error('Error subiendo documento admin:', window.SVErrorSanitizer ? window.SVErrorSanitizer.sanitizeForLog(uploadErr) : 'admin_upload_error');
+        alert(safeAdminError(uploadErr, 'No se pudo subir el documento.'));
     } finally {
-        setTimeout(() => {
-            btn.disabled = false;
-            btn.innerHTML = '<i class="fas fa-cloud-upload-alt"></i> Subir Documento';
-        }, 1000); // Dar tiempo para que el onload termine si falla rápido
+        isAdminDocumentUploadInFlight = false;
+        btn.disabled = false;
+        btn.innerHTML = '<i class="fas fa-cloud-upload-alt"></i> Subir Documento';
     }
+}
+
+window.documentosGlobalesCache = [];
+let currentClassifyDocMode = 'dte';
+
+function escapeDocHtml(value) {
+    return String(value ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
+function renderDocumentStatusBadge(d) {
+    const estado = String(d.estado || 'sin_clasificar').toLowerCase();
+    const styles = {
+        sin_clasificar: { bg: 'rgba(255,193,7,0.2)', color: '#ffc107', label: 'Sin Clasificar' },
+        registrado: {
+            bg: 'rgba(74,222,128,0.2)',
+            color: '#4ade80',
+            label: d.duplicado ? 'Registrado (sin duplicar)' : 'Registrado'
+        },
+        clasificado: { bg: 'rgba(96,165,250,0.2)', color: '#60a5fa', label: 'Clasificado' },
+        duplicado: { bg: 'rgba(245,158,11,0.25)', color: '#fbbf24', label: 'Duplicado' },
+        observado: { bg: 'rgba(248,113,113,0.22)', color: '#f87171', label: 'Observado' }
+    };
+    const info = styles[estado] || styles.sin_clasificar;
+    let html = `<span class="badge" style="background: ${info.bg}; color: ${info.color};">${info.label}</span>`;
+    if (d.posibleDuplicado && estado === 'sin_clasificar') {
+        html += `<div style="margin-top: 4px;"><span class="badge" style="background: rgba(245,158,11,0.18); color: #fcd34d; font-size: 11px;"><i class="fas fa-exclamation-triangle"></i> Posible duplicado</span></div>`;
+    }
+    return html;
+}
+
+function formatDocClassificationSummary(d) {
+    const parts = [];
+    if (d.clasificacion) {
+        parts.push(`<strong style="color: #e2e8f0;">${escapeDocHtml(String(d.clasificacion).replace(/_/g, ' '))}</strong>`);
+    }
+    if (d.observacion) {
+        parts.push(`<div style="color: #9ca3af; font-size: 12px; margin-top: 2px;">${escapeDocHtml(d.observacion)}</div>`);
+    }
+    if (d.asientoId) {
+        parts.push(`<div style="color: #60a5fa; font-size: 11px; margin-top: 2px;">Asiento: ${escapeDocHtml(String(d.asientoId).slice(0, 14))}</div>`);
+    }
+    return parts.length ? parts.join('') : '<span style="color: #666; font-size: 12px;">Sin observación</span>';
 }
 
 async function loadDocumentosGlobales() {
     const tbody = document.getElementById('table-documentos-body');
     if(!tbody) return;
-    tbody.innerHTML = '<tr><td colspan="6" style="text-align:center; padding: 20px;">Cargando documentos...</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="7" style="text-align:center; padding: 20px;">Cargando documentos...</td></tr>';
 
     // Leer filtros
     const filtroCliente = document.getElementById('filtro-doc-cliente')?.value;
@@ -3248,6 +4574,7 @@ async function loadDocumentosGlobales() {
         const json = await res.json();
         
         if(json.success && json.data.length > 0) {
+            window.documentosGlobalesCache = json.data;
             let filteredData = json.data;
 
             // Aplicar filtros
@@ -3271,7 +4598,7 @@ async function loadDocumentosGlobales() {
             }
 
             if (filteredData.length === 0) {
-                tbody.innerHTML = '<tr><td colspan="6" style="text-align:center; padding: 20px;">No se encontraron documentos con estos filtros.</td></tr>';
+                tbody.innerHTML = '<tr><td colspan="7" style="text-align:center; padding: 20px;">No se encontraron documentos con estos filtros.</td></tr>';
                 return;
             }
 
@@ -3279,29 +4606,33 @@ async function loadDocumentosGlobales() {
             filteredData.forEach(d => {
                 const tr = document.createElement('tr');
                 tr.style.borderBottom = '1px solid rgba(255,255,255,0.05)';
-                let estadoBadge = d.estado === 'sin_clasificar' ? '<span class="badge" style="background: rgba(255,193,7,0.2); color: #ffc107;">Sin Clasificar</span>' : '<span class="badge" style="background: rgba(74,222,128,0.2); color: #4ade80;">Clasificado</span>';
+                const docIdEsc = escapeDocHtml(d.id);
+                const classifyLabel = d.estado === 'sin_clasificar' ? 'Clasificar' : 'Editar';
                 
                 tr.innerHTML = `
-                    <td style="padding: 15px;">${d.clienteNombre}</td>
-                    <td style="padding: 15px; font-weight: 500;">📄 ${d.nombreArchivo}</td>
-                    <td style="padding: 15px;">${d.subidoPor}</td>
+                    <td style="padding: 15px;">${escapeDocHtml(d.clienteNombre || d.clienteId || 'Desconocido')}</td>
+                    <td style="padding: 15px; font-weight: 500;">📄 ${escapeDocHtml(d.nombreArchivo || 'Documento')}</td>
+                    <td style="padding: 15px;">${escapeDocHtml(d.subidoPor || '-')}</td>
                     <td style="padding: 15px;">${new Date(d.fechaSubida).toLocaleDateString()}</td>
-                    <td style="padding: 15px;">${estadoBadge}</td>
+                    <td style="padding: 15px;">${renderDocumentStatusBadge(d)}</td>
+                    <td style="padding: 15px; max-width: 280px;">${formatDocClassificationSummary(d)}</td>
                     <td style="padding: 15px;">
-                        <div style="display: flex; gap: 8px;">
-                            <button class="btn-secondary" onclick="viewDocument('${d.id}')" style="background: transparent; border: 1px solid #555; padding: 4px 12px; border-radius: 6px; color: white; font-size: 12px;">Ver</button>
-                            <button class="btn-secondary" onclick="deleteDocumentAdmin('${d.id}')" style="background: transparent; border: 1px solid #ff4444; padding: 4px 12px; border-radius: 6px; color: #ff4444; font-size: 12px;"><i class="fas fa-trash"></i></button>
+                        <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                            <button class="btn-secondary" onclick="viewDocument('${docIdEsc}')" style="background: transparent; border: 1px solid #555; padding: 4px 10px; border-radius: 6px; color: white; font-size: 12px;">Ver</button>
+                            <button class="btn-primary" onclick="openClassifyDocumentModal('${docIdEsc}')" style="padding: 4px 10px; border-radius: 6px; font-size: 12px;">${classifyLabel}</button>
+                            <button class="btn-secondary" onclick="deleteDocumentAdmin('${docIdEsc}')" style="background: transparent; border: 1px solid #ff4444; padding: 4px 10px; border-radius: 6px; color: #ff4444; font-size: 12px;"><i class="fas fa-trash"></i></button>
                         </div>
                     </td>
                 `;
                 tbody.appendChild(tr);
             });
         } else {
-            tbody.innerHTML = '<tr><td colspan="6" style="text-align:center; padding: 20px;">No hay documentos.</td></tr>';
+            window.documentosGlobalesCache = [];
+            tbody.innerHTML = '<tr><td colspan="7" style="text-align:center; padding: 20px;">No hay documentos.</td></tr>';
         }
     } catch (e) {
         console.error(e);
-        tbody.innerHTML = '<tr><td colspan="6" style="text-align:center; padding: 20px; color: red;">Error al cargar documentos.</td></tr>';
+        tbody.innerHTML = '<tr><td colspan="7" style="text-align:center; padding: 20px; color: red;">Error al cargar documentos.</td></tr>';
     }
 }
 
@@ -3322,14 +4653,30 @@ async function loadBandejaPendientes() {
     if(!tbody) return;
     tbody.innerHTML = '<tr><td colspan="4" style="text-align:center; padding: 20px;">Cargando bandeja de entrada...</td></tr>';
 
+    const elPendientes = document.getElementById('bandeja-kpi-pendientes');
+    const elClasificadosHoy = document.getElementById('bandeja-kpi-clasificados-hoy');
+    const elClientes = document.getElementById('bandeja-kpi-clientes');
+
     try {
         const res = await fetch(`${API_BASE_URL}/get-documentos-globales`);
         const json = await res.json();
-        if(json.success && json.data.length > 0) {
-            tbody.innerHTML = '';
-            // Solo documentos sin clasificar
+        if(json.success && Array.isArray(json.data)) {
+            window.documentosGlobalesCache = json.data;
             const pendientes = json.data.filter(d => d.estado === 'sin_clasificar');
-            
+            const todayKey = new Date().toLocaleDateString('sv-SE');
+            const clasificadosHoy = json.data.filter(d => {
+                if (!d.estado || d.estado === 'sin_clasificar') return false;
+                const refDate = d.clasificadoEn || d.fechaSubida;
+                if (!refDate) return false;
+                return new Date(refDate).toLocaleDateString('sv-SE') === todayKey;
+            }).length;
+            const clientesConPendientes = new Set(pendientes.map(d => d.clienteId).filter(Boolean)).size;
+
+            if (elPendientes) elPendientes.textContent = String(pendientes.length);
+            if (elClasificadosHoy) elClasificadosHoy.textContent = String(clasificadosHoy);
+            if (elClientes) elClientes.textContent = String(clientesConPendientes);
+
+            tbody.innerHTML = '';
             if (pendientes.length === 0) {
                 tbody.innerHTML = '<tr><td colspan="4" style="text-align:center; padding: 20px;">No hay documentos pendientes por clasificar.</td></tr>';
                 return;
@@ -3338,21 +4685,29 @@ async function loadBandejaPendientes() {
             pendientes.forEach(d => {
                 const tr = document.createElement('tr');
                 tr.style.borderBottom = '1px solid #222';
+                const nombreArchivo = d.nombreArchivo || 'Documento';
+                const docIdEsc = escapeDocHtml(d.id);
                 
                 let icon = '<i class="far fa-file" style="font-size: 20px; color: #aaa;"></i>';
-                if (d.nombreArchivo.toLowerCase().endsWith('.pdf')) icon = '<i class="far fa-file-pdf" style="font-size: 20px; color: #ff6b6b;"></i>';
-                if (d.nombreArchivo.toLowerCase().match(/\.(jpg|jpeg|png)$/)) icon = '<i class="far fa-image" style="font-size: 20px; color: #4ade80;"></i>';
+                if (nombreArchivo.toLowerCase().endsWith('.pdf')) icon = '<i class="far fa-file-pdf" style="font-size: 20px; color: #ff6b6b;"></i>';
+                if (nombreArchivo.toLowerCase().match(/\.(jpg|jpeg|png)$/)) icon = '<i class="far fa-image" style="font-size: 20px; color: #4ade80;"></i>';
+                const duplicateTag = d.posibleDuplicado
+                    ? '<span class="badge" style="background: rgba(245,158,11,0.2); color: #fcd34d; font-size: 11px; margin-left: 8px;"><i class="fas fa-exclamation-triangle"></i> Posible duplicado</span>'
+                    : '';
                 
                 tr.innerHTML = `
-                    <td style="color: white; font-weight: 600; padding: 15px 0; display: flex; align-items: center; gap: 15px;">
-                        ${icon} ${d.nombreArchivo}
+                    <td style="color: white; font-weight: 600; padding: 15px 0;">
+                        <div style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap;">
+                            ${icon} <span>${escapeDocHtml(nombreArchivo)}</span>${duplicateTag}
+                        </div>
+                        ${d.observacion ? `<div style="color: #fbbf24; font-size: 12px; font-weight: 400; margin-top: 4px;">${escapeDocHtml(d.observacion)}</div>` : ''}
                     </td>
-                    <td style="color: #ccc; padding: 15px 0;">${d.clienteNombre || 'Desconocido'}</td>
+                    <td style="color: #ccc; padding: 15px 0;">${escapeDocHtml(d.clienteNombre || 'Desconocido')}</td>
                     <td style="color: #ccc; padding: 15px 0;">${new Date(d.fechaSubida).toLocaleDateString()}</td>
-                    <td style="padding: 15px 0; display: flex; gap: 10px;">
-                        <button class="btn-secondary" onclick="viewDocument('${d.id}')" style="background: transparent; border: 1px solid #555; padding: 6px 16px; border-radius: 8px; color: white;"><i class="fas fa-eye"></i> Ver</button>
-                        <button class="btn-primary" onclick="alert('Funcionalidad de clasificación en desarrollo')" style="padding: 6px 16px; border-radius: 8px;">Clasificar</button>
-                        <button class="btn-secondary" onclick="deleteDocumentAdmin('${d.id}')" style="background: transparent; border: 1px solid #ff4444; padding: 6px 16px; border-radius: 8px; color: #ff4444;"><i class="fas fa-trash"></i> Eliminar</button>
+                    <td style="padding: 15px 0; display: flex; gap: 10px; flex-wrap: wrap;">
+                        <button class="btn-secondary" onclick="viewDocument('${docIdEsc}')" style="background: transparent; border: 1px solid #555; padding: 6px 14px; border-radius: 8px; color: white;"><i class="fas fa-eye"></i> Ver</button>
+                        <button class="btn-primary" onclick="openClassifyDocumentModal('${docIdEsc}')" style="padding: 6px 14px; border-radius: 8px;">Clasificar</button>
+                        <button class="btn-secondary" onclick="deleteDocumentAdmin('${docIdEsc}')" style="background: transparent; border: 1px solid #ff4444; padding: 6px 14px; border-radius: 8px; color: #ff4444;"><i class="fas fa-trash"></i> Eliminar</button>
                     </td>
                 `;
                 tbody.appendChild(tr);
@@ -3366,6 +4721,204 @@ async function loadBandejaPendientes() {
     }
 }
 
+window.openClassifyDocumentModal = function(documentoId) {
+    const doc = (window.documentosGlobalesCache || []).find(item => item.id === documentoId);
+    if (!doc) {
+        alert('No se encontró el documento seleccionado. Recarga la lista e intenta nuevamente.');
+        return;
+    }
+
+    document.getElementById('cls-doc-id').value = doc.id;
+    document.getElementById('cls-doc-meta').textContent = `${doc.clienteNombre || doc.clienteId || 'Cliente'} · ${doc.nombreArchivo || 'Documento'}`;
+
+    const verBtn = document.getElementById('btn-cls-ver-doc');
+    if (verBtn) verBtn.onclick = () => viewDocument(doc.id);
+
+    const dupAlert = document.getElementById('cls-doc-duplicate-alert');
+    if (dupAlert) {
+        if (doc.posibleDuplicado || doc.duplicado) {
+            dupAlert.style.display = 'block';
+            dupAlert.textContent = doc.duplicado
+                ? '⚠️ Este documento ya está marcado como duplicado o asociado a un DTE existente.'
+                : '⚠️ Posible duplicado detectado automáticamente (archivo con mismo contenido o nombre que una carga previa). Puedes marcarlo como Registrado o Duplicado sin crear un nuevo DTE.';
+        } else {
+            dupAlert.style.display = 'none';
+            dupAlert.textContent = '';
+        }
+    }
+
+    const today = new Date().toISOString().slice(0, 10);
+    document.getElementById('cls-dte-tipo-reg').value = doc.clasificacion === 'VENTA' ? 'VENTA' : 'COMPRA';
+    document.getElementById('cls-dte-tipo-doc').value = '33';
+    document.getElementById('cls-dte-categoria').value = 'Costo de Ventas';
+    document.getElementById('cls-dte-fecha').value = today;
+    document.getElementById('cls-dte-periodo').value = today.slice(0, 7);
+    document.getElementById('cls-dte-folio').value = '';
+    document.getElementById('cls-dte-rut').value = '';
+    document.getElementById('cls-dte-razon').value = '';
+    document.getElementById('cls-dte-neto').value = '';
+    document.getElementById('cls-dte-iva').value = '';
+    document.getElementById('cls-dte-total').value = '';
+
+    document.getElementById('cls-estado-select').value =
+        doc.posibleDuplicado ? 'duplicado' : (doc.estado && doc.estado !== 'sin_clasificar' ? doc.estado : 'registrado');
+    document.getElementById('cls-categoria-select').value =
+        doc.clasificacion || 'DTE_YA_REGISTRADO';
+    document.getElementById('cls-doc-observacion').value = doc.observacion || '';
+
+    toggleClassifyCategoryField();
+    switchClassifyDocMode(doc.posibleDuplicado || (doc.estado && doc.estado !== 'sin_clasificar') ? 'estado' : 'dte');
+
+    document.getElementById('modal-clasificar-documento').style.display = 'flex';
+};
+
+window.closeClassifyDocumentModal = function() {
+    const modal = document.getElementById('modal-clasificar-documento');
+    if (modal) modal.style.display = 'none';
+};
+
+window.switchClassifyDocMode = function(mode) {
+    currentClassifyDocMode = mode === 'estado' ? 'estado' : 'dte';
+    const panelDte = document.getElementById('cls-panel-dte');
+    const panelEstado = document.getElementById('cls-panel-estado');
+    const btnDte = document.getElementById('btn-cls-mode-dte');
+    const btnEstado = document.getElementById('btn-cls-mode-estado');
+
+    if (panelDte) panelDte.style.display = currentClassifyDocMode === 'dte' ? 'block' : 'none';
+    if (panelEstado) panelEstado.style.display = currentClassifyDocMode === 'estado' ? 'block' : 'none';
+    if (btnDte) btnDte.className = currentClassifyDocMode === 'dte' ? 'btn-primary' : 'btn-secondary';
+    if (btnEstado) btnEstado.className = currentClassifyDocMode === 'estado' ? 'btn-primary' : 'btn-secondary';
+};
+
+window.toggleClassifyCategoryField = function() {
+    const tipoReg = document.getElementById('cls-dte-tipo-reg')?.value;
+    const wrap = document.getElementById('cls-dte-categoria-wrap');
+    if (wrap) wrap.style.display = tipoReg === 'COMPRA' ? 'block' : 'none';
+};
+
+window.syncClassifyPeriodFromDate = function() {
+    const fecha = document.getElementById('cls-dte-fecha')?.value;
+    const periodo = document.getElementById('cls-dte-periodo');
+    if (fecha && fecha.length >= 7 && periodo) {
+        periodo.value = fecha.slice(0, 7);
+    }
+};
+
+window.recalcClassifyDteTotals = function() {
+    const neto = Number(document.getElementById('cls-dte-neto')?.value) || 0;
+    const tipoDoc = document.getElementById('cls-dte-tipo-doc')?.value;
+    const iva = ['34', 'BH'].includes(tipoDoc) ? 0 : Math.round(neto * 0.19);
+    document.getElementById('cls-dte-iva').value = iva;
+    document.getElementById('cls-dte-total').value = Math.round(neto + iva);
+};
+
+window.recalcClassifyDteTotalOnly = function() {
+    const neto = Number(document.getElementById('cls-dte-neto')?.value) || 0;
+    const iva = Number(document.getElementById('cls-dte-iva')?.value) || 0;
+    document.getElementById('cls-dte-total').value = Math.round(neto + iva);
+};
+
+window.applyQuickDocObservation = function(text, estado, clasificacion) {
+    if (estado) document.getElementById('cls-estado-select').value = estado;
+    if (clasificacion) document.getElementById('cls-categoria-select').value = clasificacion;
+    document.getElementById('cls-doc-observacion').value = text;
+};
+
+window.guardarClasificacionDocumento = async function() {
+    const documentoId = document.getElementById('cls-doc-id').value;
+    if (!documentoId) return;
+
+    const observacion = document.getElementById('cls-doc-observacion').value.trim();
+    const btn = document.getElementById('btn-save-classify-doc');
+    const originalText = btn ? btn.textContent : 'Guardar Clasificación';
+
+    let payload;
+    if (currentClassifyDocMode === 'dte') {
+        const tipoReg = document.getElementById('cls-dte-tipo-reg').value;
+        const factura = {
+            tipoRegistro: tipoReg.toLowerCase(),
+            tipoDoc: document.getElementById('cls-dte-tipo-doc').value,
+            categoria: tipoReg === 'COMPRA' ? document.getElementById('cls-dte-categoria').value : undefined,
+            tratamientoIva: tipoReg === 'COMPRA' ? (document.getElementById('cls-dte-tratamiento-iva')?.value || 'credito_fiscal') : 'credito_fiscal',
+            facturaReferenciaFolio: document.getElementById('cls-dte-ref-folio')?.value.trim() || '',
+            fecha: document.getElementById('cls-dte-fecha').value,
+            periodo: document.getElementById('cls-dte-periodo').value,
+            folio: document.getElementById('cls-dte-folio').value.trim(),
+            rut: document.getElementById('cls-dte-rut').value.trim(),
+            razonSocial: document.getElementById('cls-dte-razon').value.trim(),
+            neto: Number(document.getElementById('cls-dte-neto').value) || 0,
+            iva: Number(document.getElementById('cls-dte-iva').value) || 0,
+            total: Number(document.getElementById('cls-dte-total').value) || 0,
+            estado: 'Vigente'
+        };
+
+        if (!factura.fecha || !factura.periodo || !factura.folio || !factura.rut || factura.total <= 0) {
+            alert('Completa Fecha, Período, Folio, RUT y Total mayor a cero para registrar el DTE.');
+            return;
+        }
+        payload = { modo: 'dte', factura, observacion };
+    } else {
+        const estado = document.getElementById('cls-estado-select').value;
+        const clasificacion = document.getElementById('cls-categoria-select').value;
+        if (estado === 'observado' && !observacion) {
+            alert('Ingresa una observación para explicar al cliente o al equipo qué requiere revisión.');
+            return;
+        }
+        payload = {
+            modo: 'estado',
+            estado,
+            clasificacion,
+            observacion,
+            duplicado: estado === 'duplicado'
+        };
+    }
+
+    if (btn) {
+        btn.disabled = true;
+        btn.textContent = 'Guardando...';
+    }
+
+    try {
+        const response = await fetch(`${API_BASE_URL}/admin/documentos/${encodeURIComponent(documentoId)}/clasificar`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', ...await adminAuthHeaders() },
+            body: JSON.stringify(payload)
+        });
+        const rawText = await response.text();
+        let result = null;
+        try { result = JSON.parse(rawText); } catch (_) {}
+
+        if (!result) {
+            alert(response.status === 404
+                ? 'El servidor backend todavía no tiene cargado el nuevo endpoint de clasificación (HTTP 404). Reinicia el servidor (node legacy/server.js) y vuelve a intentar.'
+                : `El servidor respondió con error HTTP ${response.status} al clasificar el documento.`);
+            return;
+        }
+
+        if (response.ok && result.success) {
+            alert(result.message || 'Documento clasificado correctamente.');
+            closeClassifyDocumentModal();
+            await Promise.all([loadDocumentosGlobales(), loadBandejaPendientes()]);
+            if (typeof loadGlobalInvoicesData === 'function' && globalRcvRut) {
+                loadGlobalInvoicesData();
+            }
+            if (typeof loadGlobalContabilidadData === 'function' && globalContabilidadRut) {
+                loadGlobalContabilidadData();
+            }
+        } else {
+            alert(safeAdminError(result.error, 'No se pudo clasificar el documento.', response.status));
+        }
+    } catch (e) {
+        console.error('Error clasificando documento:', window.SVErrorSanitizer ? window.SVErrorSanitizer.sanitizeForLog(e) : 'classify_error');
+        alert(safeAdminError(e, 'Error de conexión al clasificar el documento.'));
+    } finally {
+        if (btn) {
+            btn.disabled = false;
+            btn.textContent = originalText;
+        }
+    }
+};
+
 window.viewDocument = async function(documentoId) {
     if (!documentoId) {
         alert("ID de documento inválido.");
@@ -3373,21 +4926,17 @@ window.viewDocument = async function(documentoId) {
     }
     
     try {
-        const token = await auth.currentUser.getIdToken();
-        const res = await fetch(`http://localhost:3000/api/documentos/ver/${documentoId}`, {
+        const authHeaders = await adminAuthHeaders();
+        const res = await fetch(`${API_BASE_URL}/documentos/ver/${encodeURIComponent(documentoId)}`, {
             method: 'GET',
             headers: { 
-                'Authorization': `Bearer ${token}`
+                ...authHeaders
             }
         });
         
         if (!res.ok) {
-            let errorMsg = "Error al abrir documento";
-            try {
-                const errData = await res.json();
-                errorMsg = errData.error || errorMsg;
-            } catch (e) {}
-            alert("Error: " + errorMsg);
+            const errData = await res.json().catch(() => ({}));
+            alert(formatAdminDocumentError(errData, res.status, 'No se pudo abrir el documento.'));
             return;
         }
         
@@ -3396,8 +4945,8 @@ window.viewDocument = async function(documentoId) {
         window.open(blobUrl, '_blank');
         
     } catch(e) {
-        console.error(e);
-        alert('Error de red al intentar ver el documento');
+        console.error('Error abriendo documento:', window.SVErrorSanitizer ? window.SVErrorSanitizer.sanitizeForLog(e) : 'view_doc_error');
+        alert(safeAdminError(e, 'Error de conexión al abrir el documento.'));
     }
 }
 
@@ -3539,6 +5088,791 @@ async function toggleCuentaActiva(id, activar) {
 // Al cargar admin.js, cargar las cuentas globalmente
 document.addEventListener('DOMContentLoaded', () => {
     loadMaestroCuentas();
+    bindOperationalShortcutSelectors();
 });
+
+// ==========================================
+// CONTEXTO GLOBAL DE CLIENTE (TENANT ACTIVO POR PESTAÑA)
+// ==========================================
+
+window.adminTenantContext = window.SVTenantContext
+    ? window.SVTenantContext.createTenantContextManager()
+    : null;
+window.currentHonorariosData = null;
+
+function clearOperationalTenantTablesAndForms() {
+    adminDataCache = [];
+    currentClientRut = '';
+    if (typeof globalRcvRut !== 'undefined') globalRcvRut = '';
+    if (typeof globalContabilidadRut !== 'undefined') globalContabilidadRut = '';
+    if (typeof globalConciliacionRut !== 'undefined') globalConciliacionRut = '';
+    currentGlobalCartolaFile = null;
+    currentGlobalCartolaCsv = '';
+    currentGlobalCartolaRows = [];
+    window.adminTrabajadores = [];
+    window.currentF29Calculation = null;
+    window.currentHonorariosData = null;
+    window.facturasDTE = [];
+
+    const emptyTables = [
+        ['global-table-ventas-body', 8, 'Selecciona un cliente para ver sus ventas.'],
+        ['global-table-compras-body', 9, 'Selecciona un cliente para ver sus compras.'],
+        ['global-table-contabilidad-body', 6, 'Selecciona un cliente para ver sus asientos.'],
+        ['global-table-conciliacion-body', 6, 'Selecciona un cliente para ver su cartola bancaria.'],
+        ['table-admin-trabajadores-body', 7, 'Selecciona un cliente para ver su nómina.'],
+        ['table-honorarios-body', 9, 'Selecciona un cliente para consultar sus boletas de honorarios.'],
+        ['f29-historial-body', 6, 'Selecciona un cliente para ver su historial F29.']
+    ];
+    emptyTables.forEach(([id, cols, msg]) => {
+        const el = document.getElementById(id);
+        if (el) el.innerHTML = `<tr><td colspan="${cols}" style="text-align:center; padding:18px; color:#888;">${msg}</td></tr>`;
+    });
+
+    const f29Panel = document.getElementById('f29-cuadratura-panel');
+    if (f29Panel) { f29Panel.style.display = 'none'; f29Panel.innerHTML = ''; }
+    const cartolaPreview = document.getElementById('admin-cartola-preview-container');
+    if (cartolaPreview) cartolaPreview.style.display = 'none';
+
+    ['hon-folio', 'hon-rut-receptor', 'hon-nombre-receptor', 'hon-bruto', 'hon-comprobante', 'hon-nota-interna'].forEach(id => {
+        const input = document.getElementById(id);
+        if (input) input.value = '';
+    });
+    const honCobrado = document.getElementById('hon-cobrado');
+    if (honCobrado) honCobrado.value = '0';
+    const honAprobada = document.getElementById('hon-aprobada');
+    if (honAprobada) honAprobada.checked = false;
+}
+
+if (window.adminTenantContext) {
+    window.adminTenantContext.onClearState(() => {
+        clearOperationalTenantTablesAndForms();
+    });
+    window.adminTenantContext.onChange(({ activeClientId, activeClient }) => {
+        syncAllShortcutSelectValues(activeClientId);
+        renderGlobalTenantHeader(activeClient);
+    });
+}
+
+if (window.SVErrorSanitizer) {
+    window.SVErrorSanitizer.registerTenantStateCleaner(() => {
+        if (window.adminTenantContext) window.adminTenantContext.reset();
+        clearOperationalTenantTablesAndForms();
+    });
+}
+
+function syncAllShortcutSelectValues(rut) {
+    const ids = [
+        'global-active-client-select',
+        'admin-conciliacion-rut',
+        'admin-rcv-rut',
+        'imp-rut-cliente',
+        'admin-contabilidad-rut',
+        'admin-rem-filter-cliente',
+        'admin-rem-empresa',
+        'admin-honorarios-rut'
+    ];
+    ids.forEach(id => {
+        const el = document.getElementById(id);
+        if (!el) return;
+        if (!rut) {
+            el.value = '';
+        } else if (Array.from(el.options).some(o => o.value === rut)) {
+            el.value = rut;
+        }
+    });
+    currentClientRut = rut || '';
+    if (typeof globalRcvRut !== 'undefined') globalRcvRut = rut || '';
+    if (typeof globalContabilidadRut !== 'undefined') globalContabilidadRut = rut || '';
+    if (typeof globalConciliacionRut !== 'undefined') globalConciliacionRut = rut || '';
+}
+
+function renderGlobalTenantHeader(activeClient) {
+    const badge = document.getElementById('global-active-client-regime-badge');
+    const select = document.getElementById('global-active-client-select');
+    const regimen = activeClient ? activeClient.regimenTributario : null;
+
+    if (select && activeClient) {
+        const key = activeClient.rut || activeClient.id || '';
+        if (Array.from(select.options).some(o => o.value === key)) {
+            select.value = key;
+        }
+    } else if (select && !activeClient) {
+        select.value = '';
+    }
+
+    if (badge) {
+        if (!activeClient) {
+            badge.textContent = 'CARTERA';
+            badge.style.cssText = 'background: rgba(148,163,184,0.16); color: #cbd5e1; border: 1px solid rgba(148,163,184,0.28); font-size: 10px; white-space: nowrap;';
+        } else if (regimen === 'SEGUNDA_CATEGORIA_HONORARIOS') {
+            badge.textContent = 'SEGUNDA_CATEGORIA_HONORARIOS';
+            badge.style.cssText = 'background: rgba(168,85,247,0.22); color: #e9d5ff; border: 1px solid rgba(168,85,247,0.45); font-size: 10px; white-space: nowrap;';
+        } else {
+            badge.textContent = 'PRO_PYME_GENERAL';
+            badge.style.cssText = 'background: rgba(59,130,246,0.2); color: #bfdbfe; border: 1px solid rgba(59,130,246,0.4); font-size: 10px; white-space: nowrap;';
+        }
+    }
+
+    // Ocultar / deshabilitar en el sidebar módulos no aplicables según régimen del cliente activo
+    const visibility = window.SVTenantContext && regimen
+        ? window.SVTenantContext.getModuleVisibilityForRegimen(regimen)
+        : { adminHiddenViews: [], honorariosEnabled: true };
+
+    ['view-rcv-global', 'view-impuestos', 'view-remuneraciones'].forEach(viewId => {
+        const link = document.querySelector(`.menu-item[data-view="${viewId}"]`);
+        if (!link) return;
+        const hidden = visibility.adminHiddenViews.includes(viewId);
+        link.style.opacity = hidden ? '0.35' : '1';
+        link.style.display = hidden ? 'none' : 'flex';
+    });
+
+    const honLink = document.querySelector('.menu-item[data-view="view-honorarios"]');
+    if (honLink) {
+        honLink.style.display = 'flex';
+        honLink.style.color = regimen === 'SEGUNDA_CATEGORIA_HONORARIOS' ? '#d8b4fe' : '#888';
+        honLink.style.fontWeight = regimen === 'SEGUNDA_CATEGORIA_HONORARIOS' ? '700' : '500';
+    }
+}
+
+window.initAdminTenantContextWithClients = function(clientes) {
+    if (!window.adminTenantContext) return;
+    const state = window.adminTenantContext.setClients(clientes);
+    syncAllShortcutSelectValues(state.activeClientId);
+    renderGlobalTenantHeader(state.activeClient);
+    if (window.currentAdminViewId && window.SVTenantContext.isOperationalView(window.currentAdminViewId)) {
+        window.syncActiveTenantIntoView(window.currentAdminViewId);
+    }
+};
+
+window.markTenantFormDirty = function(key) {
+    if (window.adminTenantContext) window.adminTenantContext.markDirty(key || 'form');
+};
+
+window.clearTenantFormDirty = function(key) {
+    if (window.adminTenantContext) window.adminTenantContext.clearDirty(key);
+};
+
+window.requireValidActiveClient = function(explicitRut) {
+    if (!window.adminTenantContext) {
+        const rut = explicitRut || currentClientRut || '';
+        return rut ? { allowed: true, clientId: rut } : { allowed: false, error: 'Selecciona un cliente válido primero.' };
+    }
+    return window.adminTenantContext.requireActiveTenant(explicitRut);
+};
+
+window.canOpenViewForActiveTenant = function(viewId) {
+    if (!window.adminTenantContext || !window.SVTenantContext) return true;
+    const state = window.adminTenantContext.getState();
+    if (!state.activeClient) return true;
+    const vis = window.SVTenantContext.getModuleVisibilityForRegimen(state.activeClient.regimenTributario);
+    if (vis.adminHiddenViews.includes(viewId)) {
+        alert(`El cliente activo (${state.activeClient.razonSocial}) pertenece al régimen SEGUNDA_CATEGORIA_HONORARIOS. Este módulo no aplica para su régimen; utiliza Honorarios (2ª Categoría), Tesorería o Documentos.`);
+        return false;
+    }
+    return true;
+};
+
+window.handleGlobalTenantSelectChange = function(nextRut, opts = {}) {
+    if (!window.adminTenantContext) return;
+    const prevState = window.adminTenantContext.getState();
+    const res = window.adminTenantContext.switchTenant(nextRut, {
+        fallbackClient: opts.fallbackClient,
+        skipConfirm: Boolean(opts.skipConfirm)
+    });
+    if (!res.switched) {
+        if (res.reason === 'cancelled_unsaved') {
+            syncAllShortcutSelectValues(prevState.activeClientId);
+        } else if (res.error) {
+            alert(res.error);
+            syncAllShortcutSelectValues(prevState.activeClientId);
+        }
+        return;
+    }
+
+    if (opts.skipViewReload) return;
+
+    const currentView = window.currentAdminViewId || 'view-gestion-central';
+    if (res.activeClient && res.activeClient.regimenTributario === 'SEGUNDA_CATEGORIA_HONORARIOS') {
+        const vis = window.SVTenantContext.getModuleVisibilityForRegimen(res.activeClient.regimenTributario);
+        if (vis.adminHiddenViews.includes(currentView) && typeof switchView === 'function') {
+            switchView('view-honorarios');
+            return;
+        }
+    }
+
+    if (window.SVTenantContext.isOperationalView(currentView)) {
+        window.syncActiveTenantIntoView(currentView);
+    }
+};
+
+window.handleShortcutTenantSelectChange = function(nextRut) {
+    window.handleGlobalTenantSelectChange(nextRut);
+};
+
+function bindOperationalShortcutSelectors() {
+    ['admin-conciliacion-rut', 'admin-rcv-rut', 'imp-rut-cliente', 'admin-contabilidad-rut', 'admin-rem-filter-cliente'].forEach(id => {
+        const sel = document.getElementById(id);
+        if (!sel || sel.dataset.svTenantBound === 'true') return;
+        sel.dataset.svTenantBound = 'true';
+        sel.addEventListener('change', () => {
+            if (!window.adminTenantContext) return;
+            const currentActive = window.adminTenantContext.getState().activeClientId;
+            if (sel.value !== currentActive) {
+                window.handleGlobalTenantSelectChange(sel.value);
+            }
+        });
+    });
+}
+
+window.syncActiveTenantIntoView = function(viewId) {
+    const state = window.adminTenantContext ? window.adminTenantContext.getState() : { activeClientId: currentClientRut };
+    const rut = state.activeClientId || '';
+    syncAllShortcutSelectValues(rut);
+    if (!rut) return;
+
+    if (viewId === 'view-conciliacion' && typeof loadGlobalReconciliationData === 'function') {
+        loadGlobalReconciliationData();
+    } else if (viewId === 'view-rcv-global' && typeof loadGlobalInvoicesData === 'function') {
+        loadGlobalInvoicesData();
+    } else if (viewId === 'view-impuestos' && typeof calcularF29DesdeRegistros === 'function') {
+        calcularF29DesdeRegistros(false);
+    } else if (viewId === 'view-contabilidad-global' && typeof loadGlobalContabilidadData === 'function') {
+        loadGlobalContabilidadData();
+    } else if (viewId === 'view-remuneraciones' && typeof loadAdminRemuneraciones === 'function') {
+        loadAdminRemuneraciones();
+    } else if (viewId === 'view-honorarios') {
+        loadHonorariosAdmin();
+    }
+};
+
+window.guardarRegimenDesdeDetalle = async function() {
+    const check = window.requireValidActiveClient(currentClientRut);
+    if (!check.allowed) return alert(check.error);
+    const select = document.getElementById('detail-regimen-select');
+    if (!select) return;
+    const nuevoRegimen = select.value;
+
+    try {
+        const res = await fetch(`${API_BASE_URL}/admin/clientes/${encodeURIComponent(check.clientId)}/regimen`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json', ...await adminAuthHeaders() },
+            body: JSON.stringify({ regimenTributario: nuevoRegimen })
+        });
+        const result = await res.json();
+        if (!res.ok || !result.success) {
+            alert(safeAdminError(result.error, 'No se pudo actualizar el régimen tributario.', res.status));
+            return;
+        }
+        const label = document.getElementById('detail-regimen');
+        if (label) label.textContent = result.regimenTributario;
+        alert(result.message || 'Régimen actualizado.');
+        await loadClientes();
+    } catch (e) {
+        console.error('Error guardando régimen:', window.SVErrorSanitizer ? window.SVErrorSanitizer.sanitizeForLog(e) : 'regimen_error');
+        alert(safeAdminError(e, 'No se pudo actualizar el régimen tributario.'));
+    }
+};
+
+// ==========================================
+// MÓDULO HONORARIOS (2ª CATEGORÍA) — PORTAL CONTADOR
+// ==========================================
+
+function formatHonMoney(n) {
+    const val = Math.round(Number(n) || 0);
+    return val < 0 ? `-$${Math.abs(val).toLocaleString('es-CL')}` : `$${val.toLocaleString('es-CL')}`;
+}
+
+window.actualizarPreviewBoletaHonorarios = function() {
+    const bruto = Number(document.getElementById('hon-bruto')?.value) || 0;
+    const tasaPct = Number(document.getElementById('hon-tasa')?.value);
+    const estado = document.getElementById('hon-estado')?.value || 'PENDIENTE';
+    const preview = document.getElementById('hon-preview-calc');
+    const tasaDecimal = Number.isFinite(tasaPct) ? (tasaPct > 1 ? tasaPct / 100 : tasaPct) : 0.1525;
+    const calc = window.SVHonorariosDomain
+        ? window.SVHonorariosDomain.computeBoletaAmounts(bruto, tasaDecimal)
+        : { montoRetencion: Math.round(bruto * tasaDecimal), montoLiquido: bruto - Math.round(bruto * tasaDecimal) };
+
+    if (estado === 'COBRADO') {
+        const cobEl = document.getElementById('hon-cobrado');
+        if (cobEl) cobEl.value = String(calc.montoLiquido);
+    }
+    if (preview) {
+        preview.innerHTML = `Retención: <strong>${formatHonMoney(calc.montoRetencion)}</strong> · Líquido a pagar: <strong style="color:#4ade80;">${formatHonMoney(calc.montoLiquido)}</strong>`;
+    }
+};
+
+window.loadHonorariosAdmin = async function() {
+    const tbody = document.getElementById('table-honorarios-body');
+    const rutSel = document.getElementById('admin-honorarios-rut')?.value || (window.adminTenantContext ? window.adminTenantContext.getState().activeClientId : '');
+    const periodoInput = document.getElementById('hon-periodo');
+    const anioSelect = document.getElementById('hon-anio');
+
+    if (periodoInput && !periodoInput.value) {
+        periodoInput.value = new Date().toISOString().slice(0, 7);
+    }
+    const periodo = periodoInput ? periodoInput.value : new Date().toISOString().slice(0, 7);
+    const anio = anioSelect ? anioSelect.value : periodo.slice(0, 4);
+
+    if (!rutSel) {
+        if (tbody) tbody.innerHTML = '<tr><td colspan="9" style="text-align:center; padding:20px; color:#888;">Selecciona un cliente activo para gestionar Honorarios (2ª Categoría).</td></tr>';
+        return;
+    }
+
+    if (tbody) tbody.innerHTML = '<tr><td colspan="9" style="text-align:center; padding:20px;">Cargando boletas de honorarios...</td></tr>';
+
+    try {
+        const res = await fetch(`${API_BASE_URL}/admin/honorarios?rutCliente=${encodeURIComponent(rutSel)}&periodo=${encodeURIComponent(periodo)}&anio=${encodeURIComponent(anio)}`, {
+            headers: { ...await adminAuthHeaders() }
+        });
+        const result = await res.json();
+        if (!res.ok || !result.success) {
+            if (tbody) tbody.innerHTML = `<tr><td colspan="9" style="text-align:center; padding:20px; color:#f87171;">${escapeDocHtml(safeAdminError(result.error, 'No se pudieron cargar los honorarios.', res.status))}</td></tr>`;
+            return;
+        }
+
+        window.currentHonorariosData = result;
+        renderHonorariosWorkspace(result);
+    } catch (e) {
+        console.error('Error cargando honorarios:', window.SVErrorSanitizer ? window.SVErrorSanitizer.sanitizeForLog(e) : 'hon_load_error');
+        if (tbody) tbody.innerHTML = `<tr><td colspan="9" style="text-align:center; padding:20px; color:#f87171;">${escapeDocHtml(safeAdminError(e, 'Error de conexión al cargar honorarios.'))}</td></tr>`;
+    }
+};
+
+function renderHonorariosWorkspace(data) {
+    const isClosed = data.estadoPeriodo === 'CERRADO';
+    const badge = document.getElementById('hon-periodo-estado-badge');
+    const btnCerrar = document.getElementById('btn-hon-cerrar-periodo');
+    const btnReabrir = document.getElementById('btn-hon-reabrir-periodo');
+    const btnGuardar = document.getElementById('btn-hon-guardar');
+    const tasaInfo = document.getElementById('hon-tasa-legal-info');
+    const tasaInput = document.getElementById('hon-tasa');
+
+    if (badge) {
+        badge.textContent = isClosed ? `PERÍODO ${data.periodo} CERRADO` : `PERÍODO ${data.periodo} ABIERTO`;
+        badge.className = isClosed ? 'badge badge-warning' : 'badge badge-success';
+    }
+    if (btnCerrar) btnCerrar.style.display = isClosed ? 'none' : 'inline-flex';
+    if (btnReabrir) btnReabrir.style.display = isClosed ? 'inline-flex' : 'none';
+    if (btnGuardar) btnGuardar.disabled = isClosed;
+
+    const tasaPct = Number(((Number(data.tasaLegalAnio) || 0.1525) * 100).toFixed(2));
+    if (tasaInfo) tasaInfo.textContent = `Tasa retención legal AT ${data.anioTributario}: ${tasaPct}%`;
+    if (tasaInput && (!window.adminTenantContext || !window.adminTenantContext.hasUnsavedChanges())) {
+        tasaInput.value = String(tasaPct);
+    }
+
+    const m = data.resumen?.mensual || {};
+    const a = data.resumen?.anual || {};
+    const setTxt = (id, val) => { const el = document.getElementById(id); if (el) el.textContent = val; };
+    setTxt('hon-kpi-bruto-mes', formatHonMoney(m.bruto));
+    setTxt('hon-kpi-bruto-anio', `Anual (${data.anioTributario}): ${formatHonMoney(a.bruto)}`);
+    setTxt('hon-kpi-ret-mes', formatHonMoney(m.retencion));
+    setTxt('hon-kpi-ret-anio', `Anual (${data.anioTributario}): ${formatHonMoney(a.retencion)}`);
+    setTxt('hon-kpi-liq-mes', formatHonMoney(m.liquido));
+    setTxt('hon-kpi-liq-anio', `Anual (${data.anioTributario}): ${formatHonMoney(a.liquido)}`);
+    setTxt('hon-kpi-caja-mes', formatHonMoney(m.abonosConciliadosBanco));
+    const diffEl = document.getElementById('hon-kpi-diff-mes');
+    if (diffEl) {
+        const diff = Number(m.diferenciaCajaVsLiquido) || 0;
+        diffEl.textContent = diff === 0 ? 'Caja cuadrada con líquido ($0)' : `Diferencia caja vs líquido: ${formatHonMoney(diff)}`;
+        diffEl.style.color = diff === 0 ? '#4ade80' : '#fbbf24';
+    }
+
+    const tbody = document.getElementById('table-honorarios-body');
+    if (!tbody) return;
+    const rows = Array.isArray(data.boletas) ? data.boletas : [];
+    if (rows.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="9" style="text-align:center; padding:20px; color:#888;">No hay boletas de honorarios registradas para ${escapeDocHtml(data.periodo)}.</td></tr>`;
+        return;
+    }
+
+    tbody.replaceChildren();
+    rows.forEach(b => {
+        const tr = document.createElement('tr');
+        const tasaLabel = `${(Number(b.tasaRetencion || 0) * 100).toFixed(2)}%${b.excepcionRetencion ? ' (Excepción)' : ''}`;
+        const estadoStyle = b.estado === 'COBRADO'
+            ? 'background:rgba(74,222,128,0.18);color:#4ade80;'
+            : (b.estado === 'PARCIAL' ? 'background:rgba(251,191,36,0.18);color:#fbbf24;' : 'background:rgba(248,113,113,0.18);color:#f87171;');
+
+        tr.innerHTML = `
+            <td><div style="font-weight:600;color:white;">Folio ${escapeDocHtml(b.folio)}</div><div style="font-size:11px;color:#94a3b8;">${escapeDocHtml(b.fecha)}</div></td>
+            <td><div style="color:white;">${escapeDocHtml(b.nombreReceptor || 'Sin razón social')}</div><div style="font-size:11px;color:#94a3b8;">${escapeDocHtml(b.rutReceptor)}</div></td>
+            <td style="font-weight:600;">${formatHonMoney(b.montoBruto)}</td>
+            <td><div>${formatHonMoney(b.montoRetencion)}</div><div style="font-size:11px;color:#fbbf24;">${escapeDocHtml(tasaLabel)}</div></td>
+            <td style="font-weight:700;color:#4ade80;">${formatHonMoney(b.montoLiquido)}</td>
+            <td><div style="color:#cbd5e1;">Cobrado: ${formatHonMoney(b.montoCobrado)}</div><div style="font-size:11px;color:${Number(b.saldoPendiente) > 0 ? '#fbbf24' : '#4ade80'};">Pendiente: ${formatHonMoney(b.saldoPendiente)}</div></td>
+            <td><span class="badge" style="${estadoStyle}">${escapeDocHtml(b.estado)}</span></td>
+            <td><span class="badge" style="${b.aprobada ? 'background:rgba(74,222,128,0.18);color:#4ade80;' : 'background:rgba(148,163,184,0.16);color:#cbd5e1;'}">${b.aprobada ? 'Aprobada' : 'Borrador interno'}</span></td>
+            <td style="text-align:right; white-space:nowrap;">
+                <button type="button" class="btn-secondary" style="padding:4px 8px;font-size:11px;margin-right:4px;" ${isClosed || b.estado === 'COBRADO' ? 'disabled' : ''} onclick="conciliarAbonoHonorarios('${escapeDocHtml(b.id)}', ${Number(b.saldoPendiente) || 0})">Abono</button>
+                <button type="button" class="btn-secondary" style="padding:4px 8px;font-size:11px;margin-right:4px;" ${isClosed ? 'disabled' : ''} onclick="toggleAprobarBoletaHonorarios('${escapeDocHtml(b.id)}', ${Boolean(b.aprobada)})">${b.aprobada ? 'Ocultar' : 'Aprobar'}</button>
+                <button type="button" class="btn-secondary" style="padding:4px 8px;font-size:11px;color:#f87171;border-color:rgba(248,113,113,0.4);" ${isClosed ? 'disabled' : ''} onclick="eliminarBoletaHonorarios('${escapeDocHtml(b.id)}')">Eliminar</button>
+            </td>
+        `;
+        tbody.appendChild(tr);
+    });
+}
+
+window.guardarBoletaHonorarios = async function() {
+    const check = window.requireValidActiveClient(document.getElementById('admin-honorarios-rut')?.value);
+    if (!check.allowed) return alert(check.error);
+
+    const payload = {
+        rutCliente: check.clientId,
+        boleta: {
+            fecha: document.getElementById('hon-fecha')?.value,
+            folio: document.getElementById('hon-folio')?.value.trim(),
+            rutReceptor: document.getElementById('hon-rut-receptor')?.value.trim(),
+            nombreReceptor: document.getElementById('hon-nombre-receptor')?.value.trim(),
+            montoBruto: Number(document.getElementById('hon-bruto')?.value),
+            tasaRetencion: Number(document.getElementById('hon-tasa')?.value),
+            estado: document.getElementById('hon-estado')?.value,
+            montoCobrado: Number(document.getElementById('hon-cobrado')?.value) || 0,
+            comprobanteRef: document.getElementById('hon-comprobante')?.value.trim(),
+            notaInterna: document.getElementById('hon-nota-interna')?.value.trim(),
+            aprobada: Boolean(document.getElementById('hon-aprobada')?.checked)
+        }
+    };
+
+    try {
+        const res = await fetch(`${API_BASE_URL}/admin/honorarios/boleta`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', ...await adminAuthHeaders() },
+            body: JSON.stringify(payload)
+        });
+        const result = await res.json();
+        if (!res.ok || !result.success) {
+            alert(safeAdminError(result.error, 'No se pudo registrar la boleta de honorarios.', res.status));
+            return;
+        }
+        window.clearTenantFormDirty('honorarios-form');
+        ['hon-folio', 'hon-rut-receptor', 'hon-nombre-receptor', 'hon-bruto', 'hon-comprobante', 'hon-nota-interna'].forEach(id => {
+            const el = document.getElementById(id);
+            if (el) el.value = '';
+        });
+        const cob = document.getElementById('hon-cobrado');
+        if (cob) cob.value = '0';
+        alert(result.message || 'Boleta registrada.');
+        await loadHonorariosAdmin();
+    } catch (e) {
+        console.error('Error guardando boleta honorarios:', window.SVErrorSanitizer ? window.SVErrorSanitizer.sanitizeForLog(e) : 'hon_save_error');
+        alert(safeAdminError(e, 'No se pudo registrar la boleta de honorarios.'));
+    }
+};
+
+window.importarCsvHonorarios = async function(event) {
+    const file = event.target.files && event.target.files[0];
+    if (!file) return;
+    const check = window.requireValidActiveClient(document.getElementById('admin-honorarios-rut')?.value);
+    if (!check.allowed) {
+        event.target.value = '';
+        return alert(check.error);
+    }
+
+    try {
+        const csvText = await file.text();
+        const res = await fetch(`${API_BASE_URL}/admin/honorarios/boleta`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', ...await adminAuthHeaders() },
+            body: JSON.stringify({ rutCliente: check.clientId, csvText })
+        });
+        const result = await res.json();
+        if (!res.ok || !result.success) {
+            alert(safeAdminError(result.error, 'No se pudo importar el CSV de honorarios.', res.status));
+            return;
+        }
+        alert(result.message || 'CSV importado correctamente.');
+        await loadHonorariosAdmin();
+    } catch (e) {
+        console.error('Error importando CSV honorarios:', window.SVErrorSanitizer ? window.SVErrorSanitizer.sanitizeForLog(e) : 'hon_csv_error');
+        alert(safeAdminError(e, 'No se pudo importar el archivo CSV de honorarios.'));
+    } finally {
+        event.target.value = '';
+    }
+};
+
+window.conciliarAbonoHonorarios = async function(boletaId, saldoPendiente) {
+    const check = window.requireValidActiveClient(document.getElementById('admin-honorarios-rut')?.value);
+    if (!check.allowed) return alert(check.error);
+    const montoStr = prompt(`Monto del abono bancario a aplicar (saldo pendiente ${formatHonMoney(saldoPendiente)}):`, String(saldoPendiente || ''));
+    if (montoStr === null) return;
+    const montoAbono = Number(montoStr);
+    if (!Number.isFinite(montoAbono) || montoAbono <= 0) return alert('Ingresa un monto válido mayor a 0.');
+
+    try {
+        const res = await fetch(`${API_BASE_URL}/admin/honorarios/conciliar`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', ...await adminAuthHeaders() },
+            body: JSON.stringify({ rutCliente: check.clientId, boletaId, montoAbono })
+        });
+        const result = await res.json();
+        if (!res.ok || !result.success) {
+            alert(safeAdminError(result.error, 'No se pudo conciliar el abono.', res.status));
+            return;
+        }
+        alert(result.message || 'Abono conciliado.');
+        await loadHonorariosAdmin();
+    } catch (e) {
+        alert(safeAdminError(e, 'Error de conexión al conciliar abono.'));
+    }
+};
+
+window.toggleAprobarBoletaHonorarios = async function(boletaId, aprobadaActual) {
+    const check = window.requireValidActiveClient(document.getElementById('admin-honorarios-rut')?.value);
+    if (!check.allowed) return alert(check.error);
+
+    try {
+        const res = await fetch(`${API_BASE_URL}/admin/honorarios/boleta/${encodeURIComponent(boletaId)}`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json', ...await adminAuthHeaders() },
+            body: JSON.stringify({ rutCliente: check.clientId, aprobada: !aprobadaActual })
+        });
+        const result = await res.json();
+        if (!res.ok || !result.success) {
+            alert(safeAdminError(result.error, 'No se pudo actualizar la boleta.', res.status));
+            return;
+        }
+        await loadHonorariosAdmin();
+    } catch (e) {
+        alert(safeAdminError(e, 'Error de conexión al actualizar la boleta.'));
+    }
+};
+
+window.eliminarBoletaHonorarios = async function(boletaId) {
+    const check = window.requireValidActiveClient(document.getElementById('admin-honorarios-rut')?.value);
+    if (!check.allowed) return alert(check.error);
+    if (!confirm('¿Eliminar esta boleta de honorarios?')) return;
+
+    try {
+        const res = await fetch(`${API_BASE_URL}/admin/honorarios/boleta/${encodeURIComponent(boletaId)}?rutCliente=${encodeURIComponent(check.clientId)}`, {
+            method: 'DELETE',
+            headers: { ...await adminAuthHeaders() }
+        });
+        const result = await res.json();
+        if (!res.ok || !result.success) {
+            alert(safeAdminError(result.error, 'No se pudo eliminar la boleta.', res.status));
+            return;
+        }
+        await loadHonorariosAdmin();
+    } catch (e) {
+        alert(safeAdminError(e, 'Error de conexión al eliminar la boleta.'));
+    }
+};
+
+window.cerrarPeriodoHonorarios = async function() {
+    const check = window.requireValidActiveClient(document.getElementById('admin-honorarios-rut')?.value);
+    if (!check.allowed) return alert(check.error);
+    const periodo = document.getElementById('hon-periodo')?.value;
+    if (!periodo) return;
+    if (!confirm(`¿Cerrar formalmente el período ${periodo}? Se bloquearán altas, ediciones y conciliaciones de honorarios.`)) return;
+    const motivo = prompt('Motivo de cierre (opcional):', 'Cierre mensual de Honorarios 2ª Categoría.') ?? '';
+
+    try {
+        const res = await fetch(`${API_BASE_URL}/admin/periodos/cerrar`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', ...await adminAuthHeaders() },
+            body: JSON.stringify({ rutCliente: check.clientId, periodo, motivo })
+        });
+        const result = await res.json();
+        if (!res.ok || !result.success) {
+            alert(safeAdminError(result.error, 'No se pudo cerrar el período.', res.status));
+            return;
+        }
+        alert(result.message || 'Período cerrado.');
+        await loadHonorariosAdmin();
+    } catch (e) {
+        alert(safeAdminError(e, 'Error de conexión al cerrar período.'));
+    }
+};
+
+window.reabrirPeriodoHonorarios = async function() {
+    const check = window.requireValidActiveClient(document.getElementById('admin-honorarios-rut')?.value);
+    if (!check.allowed) return alert(check.error);
+    const periodo = document.getElementById('hon-periodo')?.value;
+    if (!periodo) return;
+    const motivo = prompt(`Motivo OBLIGATORIO de auditoría para reabrir ${periodo}:`, '');
+    if (motivo === null) return;
+    if (motivo.trim().length < 5) return alert('Debes ingresar un motivo de al menos 5 caracteres.');
+
+    try {
+        const res = await fetch(`${API_BASE_URL}/admin/periodos/reabrir`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', ...await adminAuthHeaders() },
+            body: JSON.stringify({ rutCliente: check.clientId, periodo, motivo: motivo.trim() })
+        });
+        const result = await res.json();
+        if (!res.ok || !result.success) {
+            alert(safeAdminError(result.error, 'No se pudo reabrir el período.', res.status));
+            return;
+        }
+        alert(result.message || 'Período reabierto.');
+        await loadHonorariosAdmin();
+    } catch (e) {
+        alert(safeAdminError(e, 'Error de conexión al reabrir período.'));
+    }
+};
+
+// ==========================================
+// INDICADORES ECONÓMICOS (UF DIARIA / UTM MENSUAL + RESPALDO MANUAL)
+// ==========================================
+
+window.loadAdminIndicadores = async function(forceSync = false) {
+    const btnSync = document.getElementById('btn-sync-indicadores');
+    const warningBanner = document.getElementById('ind-warning-banner');
+    const warningText = document.getElementById('ind-warning-text');
+
+    if (btnSync) {
+        btnSync.disabled = true;
+        btnSync.innerHTML = forceSync
+            ? '<i class="fas fa-spinner fa-spin"></i> Sincronizando...'
+            : '<i class="fas fa-sync-alt"></i> Sincronizar desde fuente';
+    }
+
+    try {
+        const qs = forceSync ? '?forceSync=true' : '';
+        const res = await fetch(`${API_BASE_URL}/admin/indicadores${qs}`, {
+            headers: { ...await adminAuthHeaders() }
+        });
+        const result = await res.json();
+        if (!res.ok || !result.success) {
+            if (warningBanner && warningText) {
+                warningText.textContent = safeAdminError(result.error, 'Indicador pendiente de confirmación manual', res.status);
+                warningBanner.style.display = 'block';
+            }
+            return;
+        }
+
+        renderAdminIndicadoresPanel(result.data, result.historicos || []);
+    } catch (e) {
+        console.error('Error consultando indicadores:', window.SVErrorSanitizer ? window.SVErrorSanitizer.sanitizeForLog(e) : 'ind_load_error');
+        if (warningBanner && warningText) {
+            warningText.textContent = 'Indicador pendiente de confirmación manual';
+            warningBanner.style.display = 'block';
+        }
+    } finally {
+        if (btnSync) {
+            btnSync.disabled = false;
+            btnSync.innerHTML = '<i class="fas fa-sync-alt"></i> Sincronizar desde fuente';
+        }
+    }
+};
+
+function renderAdminIndicadoresPanel(ind, historicos) {
+    const fmtClp = (v) => (v !== null && v !== undefined && Number(v) > 0)
+        ? `$${Number(v).toLocaleString('es-CL', { maximumFractionDigits: 2 })}`
+        : 'Pendiente';
+
+    const ufValEl = document.getElementById('ind-uf-valor');
+    const ufMetaEl = document.getElementById('ind-uf-meta');
+    const utmValEl = document.getElementById('ind-utm-valor');
+    const utmMetaEl = document.getElementById('ind-utm-meta');
+    const origenBadge = document.getElementById('ind-origen-badge');
+    const auditMeta = document.getElementById('ind-audit-meta');
+    const warningBanner = document.getElementById('ind-warning-banner');
+    const warningText = document.getElementById('ind-warning-text');
+
+    if (ufValEl) ufValEl.textContent = fmtClp(ind && ind.uf);
+    if (ufMetaEl) {
+        ufMetaEl.textContent = `Fecha consulta: ${(ind && ind.fechaConsultaUf) || 'Sin fecha'} · Origen: ${(ind && ind.origenUf) || 'automatico'}`;
+    }
+    if (utmValEl) utmValEl.textContent = fmtClp(ind && ind.utm);
+    if (utmMetaEl) {
+        utmMetaEl.textContent = `Período UTM: ${(ind && ind.periodoUtm) || 'Sin período'} · Origen: ${(ind && ind.origenUtm) || 'automatico'}`;
+    }
+
+    if (origenBadge) {
+        const isManual = ind && ind.origen === 'manual';
+        origenBadge.innerHTML = isManual
+            ? '<span class="badge badge-warning">MANUAL (PREVALECE EN CICLO)</span>'
+            : '<span class="badge badge-success">AUTOMÁTICO</span>';
+    }
+    if (auditMeta) {
+        const fechaTxt = ind && ind.fechaActualizacion ? new Date(ind.fechaActualizacion).toLocaleString('es-CL') : 'Sin fecha';
+        const userTxt = (ind && ind.actualizadoPor) || 'sistema';
+        const motivoTxt = ind && ind.motivo ? ` · ${ind.motivo}` : '';
+        auditMeta.textContent = `Actualizado por ${userTxt} (${fechaTxt})${motivoTxt}`;
+    }
+
+    if (warningBanner && warningText) {
+        if (ind && ind.pendienteConfirmacionManual) {
+            warningText.textContent = ind.aviso || 'Indicador pendiente de confirmación manual';
+            warningBanner.style.display = 'block';
+        } else {
+            warningBanner.style.display = 'none';
+        }
+    }
+
+    const fechaInput = document.getElementById('ind-manual-fecha');
+    const periodoInput = document.getElementById('ind-manual-periodo');
+    if (fechaInput && !fechaInput.value) fechaInput.value = new Date().toISOString().slice(0, 10);
+    if (periodoInput && !periodoInput.value) periodoInput.value = new Date().toISOString().slice(0, 7);
+
+    const tbody = document.getElementById('ind-historicos-body');
+    if (tbody) {
+        if (!Array.isArray(historicos) || historicos.length === 0) {
+            tbody.innerHTML = '<tr><td colspan="5" style="text-align:center; color:#888;">Sin snapshots históricos.</td></tr>';
+        } else {
+            tbody.replaceChildren();
+            historicos.forEach(h => {
+                const tr = document.createElement('tr');
+                tr.innerHTML = `
+                    <td style="font-weight:600; color:white;">${escapeDocHtml(h.id)}</td>
+                    <td>${escapeDocHtml(fmtClp(h.uf))}</td>
+                    <td>${escapeDocHtml(fmtClp(h.utm))}</td>
+                    <td><span class="badge ${h.origen === 'manual' ? 'badge-warning' : 'badge-success'}">${escapeDocHtml(h.origen || 'automatico')}</span></td>
+                    <td style="font-size:12px; color:#94a3b8;">${escapeDocHtml([h.actualizadoPor, h.motivo].filter(Boolean).join(' — ') || 'Snapshot preservado')}</td>
+                `;
+                tbody.appendChild(tr);
+            });
+        }
+    }
+}
+
+window.guardarIndicadoresManuales = async function() {
+    const btn = document.getElementById('btn-guardar-ind-manual');
+    const ufRaw = document.getElementById('ind-manual-uf')?.value.trim();
+    const utmRaw = document.getElementById('ind-manual-utm')?.value.trim();
+    const fecha = document.getElementById('ind-manual-fecha')?.value.trim();
+    const periodo = document.getElementById('ind-manual-periodo')?.value.trim();
+    const motivo = document.getElementById('ind-manual-motivo')?.value.trim();
+
+    if (!ufRaw && !utmRaw) {
+        return alert('Ingresa al menos un valor de UF o UTM para guardar manualmente.');
+    }
+
+    if (btn) btn.disabled = true;
+    try {
+        const res = await fetch(`${API_BASE_URL}/admin/indicadores/manual`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', ...await adminAuthHeaders() },
+            body: JSON.stringify({
+                uf: ufRaw ? Number(ufRaw) : undefined,
+                utm: utmRaw ? Number(utmRaw) : undefined,
+                fecha: fecha || undefined,
+                periodo: periodo || undefined,
+                motivo: motivo || ''
+            })
+        });
+        const result = await res.json();
+        if (!res.ok || !result.success) {
+            alert(safeAdminError(result.error, 'No se pudieron guardar los indicadores manuales.', res.status));
+            return;
+        }
+
+        alert(result.message || 'Indicadores guardados manualmente.');
+        const ufEl = document.getElementById('ind-manual-uf');
+        const utmEl = document.getElementById('ind-manual-utm');
+        const motEl = document.getElementById('ind-manual-motivo');
+        if (ufEl) ufEl.value = '';
+        if (utmEl) utmEl.value = '';
+        if (motEl) motEl.value = '';
+        await loadAdminIndicadores(false);
+    } catch (e) {
+        console.error('Error guardando indicadores manuales:', window.SVErrorSanitizer ? window.SVErrorSanitizer.sanitizeForLog(e) : 'ind_manual_error');
+        alert(safeAdminError(e, 'Error de conexión al guardar indicadores manuales.'));
+    } finally {
+        if (btn) btn.disabled = false;
+    }
+};
 
 

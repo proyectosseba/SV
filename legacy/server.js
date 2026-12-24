@@ -1,3 +1,19 @@
+/**
+ * @file server.js
+ * @description Backend principal Express + Firebase Admin SDK de SV Contabilidades.
+ *
+ * Mapa ordenado de responsabilidades:
+ * 1. Configuración, seguridad de archivos estáticos e inicialización de Firebase Admin.
+ * 2. Helpers de tenant y candado de período (`findClientByIdentifier`, `assertClientPeriodOpen` -> HTTP 423).
+ * 3. Middleware `/api` de sanitización de respuestas JSON (bloquea fugas SDK/auth/token) y autenticación/aislamiento por tenant.
+ * 4. Rutas de sesión, registro y alta/edición de clientes (`PRO_PYME_GENERAL` | `SEGUNDA_CATEGORIA_HONORARIOS`).
+ * 5. Motores operativos: Remuneraciones, RCV/DTEs, Honorarios (2ª Categoría), F29, Períodos, Cuadratura, Tesorería/Conciliación,
+ *    Contabilidad, Alertas/Solicitudes/Notificaciones y Gestión Documental.
+ * 6. Middleware global de errores de Express (siempre responde JSON limpio vía `errorSanitizer`).
+ *
+ * Efectos secundarios: Lecturas/escrituras en Firestore (`clientes/{clienteId}/*` y colecciones globales del contador),
+ * Firebase Auth, almacenamiento local en `legacy/uploads/clientes/` y logs redactados por `sanitizeForLog`.
+ */
 const fs = require('fs');
 const path = require('path');
 const dotenv = require('dotenv');
@@ -20,13 +36,69 @@ const { getAuth } = require('firebase-admin/auth');
 const PDFDocument = require('pdfkit');
 const { recalcularResumen } = require('./rollupLogic.js');
 const accounting = require('./accountingDomain.js');
+const documentClassification = require('./documentClassification.js');
+const reconciliationEngine = require('./reconciliationEngine.js');
+const clientActivity = require('./clientActivity.js');
+const f29Engine = require('./f29Engine.js');
+const periodLock = require('./periodLock.js');
+const cuadraturaEngine = require('./cuadraturaEngine.js');
+const honorariosDomain = require('./honorariosDomain.js');
+const indicadoresEngine = require('./indicadoresEngine.js');
+const fileSecurity = require('./fileSecurity.js');
+const driveStorageAdapter = require('./driveStorageAdapter.js');
+const documentUploadTransaction = require('./documentUploadTransaction.js');
+const documentAccessControl = require('./documentAccessControl.js');
+const opsHealth = require('./opsHealth.js');
+const errorSanitizer = require('./js/errorSanitizer.js');
+const { formatRut, validateClientRegistration } = require('./clientRegistration.js');
+
+const documentUploadCoordinator = documentUploadTransaction.createDocumentUploadCoordinator();
+let serverShutdownController = null;
 
 const app = express();
 const port = process.env.PORT || 3000;
+const clientRegistrationAttempts = new Map();
+const registrationWindowMs = 15 * 60 * 1000;
+const registrationAttemptLimit = 5;
+const googleSheetsWebhookUrl = process.env.DISABLE_EXTERNAL_WEBHOOKS === 'true'
+    ? ''
+    : process.env.GOOGLE_SHEETS_WEBHOOK_URL;
+
+function allowClientRegistrationAttempt(ip, now = Date.now()) {
+    for (const [key, attempt] of clientRegistrationAttempts) {
+        if (attempt.resetAt <= now) clientRegistrationAttempts.delete(key);
+    }
+
+    const key = String(ip || 'unknown');
+    const current = clientRegistrationAttempts.get(key);
+    if (current && current.count >= registrationAttemptLimit) return false;
+
+    clientRegistrationAttempts.set(key, current
+        ? { count: current.count + 1, resetAt: current.resetAt }
+        : { count: 1, resetAt: now + registrationWindowMs });
+    return true;
+}
 
 // Middleware
+if (process.env.TRUST_PROXY === 'true') {
+    app.set('trust proxy', 1);
+}
 app.use(cors()); // Permite peticiones desde el Live Server (Frontend)
 app.use(express.json({ limit: '15mb' })); // Límite ampliado para aceptar archivos Base64 grandes
+
+// Endpoint de salud para reverse proxy / PM2 / systemd (sin autenticación ni exposición de secretos)
+app.get('/health', (req, res) => {
+    const health = opsHealth.buildHealthStatus({
+        db,
+        driveStorageAdapter,
+        env: process.env,
+        uptimeSec: process.uptime(),
+        isShuttingDown: Boolean(serverShutdownController && serverShutdownController.isShuttingDown())
+    });
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    return res.status(health.httpStatus).json(health.body);
+});
 // Middleware de seguridad para proteger archivos sensibles antes de express.static
 app.use((req, res, next) => {
     const url = req.url.toLowerCase();
@@ -46,7 +118,15 @@ app.use(express.static(__dirname)); // Sirve los archivos HTML, CSS y JS
 let db = null;
 try {
     const serviceAccountPath = path.join(__dirname, 'serviceAccountKey.json');
-    if (fs.existsSync(serviceAccountPath)) {
+    if (process.env.FIRESTORE_EMULATOR_HOST) {
+        const projectId = process.env.FIREBASE_EMULATOR_PROJECT_ID || 'demo-sv-local';
+        admin.initializeApp({
+            projectId,
+            storageBucket: `${projectId}.firebasestorage.app`
+        });
+        db = getFirestore();
+        console.log(`🧪 Firebase Emulator conectado: ${projectId}`);
+    } else if (fs.existsSync(serviceAccountPath)) {
         const serviceAccount = require(serviceAccountPath);
         admin.initializeApp({
             credential: admin.cert(serviceAccount),
@@ -58,9 +138,701 @@ try {
         console.warn("⚠️ No se encontró serviceAccountKey.json. Firebase Admin no está inicializado.");
     }
 } catch (e) {
-    console.error("Error al inicializar Firebase Admin:", e);
+    console.error("Error al inicializar Firebase Admin:", errorSanitizer.sanitizeForLog(e));
 }
 
+function isAdminUser(decodedToken) {
+    const adminEmail = String(process.env.ADMIN_EMAIL || '').trim().toLowerCase();
+    return Boolean(
+        adminEmail &&
+        String(decodedToken.email || '').trim().toLowerCase() === adminEmail &&
+        decodedToken.email_verified &&
+        decodedToken.firebase &&
+        decodedToken.firebase.sign_in_provider === 'google.com'
+    );
+}
+
+async function findClientByIdentifier(identifier) {
+    const normalizedIdentifier = accounting.normalizeRut(identifier);
+    const snapshot = await db.collection('clientes').get();
+    const client = snapshot.docs.find(doc =>
+        doc.id === identifier ||
+        accounting.normalizeRut(doc.id) === normalizedIdentifier ||
+        accounting.normalizeRut(doc.data().rut) === normalizedIdentifier
+    );
+    return client ? { id: client.id, data: client.data() } : null;
+}
+
+async function getClientPeriodRecord(clienteId, periodo) {
+    if (!db || !clienteId || !periodo) return null;
+    const periodoNorm = accounting.normalizePeriodo(periodo);
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(periodoNorm)) return null;
+    const snap = await db.collection(`clientes/${clienteId}/periodos`).doc(periodoNorm).get();
+    return snap.exists ? { id: snap.id, ...snap.data() } : null;
+}
+
+async function assertClientPeriodOpen(clienteId, periodo) {
+    const periodRecord = await getClientPeriodRecord(clienteId, periodo);
+    const check = periodLock.assertPeriodEditable(periodRecord, periodo);
+    if (!check.allowed) {
+        const error = new Error(check.error);
+        error.status = check.status || 423;
+        error.details = { periodo: check.periodo, estado: check.estado };
+        throw error;
+    }
+    return check;
+}
+
+async function resolveServerIndicators({ periodo = null, forceSync = false } = {}) {
+    if (!db) {
+        return {
+            uf: null,
+            utm: null,
+            origen: 'automatico',
+            pendienteConfirmacionManual: true,
+            aviso: indicadoresEngine.MANUAL_CONFIRMATION_WARNING,
+            esHistorico: false
+        };
+    }
+    const store = indicadoresEngine.createFirestoreIndicatorStore(db);
+    return indicadoresEngine.resolveIndicators({
+        store,
+        periodoSolicitado: periodo,
+        forceSync: Boolean(forceSync)
+    });
+}
+
+async function persistDocumentBinary({ validated, paths, clienteId, categoria = null, tipoDocumento = null }) {
+    if (driveStorageAdapter.isEnabled()) {
+        const uploaded = await driveStorageAdapter.uploadFileBuffer({
+            buffer: validated.value.buffer,
+            fileName: paths.storedFileName,
+            mimeType: validated.value.mimeType,
+            clienteId,
+            periodo: paths.periodo,
+            modulo: paths.modulo,
+            categoria,
+            tipoDocumento
+        });
+        if (!uploaded || !documentUploadTransaction.isValidDriveFileId(uploaded.driveFileId)) {
+            const err = new Error('No se pudo confirmar el archivo almacenado en Drive.');
+            err.status = 502;
+            err.reasonCode = 'missing_drive_file_id';
+            throw err;
+        }
+        return {
+            storageProvider: 'google_drive',
+            driveFileId: uploaded.driveFileId,
+            subfolder: uploaded.subfolder || paths.modulo,
+            storagePath: uploaded.storagePath || paths.storagePath,
+            nombreArchivoLocal: null
+        };
+    }
+
+    const safeLocal = fileSecurity.resolveSafeLocalUploadPath(__dirname, paths.localRelativePath);
+    if (!safeLocal.allowed) {
+        const err = new Error(safeLocal.error);
+        err.status = 403;
+        throw err;
+    }
+    fs.mkdirSync(path.dirname(safeLocal.absolutePath), { recursive: true });
+    fs.writeFileSync(safeLocal.absolutePath, validated.value.buffer);
+    return {
+        storageProvider: 'local',
+        driveFileId: null,
+        subfolder: paths.modulo,
+        storagePath: paths.storagePath,
+        nombreArchivoLocal: paths.localRelativePath
+    };
+}
+
+async function deletePersistedLocalFile(localRelativePath) {
+    const safeLocal = fileSecurity.resolveSafeLocalUploadPath(__dirname, localRelativePath);
+    if (!safeLocal.allowed) {
+        const err = new Error('Ruta de archivo local no permitida para reversión.');
+        err.reasonCode = 'unsafe_local_path';
+        throw err;
+    }
+    if (!fs.existsSync(safeLocal.absolutePath)) {
+        return { deleted: true, alreadyMissing: true };
+    }
+    fs.unlinkSync(safeLocal.absolutePath);
+    return { deleted: true, alreadyMissing: false };
+}
+
+async function recordDocumentReconciliationIncident(incident) {
+    if (!db || !incident || !incident.id) {
+        return { persistedInDb: false };
+    }
+    await db.collection('incidentesConciliacionDocumentos').doc(incident.id).set({
+        ...incident,
+        timestamp: FieldValue.serverTimestamp()
+    });
+    return { persistedInDb: true };
+}
+
+async function emitClientAlert(payload) {
+    if (!db) return null;
+    try {
+        const alertResult = clientActivity.buildClientAlert(payload);
+        if (!alertResult.success) {
+            console.warn('No se emitió alerta:', alertResult.error);
+            return null;
+        }
+        const alertRef = db.collection('alertas').doc();
+        await alertRef.set({
+            id: alertRef.id,
+            ...alertResult.value,
+            creadaEn: FieldValue.serverTimestamp(),
+            fecha: new Date().toISOString()
+        });
+        return alertRef.id;
+    } catch (error) {
+        console.warn('Error emitiendo alerta de actividad de cliente:', error.message);
+        return null;
+    }
+}
+
+async function resolveAlertsByField(field, value, respuestaContador = '') {
+    if (!db || !value) return;
+    try {
+        const snap = await db.collection('alertas').where(field, '==', value).get();
+        if (snap.empty) return;
+        const batch = db.batch();
+        let hasUpdates = false;
+        snap.forEach(doc => {
+            if (doc.data().resuelta !== true) {
+                batch.set(doc.ref, {
+                    resuelta: true,
+                    leida: true,
+                    estado: 'resuelta',
+                    ...(respuestaContador ? { respuestaContador } : {}),
+                    resueltaEn: FieldValue.serverTimestamp()
+                }, { merge: true });
+                hasUpdates = true;
+            }
+        });
+        if (hasUpdates) await batch.commit();
+    } catch (error) {
+        console.warn(`No se pudieron resolver alertas por ${field}:`, error.message);
+    }
+}
+
+async function emitClientNotification(clienteId, payload) {
+    if (!db || !clienteId) return null;
+    try {
+        const notifResult = clientActivity.buildClientNotification({
+            ...payload,
+            clienteId
+        });
+        if (!notifResult.success) return null;
+        const ref = db.collection(`clientes/${clienteId}/notificaciones`).doc();
+        await ref.set({
+            id: ref.id,
+            ...notifResult.value,
+            fecha: new Date().toISOString(),
+            creadaEn: FieldValue.serverTimestamp()
+        });
+        return ref.id;
+    } catch (error) {
+        console.warn('Error emitiendo notificación al cliente:', error.message);
+        return null;
+    }
+}
+
+async function loadDtePersistenceContext(clienteId) {
+    const [facturasSnapshot, asientosSnapshot] = await Promise.all([
+        db.collection(`clientes/${clienteId}/facturas`).get(),
+        db.collection(`clientes/${clienteId}/asientos`).where('origen', '==', 'DTE').get()
+    ]);
+    return {
+        facturas: facturasSnapshot.docs.map(doc => ({ id: doc.id, ...doc.data() })),
+        asientos: asientosSnapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }))
+    };
+}
+
+async function persistDteWithAsiento({
+    clienteId,
+    cliente,
+    facturaInput,
+    periodo,
+    documentoId,
+    observacion,
+    clasificadoPor,
+    persistenceContext
+}) {
+    const factura = accounting.normalizeDte(facturaInput, periodo);
+    const tipo = factura.TIPO;
+    const fecha = String(factura.FECHA || '').trim();
+    const periodoNormalizado = accounting.normalizePeriodo(
+        factura['MES_AÑO'] || periodo || accounting.periodoFromDate(fecha)
+    );
+    const folio = String(factura.FOLIO || '').trim();
+    const rutContraparte = tipo === 'VENTA' ? factura.RUT_RECEPTOR : factura.RUT_EMISOR;
+    const razonContraparte = tipo === 'VENTA'
+        ? factura.RAZON_SOCIAL_RECEPTOR
+        : factura.RAZON_SOCIAL_EMISOR;
+
+    if (!['VENTA', 'COMPRA'].includes(tipo) || !fecha || !periodoNormalizado || !folio || !rutContraparte) {
+        const error = new Error('DTE incompleto: se requiere tipo, fecha, período, folio y RUT de contraparte.');
+        error.status = 400;
+        throw error;
+    }
+
+    await assertClientPeriodOpen(clienteId, periodoNormalizado);
+
+    const tipoDocStr = String(factura.TIPO_DTE || facturaInput.tipoDoc || '33').trim().toUpperCase();
+    const tratamientoIva = tipo === 'COMPRA'
+        ? accounting.normalizeVatTreatment(factura.tratamientoIva || facturaInput.tratamientoIva || 'credito_fiscal')
+        : 'credito_fiscal';
+    const facturaReferenciaFolio = String(factura.facturaReferenciaFolio || facturaInput.facturaReferenciaFolio || '').trim();
+    const totalNum = Math.abs(Number(factura.TOTAL) || 0);
+
+    const facturaNormalizada = {
+        ...factura,
+        TIPO: tipo,
+        TIPO_DTE: tipoDocStr,
+        FECHA: fecha,
+        FECHA_EMISION: fecha,
+        'MES_AÑO': periodoNormalizado,
+        FOLIO: folio,
+        NETO: Number(factura.NETO) || 0,
+        IVA: Number(factura.IVA) || 0,
+        TOTAL: totalNum,
+        tipoRegistro: tipo.toLowerCase(),
+        tipoDoc: tipoDocStr,
+        fecha,
+        periodo: periodoNormalizado,
+        folio,
+        rut: rutContraparte,
+        razonSocial: razonContraparte || '',
+        neto: Number(factura.NETO) || 0,
+        iva: Number(factura.IVA) || 0,
+        total: totalNum,
+        tratamientoIva,
+        ...(facturaReferenciaFolio ? { facturaReferenciaFolio } : {}),
+        montoPagado: Number(facturaInput.montoPagado) || 0,
+        saldoPendiente: tipoDocStr === '61' ? 0 : Math.max(0, totalNum - (Number(facturaInput.montoPagado) || 0)),
+        estado: facturaInput.estado || 'Vigente'
+    };
+    const key = accounting.invoiceKey(facturaNormalizada, periodoNormalizado);
+    if (!key) {
+        const error = new Error('No se pudo identificar el DTE para prevenir duplicados.');
+        error.status = 400;
+        throw error;
+    }
+
+    const context = persistenceContext || await loadDtePersistenceContext(clienteId);
+    const facturasRef = db.collection(`clientes/${clienteId}/facturas`);
+    const facturaExistente = accounting.findInvoiceByKey(context.facturas, facturaNormalizada, periodoNormalizado);
+    const facturaRef = facturaExistente
+        ? facturasRef.doc(facturaExistente.id)
+        : facturasRef.doc(accounting.dteDocumentId(key));
+    const facturaId = facturaRef.id;
+
+    const asientosRef = db.collection(`clientes/${clienteId}/asientos`);
+    const asientoExistente = accounting.findInvoiceAsiento(context.asientos, facturaId, key);
+    const asientoRef = asientoExistente
+        ? asientosRef.doc(asientoExistente.id)
+        : asientosRef.doc(accounting.dteDocumentId(key));
+
+    const cuentasActivas = await accounting.loadAccounts(db);
+    const asientoResult = accounting.buildInvoiceAsiento({
+        clienteId,
+        cliente,
+        factura: { ...facturaNormalizada, _firestoreId: facturaId },
+        periodo: periodoNormalizado,
+        accounts: cuentasActivas
+    });
+    if (!asientoResult.success) {
+        const error = new Error(asientoResult.error);
+        error.status = 422;
+        error.details = asientoResult.details || {};
+        throw error;
+    }
+
+    const documentoGlobalRef = documentoId
+        ? db.collection('documentosGlobales').doc(documentoId)
+        : null;
+    const documentoClienteRef = documentoId
+        ? db.collection(`clientes/${clienteId}/documentos`).doc(documentoId)
+        : null;
+    const ahora = new Date().toISOString();
+    const customObservation = String(observacion || '').trim();
+
+    let creditNoteAdjustment = null;
+    let referencedInvoiceRef = null;
+    if (tipoDocStr === '61') {
+        const normRutRef = accounting.normalizeRut(rutContraparte);
+        const normFolioRef = facturaReferenciaFolio.replace(/^0+/, '');
+        const referencedInvoice = context.facturas.find(existing => {
+            if (existing.TIPO !== tipo && String(existing.tipo || '').toUpperCase() !== tipo) return false;
+            if (String(existing.TIPO_DTE || existing.tipoDoc || '33') === '61') return false;
+            const existingRut = accounting.normalizeRut(
+                tipo === 'VENTA'
+                    ? (existing.RUT_RECEPTOR || existing.rut)
+                    : (existing.RUT_EMISOR || existing.rut)
+            );
+            if (normRutRef && existingRut && existingRut !== normRutRef) return false;
+            if (normFolioRef) {
+                const existingFolio = String(existing.FOLIO || existing.folio || '').trim().replace(/^0+/, '');
+                return existingFolio === normFolioRef;
+            }
+            return true;
+        }) || null;
+
+        creditNoteAdjustment = accounting.computeCreditNoteBalanceAdjustment({
+            creditNoteInput: facturaNormalizada,
+            referencedInvoice
+        });
+        if (referencedInvoice && referencedInvoice.id) {
+            referencedInvoiceRef = facturasRef.doc(referencedInvoice.id);
+        }
+    }
+
+    const saldoFavorRef = creditNoteAdjustment && creditNoteAdjustment.saldoAFavorGenerado > 0
+        ? db.collection(`clientes/${clienteId}/saldosFavor`).doc(`sf-${facturaId}`)
+        : null;
+
+    const persistResult = await db.runTransaction(async transaction => {
+        const invoiceSnapshot = await transaction.get(facturaRef);
+        const asientoSnapshot = await transaction.get(asientoRef);
+        let globalDocumentSnapshot = null;
+        let clientDocumentSnapshot = null;
+        if (documentoId) {
+            globalDocumentSnapshot = await transaction.get(documentoGlobalRef);
+            clientDocumentSnapshot = await transaction.get(documentoClienteRef);
+            if (!globalDocumentSnapshot.exists || !clientDocumentSnapshot.exists) {
+                const error = new Error('El documento no existe o no pertenece a este cliente.');
+                error.status = 404;
+                throw error;
+            }
+        }
+
+        const dteExistente = Boolean(facturaExistente || invoiceSnapshot.exists);
+        const asientoCreado = !asientoExistente && !asientoSnapshot.exists;
+        const facturaCreada = !facturaExistente && !invoiceSnapshot.exists;
+        const documentoObservacion = customObservation ||
+            (dteExistente
+                ? `DTE ya registrado; asociado al folio ${folio} sin duplicar.`
+                : `DTE registrado y contabilizado en el asiento ${asientoRef.id}.`);
+
+        if (facturaCreada) {
+            transaction.set(facturaRef, {
+                ...facturaNormalizada,
+                ingresadoEn: ahora
+            });
+            if (creditNoteAdjustment) {
+                if (referencedInvoiceRef && creditNoteAdjustment.aplicadoASaldoPendiente > 0) {
+                    transaction.set(referencedInvoiceRef, {
+                        saldoPendiente: creditNoteAdjustment.nuevoSaldoPendienteFactura,
+                        estado: creditNoteAdjustment.nuevoSaldoPendienteFactura <= 0.01 ? 'CONCILIADO' : 'PARCIAL',
+                        ultimaNotaCreditoFolio: folio
+                    }, { merge: true });
+                }
+                if (saldoFavorRef && creditNoteAdjustment.saldoAFavorGenerado > 0) {
+                    transaction.set(saldoFavorRef, {
+                        id: saldoFavorRef.id,
+                        ...creditNoteAdjustment,
+                        notaCreditoId: facturaId,
+                        asientoId: asientoRef.id,
+                        periodo: periodoNormalizado,
+                        fecha,
+                        saldoDisponible: creditNoteAdjustment.saldoAFavorGenerado,
+                        estado: 'DISPONIBLE',
+                        creadoEn: ahora
+                    }, { merge: true });
+                }
+            }
+        }
+        if (asientoCreado) {
+            transaction.set(asientoRef, {
+                ...asientoResult.value,
+                numero: asientoRef.id
+            });
+        }
+        if (documentoId) {
+            const documentoPatch = {
+                estado: 'registrado',
+                clasificacion: tipo,
+                registroContable: 'registrado',
+                facturaId,
+                asientoId: asientoRef.id,
+                duplicado: dteExistente,
+                observacion: documentoObservacion,
+                clasificadoPor: String(clasificadoPor || 'contador').trim(),
+                clasificadoEn: FieldValue.serverTimestamp()
+            };
+            transaction.set(documentoGlobalRef, documentoPatch, { merge: true });
+            transaction.set(documentoClienteRef, documentoPatch, { merge: true });
+        }
+
+        return {
+            facturaId,
+            asientoId: asientoRef.id,
+            duplicado: dteExistente,
+            facturaCreada,
+            asientoCreado,
+            documentoObservacion,
+            saldoFavor: creditNoteAdjustment && creditNoteAdjustment.saldoAFavorGenerado > 0 ? creditNoteAdjustment : null
+        };
+    });
+
+    if (!context.facturas.some(existing => existing.id === facturaId)) {
+        context.facturas.push({ id: facturaId, ...facturaNormalizada });
+    }
+    if (!context.asientos.some(existing => existing.id === persistResult.asientoId)) {
+        context.asientos.push({
+            id: persistResult.asientoId,
+            ...asientoResult.value,
+            numero: persistResult.asientoId
+        });
+    }
+
+    return persistResult;
+}
+
+function isClientIdentifier(value, clientId, clientData) {
+    const identifier = String(value || '').trim();
+    return Boolean(identifier && [clientId, clientData.rut].some(item => String(item || '').trim() === identifier));
+}
+
+function isAllowedClientApiRequest(req) {
+    const apiPath = req.originalUrl.split('?')[0];
+    const body = req.body || {};
+    const clientId = req.clientId;
+    const clientData = req.clientData || {};
+
+    if ([
+        '/api/cliente/perfil',
+        '/api/cliente/guardar-trabajador',
+        '/api/cliente/guardar-variables',
+        '/api/cliente/trabajadores',
+        '/api/cliente/solicitudes',
+        '/api/cliente/notificaciones',
+        '/api/cliente/notificaciones/leer-todas',
+        '/api/documentos/upload',
+        '/api/mis-documentos'
+    ].includes(apiPath)) {
+        return true;
+    }
+
+    if (apiPath.startsWith('/api/documentos/ver/') || apiPath.startsWith('/api/cliente/notificaciones/')) {
+        return true;
+    }
+
+    if (['/api/cliente/dte', '/api/cliente/f29', '/api/cliente/honorarios', '/api/cliente/dashboard-metrics', '/api/cliente/reporte-pdf', '/api/movimientos-cartola', '/api/asientos'].includes(apiPath)) {
+        return isClientIdentifier(req.query.rutCliente, clientId, clientData);
+    }
+
+    if (apiPath === '/api/remuneraciones/lista-liquidaciones' || apiPath === '/api/remuneraciones/descargar-pdf') {
+        return isClientIdentifier(body.clienteId, clientId, clientData);
+    }
+
+    if (apiPath === '/api/onboarding-tributario') {
+        return isClientIdentifier(body.rutEmpresa, clientId, clientData);
+    }
+
+    if (apiPath === '/api/format-cartola') {
+        return isClientIdentifier(body.metadata && body.metadata.rutEmpresa, clientId, clientData);
+    }
+
+    return false;
+}
+
+// Middleware de sanitización de respuestas de error en /api: garantiza que ningún error SDK/auth/token salga al cliente
+app.use('/api', (req, res, next) => {
+    const originalJson = res.json.bind(res);
+    res.json = (body) => {
+        if (body && typeof body === 'object' && !Array.isArray(body)) {
+            const nextBody = { ...body };
+            const status = res.statusCode || 200;
+
+            if (typeof nextBody.error === 'string' && nextBody.error.trim()) {
+                if (errorSanitizer.isSessionExpiredError(nextBody.error, status) && status >= 500) {
+                    res.status(401);
+                    nextBody.code = 'SESSION_EXPIRED';
+                }
+                nextBody.error = errorSanitizer.sanitizeErrorMessage(nextBody.error, undefined, res.statusCode || status);
+            }
+
+            if (status >= 400 && typeof nextBody.message === 'string' && errorSanitizer.containsSensitiveInfo(nextBody.message)) {
+                nextBody.message = errorSanitizer.sanitizeErrorMessage(nextBody.message, undefined, res.statusCode || status);
+            }
+
+            if (status >= 400 && typeof nextBody.details === 'string' && errorSanitizer.containsSensitiveInfo(nextBody.details)) {
+                delete nextBody.details;
+            }
+
+            if ('stack' in nextBody) {
+                delete nextBody.stack;
+            }
+
+            return originalJson(nextBody);
+        }
+        return originalJson(body);
+    };
+    next();
+});
+
+app.use('/api', async (req, res, next) => {
+    const apiPath = req.originalUrl.split('?')[0];
+    if (
+        apiPath === '/api/chat' ||
+        apiPath === '/api/registration-settings' ||
+        apiPath === '/api/register-client' ||
+        req.method === 'OPTIONS'
+    ) return next();
+
+    const authHeader = req.headers.authorization || '';
+    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    if (!token) {
+        return res.status(401).json({
+            success: false,
+            code: 'SESSION_REQUIRED',
+            error: 'Debes iniciar sesión para continuar.'
+        });
+    }
+
+    try {
+        req.authUser = await getAuth().verifyIdToken(token);
+        req.isAdmin = isAdminUser(req.authUser);
+
+        if (req.isAdmin || apiPath === '/api/auth/session') {
+            if (!req.isAdmin && db) {
+                const clients = await db.collection('clientes')
+                    .where('authUid', '==', req.authUser.uid)
+                    .limit(1)
+                    .get();
+                if (!clients.empty) {
+                    req.clientId = clients.docs[0].id;
+                    req.clientData = clients.docs[0].data();
+                }
+            }
+            return next();
+        }
+
+        if (!db) return res.status(503).json({ success: false, error: 'El servicio de datos no está disponible temporalmente.' });
+
+        const clients = await db.collection('clientes')
+            .where('authUid', '==', req.authUser.uid)
+            .limit(1)
+            .get();
+        if (clients.empty) {
+            return res.status(403).json({ success: false, error: 'Esta cuenta no tiene acceso al portal.' });
+        }
+
+        req.clientId = clients.docs[0].id;
+        req.clientData = clients.docs[0].data();
+        if (!isAllowedClientApiRequest(req)) {
+            return res.status(403).json({ success: false, error: 'No tienes permiso para esta operación.' });
+        }
+        next();
+    } catch (error) {
+        console.error('Error validando acceso a la API:', errorSanitizer.sanitizeForLog(error));
+        return res.status(401).json({
+            success: false,
+            code: 'SESSION_EXPIRED',
+            error: errorSanitizer.DEFAULT_SESSION_EXPIRED_MESSAGE
+        });
+    }
+});
+
+app.get('/api/auth/session', (req, res) => {
+    const isClient = Boolean(req.clientId && req.clientData);
+    res.json({
+        role: req.isAdmin ? 'admin' : isClient ? 'client' : 'none',
+        clientId: isClient ? req.clientId : null,
+        rut: isClient ? (req.clientData.rut || req.clientId) : null,
+        regimenTributario: isClient
+            ? honorariosDomain.normalizeRegimenTributario(req.clientData.regimenTributario)
+            : null
+    });
+});
+
+app.get('/api/registration-settings', (req, res) => {
+    res.json({
+        clientSelfRegistrationEnabled: process.env.CLIENT_SELF_REGISTRATION_ENABLED === 'true'
+    });
+});
+
+app.post('/api/register-client', async (req, res) => {
+    if (process.env.CLIENT_SELF_REGISTRATION_ENABLED !== 'true') {
+        return res.status(404).json({ success: false, error: 'El registro de clientes no está habilitado.' });
+    }
+    if (!db) {
+        return res.status(503).json({ success: false, error: 'El servicio de datos no está disponible temporalmente.' });
+    }
+    if (!allowClientRegistrationAttempt(req.ip || req.socket.remoteAddress)) {
+        return res.status(429).json({ success: false, error: 'Demasiados intentos. Espera 15 minutos y vuelve a intentar.' });
+    }
+
+    const validation = validateClientRegistration(req.body);
+    if (!validation.value) {
+        return res.status(422).json({ success: false, error: validation.error });
+    }
+
+    const { password, ...registration } = validation.value;
+    const clientRef = db.collection('clientes').doc(registration.rut);
+    let userRecord;
+
+    try {
+        if ((await clientRef.get()).exists) {
+            return res.status(409).json({ success: false, error: 'Ya existe una empresa registrada con ese RUT.' });
+        }
+
+        userRecord = await getAuth().createUser({
+            email: registration.email,
+            password,
+            displayName: registration.razonSocial,
+            emailVerified: false
+        });
+
+        await clientRef.create({
+            rut: registration.rut,
+            razonSocial: registration.razonSocial,
+            nombreContacto: registration.contacto,
+            email: registration.email,
+            telefono: registration.telefono,
+            direccion: registration.direccion,
+            authUid: userRecord.uid,
+            estado: 'pendiente_revision',
+            origenRegistro: 'portal_cliente',
+            onboardingCompletado: false,
+            fechaCreacion: FieldValue.serverTimestamp(),
+            resumenAlertas: {
+                tesoreria: 0,
+                impuestos: 0,
+                remuneraciones: 0,
+                documentos: 0,
+                honorarios: 0,
+                estadoGeneral: 'pendiente_revision'
+            }
+        });
+
+        return res.status(201).json({
+            success: true,
+            clienteId: registration.rut,
+            estado: 'pendiente_revision'
+        });
+    } catch (error) {
+        if (userRecord) {
+            try {
+                await getAuth().deleteUser(userRecord.uid);
+            } catch (rollbackError) {
+                console.error('No se pudo revertir la cuenta Auth tras fallar el registro:', errorSanitizer.sanitizeForLog(rollbackError));
+            }
+        }
+        if (error.code === 'auth/email-already-exists') {
+            return res.status(409).json({ success: false, error: 'Ya existe una cuenta con ese correo.' });
+        }
+        if (error.code === 6 || error.code === 'already-exists') {
+            return res.status(409).json({ success: false, error: 'Ya existe una empresa registrada con ese RUT.' });
+        }
+        console.error('Error en el autorregistro de cliente:', errorSanitizer.sanitizeForLog(error));
+        return res.status(500).json({ success: false, error: 'No se pudo completar el registro. Intenta nuevamente.' });
+    }
+});
 
 // Verifica que exista la API Key
 if (!process.env.GEMINI_API_KEY || process.env.GEMINI_API_KEY === 'ACA_VA_TU_API_KEY_DE_GEMINI') {
@@ -142,12 +914,12 @@ app.post('/api/chat', async (req, res) => {
         // Buscar si hay un bloque JSON oculto en la respuesta
         const jsonMatch = responseText.match(/```json\n([\s\S]*?)\n```/);
         
-        if (jsonMatch && process.env.GOOGLE_SHEETS_WEBHOOK_URL) {
+        if (jsonMatch && googleSheetsWebhookUrl) {
             try {
                 const extractedData = JSON.parse(jsonMatch[1]);
                 
                 // Enviar el JSON al Google Sheet via Webhook
-                await fetch(process.env.GOOGLE_SHEETS_WEBHOOK_URL, {
+                await fetch(googleSheetsWebhookUrl, {
                     method: 'POST',
                     headers: {
                         'Content-Type': 'application/json',
@@ -250,8 +1022,8 @@ ${promptReglas}`
         rowsToSend = rowsToSend.map(row => ({ ...row, id_sesion: sessionId }));
 
         // Enviar a Google Sheets si no es solo vista previa
-        if (process.env.GOOGLE_SHEETS_WEBHOOK_URL && !metadata.previewOnly) {
-            const sheetResp = await fetch(process.env.GOOGLE_SHEETS_WEBHOOK_URL, {
+        if (googleSheetsWebhookUrl && !metadata.previewOnly) {
+            const sheetResp = await fetch(googleSheetsWebhookUrl, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ 
@@ -268,7 +1040,28 @@ ${promptReglas}`
             console.log(`📥 Respuesta de Sheets:`, sheetResult);
         }
 
-        res.json({ success: true, filasProcesadas: rowsToSend.length, data: { rows: rowsToSend } });
+        if (!metadata.previewOnly && !req.isAdmin && req.clientId) {
+            const clienteNombre = (req.clientData && (req.clientData.razonSocial || req.clientData.nombre)) || req.clientId;
+            await emitClientAlert({
+                clienteId: req.clientId,
+                clienteNombre,
+                tipo: 'tesoreria',
+                severidad: 'media',
+                titulo: 'Cartola enviada por cliente',
+                mensaje: `El cliente envió ${rowsToSend.length} movimientos (${metadata.tipoRegistro || 'CARTOLA'}) para revisión en Tesorería.`,
+                destinoVista: 'view-conciliacion'
+            });
+        }
+
+        res.json({
+            success: true,
+            filasProcesadas: rowsToSend.length,
+            data: {
+                rows: rowsToSend,
+                saldo_inicial: saldos.saldo_inicial,
+                saldo_final: saldos.saldo_final
+            }
+        });
 
     } catch (error) {
         console.error("❌ Error en el Motor Central:", error);
@@ -281,22 +1074,6 @@ ${promptReglas}`
 // ==========================================
 // NUEVOS ENDPOINTS REMUNERACIONES (FLUJO COMPLETO)
 // ==========================================
-
-// Función para normalizar RUT a formato XX.XXX.XXX-X
-function formatRut(rut) {
-    if (!rut) return '';
-    let clean = rut.replace(/[^0-9kK]/g, '').toUpperCase();
-    if (clean.length < 2) return clean;
-    const dv = clean.slice(-1);
-    let body = clean.slice(0, -1);
-    let formattedBody = '';
-    while (body.length > 3) {
-        formattedBody = '.' + body.slice(-3) + formattedBody;
-        body = body.slice(0, -3);
-    }
-    formattedBody = body + formattedBody;
-    return `${formattedBody}-${dv}`;
-}
 
 // POST /api/admin/create-client
 app.post('/api/admin/create-client', async (req, res) => {
@@ -311,7 +1088,7 @@ app.post('/api/admin/create-client', async (req, res) => {
         
         rutEmpresa = formatRut(rutEmpresa);
 
-        if (!db) return res.status(503).json({ error: 'Firebase no inicializado' });
+        if (!db) return res.status(503).json({ error: 'El servicio de datos no está disponible temporalmente.' });
         
         // Generate random password
         const tempPassword = Math.random().toString(36).slice(-8) + 'A1!';
@@ -336,10 +1113,14 @@ app.post('/api/admin/create-client', async (req, res) => {
             authUid: userRecord.uid,
 
             // Paso 2
-            regimenTributario: regimenTributario || '',
+            regimenTributario: honorariosDomain.normalizeRegimenTributario(regimenTributario),
             giro: giro || '',
-            afectoIVA: afectoIVA === true,
-            tieneTrabajadores: tieneTrabajadores === true,
+            afectoIVA: honorariosDomain.normalizeRegimenTributario(regimenTributario) === honorariosDomain.REGIMEN_HONORARIOS
+                ? false
+                : afectoIVA === true,
+            tieneTrabajadores: honorariosDomain.normalizeRegimenTributario(regimenTributario) === honorariosDomain.REGIMEN_HONORARIOS
+                ? false
+                : tieneTrabajadores === true,
 
             // Paso 3
             planContratado: planContratado || '',
@@ -373,7 +1154,7 @@ app.post('/api/remuneraciones/trabajadores/guardar', async (req, res) => {
         const { clienteId, rutEmpresa, rutTrabajador, nombre, fechaContrato, tipoContrato, sueldoBase, cargasFamiliares, afp, salud, planIsapre } = req.body;
         
         if (!rutTrabajador || !nombre) return res.status(400).json({ error: 'Faltan datos obligatorios del trabajador' });
-        if (!db) return res.status(503).json({ error: 'Firebase no inicializado' });
+        if (!db) return res.status(503).json({ error: 'El servicio de datos no está disponible temporalmente.' });
 
         // Resolve target client
         let targetClientId = clienteId;
@@ -415,6 +1196,7 @@ app.post('/api/remuneraciones/trabajadores/guardar', async (req, res) => {
             SALUD: salud || 'FONASA',
             PLAN_ISAPRE_UF: Number(planIsapre) || 0,
             ACTIVO: true,
+            estadoValidacion: 'aprobado',
             fechaActualizacion: FieldValue.serverTimestamp()
         };
         
@@ -427,28 +1209,140 @@ app.post('/api/remuneraciones/trabajadores/guardar', async (req, res) => {
     }
 });
 
+// POST /api/admin/trabajadores/:clienteId/:trabajadorId/aprobar — aprueba u observa un trabajador ingresado por cliente
+app.post('/api/admin/trabajadores/:clienteId/:trabajadorId/aprobar', async (req, res) => {
+    try {
+        if (!req.isAdmin) {
+            return res.status(403).json({ success: false, error: 'Solo el contador puede validar trabajadores.' });
+        }
+        if (!db) return res.status(503).json({ success: false, error: 'Firestore no disponible.' });
+
+        const { clienteId, trabajadorId } = req.params;
+        const { accion = 'aprobar', observacion = '' } = req.body || {};
+        const client = await findClientByIdentifier(clienteId);
+        if (!client) return res.status(404).json({ success: false, error: 'Cliente no encontrado.' });
+
+        const workerRef = db.collection(`clientes/${client.id}/trabajadores`).doc(trabajadorId);
+        const workerSnap = await workerRef.get();
+        if (!workerSnap.exists) {
+            return res.status(404).json({ success: false, error: 'Trabajador no encontrado.' });
+        }
+
+        const isApprove = accion === 'aprobar';
+        const cleanObs = String(observacion || '').trim();
+        if (!isApprove && !cleanObs) {
+            return res.status(400).json({ success: false, error: 'Ingresa una observación para devolver la ficha al cliente.' });
+        }
+
+        await workerRef.set({
+            ACTIVO: isApprove,
+            estadoValidacion: isApprove ? 'aprobado' : 'observado',
+            observacionContador: cleanObs || (isApprove ? 'Validado y activado por el contador.' : ''),
+            validadoPor: (req.authUser && req.authUser.email) || 'contador',
+            validadoEn: FieldValue.serverTimestamp()
+        }, { merge: true });
+
+        await resolveAlertsByField(
+            'trabajadorId',
+            trabajadorId,
+            isApprove ? 'Trabajador aprobado y activado en nómina.' : cleanObs
+        );
+
+        await emitClientNotification(client.id, {
+            tipo: 'remuneraciones',
+            severidad: isApprove ? 'media' : 'alta',
+            titulo: isApprove
+                ? `Trabajador aprobado: ${trabajadorId}`
+                : `Observación en ficha de trabajador: ${trabajadorId}`,
+            mensaje: isApprove
+                ? 'El contador validó y activó al trabajador en tu nómina.'
+                : cleanObs,
+            destinoVista: 'view-remuneraciones'
+        });
+
+        res.json({
+            success: true,
+            estadoValidacion: isApprove ? 'aprobado' : 'observado',
+            message: isApprove
+                ? 'Trabajador aprobado y activado en nómina.'
+                : 'Observación enviada al cliente sobre el trabajador.'
+        });
+    } catch (error) {
+        console.error('Error validando trabajador:', error);
+        res.status(500).json({ success: false, error: error.message });
+    }
+});
+
+// GET /api/admin/variables-cliente — consulta variables mensuales enviadas por un cliente
+app.get('/api/admin/variables-cliente', async (req, res) => {
+    try {
+        if (!req.isAdmin) {
+            return res.status(403).json({ success: false, error: 'Solo el contador puede consultar variables.' });
+        }
+        if (!db) return res.status(503).json({ success: false, error: 'Firestore no disponible.' });
+
+        const { clienteId, periodo, rutTrabajador } = req.query;
+        if (!clienteId) return res.status(400).json({ success: false, error: 'Falta clienteId.' });
+
+        const client = await findClientByIdentifier(clienteId);
+        if (!client) return res.status(404).json({ success: false, error: 'Cliente no encontrado.' });
+
+        const snap = await db.collection(`clientes/${client.id}/variables`).get();
+        let data = snap.docs.map(doc => ({
+            id: doc.id,
+            ...doc.data(),
+            actualizadoEn: documentClassification.serializeTimestamp(doc.data().actualizadoEn)
+        }));
+        if (periodo) data = data.filter(v => v.mes_ano === periodo);
+        if (rutTrabajador) {
+            const normRut = accounting.normalizeRut(rutTrabajador);
+            data = data.filter(v => accounting.normalizeRut(v.rut_trabajador) === normRut);
+        }
+
+        res.json({ success: true, data });
+    } catch (error) {
+        console.error('Error consultando variables de cliente:', error);
+        res.status(500).json({ success: false, error: error.message });
+    }
+});
+
 const { procesarNomina } = require('./remuneraciones');
 
-// GET /api/remuneraciones/trabajadores — lista todos los trabajadores de todos los clientes (desde Firestore)
+// GET /api/remuneraciones/trabajadores — lista trabajadores filtrados estrictamente por clienteId / rutCliente (aislamiento por tenant)
 app.get('/api/remuneraciones/trabajadores', async (req, res) => {
     if (!db) return res.json({ success: true, data: [] });
     try {
+        const clienteParam = String(req.query.clienteId || req.query.rutCliente || '').trim();
+        if (!clienteParam) {
+            return res.json({
+                success: true,
+                data: [],
+                requiresClientSelection: true,
+                message: 'Selecciona un cliente para consultar su nómina de trabajadores.'
+            });
+        }
+
+        const client = await findClientByIdentifier(clienteParam);
+        if (!client) {
+            return res.status(404).json({ success: false, error: 'Cliente no encontrado.' });
+        }
+
+        const tSnap = await db.collection(`clientes/${client.id}/trabajadores`).get();
+        const seenRuts = new Set();
         const trabajadores = [];
-        const tSnap = await db.collectionGroup('trabajadores').get();
         tSnap.forEach(tDoc => {
             const data = tDoc.data();
-            // el ID del cliente es el padre de la subcolección
-            const parentRef = tDoc.ref.parent.parent;
-            const clienteId = parentRef ? parentRef.id : null;
-            
+            const rutNorm = accounting.normalizeRut(data.rut || tDoc.id);
+            if (rutNorm && seenRuts.has(rutNorm)) return;
+            if (rutNorm) seenRuts.add(rutNorm);
             trabajadores.push({
                 id: tDoc.id,
-                clienteId: clienteId,
-                rutEmpresa: data.rutEmpresa || clienteId,
+                clienteId: client.id,
+                rutEmpresa: client.data.rut || client.id,
                 ...data
             });
         });
-        res.json({ success: true, data: trabajadores });
+        res.json({ success: true, clienteId: client.id, data: trabajadores });
     } catch (e) {
         console.error('Error obteniendo trabajadores:', e);
         res.status(500).json({ error: e.message });
@@ -464,7 +1358,7 @@ app.post('/api/remuneraciones/preview', async (req, res) => {
         }
 
         if (!db) {
-            return res.status(503).json({ error: 'Firebase no disponible.' });
+            return res.status(503).json({ error: 'El servicio de datos no está disponible temporalmente.' });
         }
 
         // Obtener datos del trabajador desde Firestore
@@ -474,17 +1368,28 @@ app.post('/api/remuneraciones/preview', async (req, res) => {
         }
         const trabajador = { id: trabajadorDoc.id, ...trabajadorDoc.data() };
 
-        // Leer parámetros legales e indicadores desde Firestore (misma fuente que execute-nomina)
+        // Leer parámetros legales e indicadores económicos (respetando snapshots históricos para períodos pasados)
         const anio = periodo ? periodo.split('-')[0] : new Date().getFullYear().toString();
         let parametrosLegales = {};
-        let indicadores = { uf: 40800, utm: 71500 };
+        let indicadores = { uf: 40800, utm: 71500, pendienteConfirmacionManual: false, aviso: null };
         try {
-            const paramDoc = await db.collection('parametrosLegales').doc(anio).get();
+            const [paramDoc, resolvedInd] = await Promise.all([
+                db.collection('parametrosLegales').doc(anio).get(),
+                resolveServerIndicators({ periodo: periodo || null })
+            ]);
             if (paramDoc.exists) parametrosLegales = paramDoc.data();
-            const indDoc = await db.collection('indicadoresEconomicos').doc('actual').get();
-            if (indDoc.exists) indicadores = indDoc.data();
+            if (resolvedInd && (resolvedInd.uf || resolvedInd.utm)) {
+                indicadores = {
+                    ...indicadores,
+                    ...resolvedInd,
+                    uf: Number(resolvedInd.uf) || indicadores.uf,
+                    utm: Number(resolvedInd.utm) || indicadores.utm
+                };
+            }
         } catch (e) {
-            console.warn('No se encontraron parámetros en Firestore, usando defaults:', e.message);
+            console.warn('Error leyendo parámetros/indicadores, usando último valor válido:', errorSanitizer.sanitizeForLog(e));
+            indicadores.pendienteConfirmacionManual = true;
+            indicadores.aviso = indicadoresEngine.MANUAL_CONFIRMATION_WARNING;
         }
 
         // Ejecutar el mismo motor que /api/execute-nomina
@@ -498,7 +1403,15 @@ app.post('/api/remuneraciones/preview', async (req, res) => {
             success: true,
             liquidacion: result[0],
             trabajador: { nombre: trabajador.NOMBRES + ' ' + (trabajador.APELLIDO_PATERNO || ''), rut: trabajadorId },
-            parametrosUsados: { uf: indicadores.uf, utm: indicadores.utm, anio }
+            parametrosUsados: {
+                uf: indicadores.uf,
+                utm: indicadores.utm,
+                anio,
+                origenIndicadores: indicadores.origen || 'automatico',
+                esHistorico: Boolean(indicadores.esHistorico),
+                pendienteConfirmacionManual: Boolean(indicadores.pendienteConfirmacionManual),
+                avisoIndicadores: indicadores.aviso || null
+            }
         });
     } catch (e) {
         console.error('Error en preview:', e);
@@ -512,6 +1425,12 @@ app.post('/api/remuneraciones/generar-pdf', async (req, res) => {
         const { clienteId, trabajadorId, periodo, liquidacion, trabajadorNombre } = req.body;
         if (!clienteId || !trabajadorId || !periodo || !liquidacion) {
             return res.status(400).json({ error: 'Faltan datos obligatorios.' });
+        }
+        if (db) {
+            const resolvedClient = await findClientByIdentifier(clienteId);
+            if (resolvedClient) {
+                await assertClientPeriodOpen(resolvedClient.id, periodo);
+            }
         }
 
         // Generar PDF con pdfkit — layout con coordenadas Y explícitas
@@ -639,89 +1558,187 @@ app.post('/api/remuneraciones/generar-pdf', async (req, res) => {
             return res.send(pdfBuffer);
         }
 
-        // Intentar subir a Firebase Storage (opcional — si el bucket no existe, se omite)
+        // En plan Spark sin bucket activo, FIREBASE_STORAGE_ENABLED permanece apagado (fallback local seguro + pdfBase64).
+        const useCloudStorage = process.env.FIREBASE_STORAGE_ENABLED === 'true' && !process.env.FIRESTORE_EMULATOR_HOST;
         let urlPDF = null;
-        try {
-            const bucket = getStorage().bucket();
-            const filePath = `clientes/${clienteId}/liquidaciones/${periodo}_${trabajadorId}.pdf`;
-            const file = bucket.file(filePath);
-            await file.save(pdfBuffer, { metadata: { contentType: 'application/pdf' } });
-            urlPDF = filePath;
-        } catch (storageErr) {
-            console.warn('⚠️  Firebase Storage no disponible — el PDF no se subió a la nube:', storageErr.message);
-            // Sin Storage: devolver el PDF en base64 para descarga directa desde el navegador
+        const safePdfName = fileSecurity.sanitizeFilename(`liquidacion_${periodo}_${trabajadorId}.pdf`);
+        const paths = fileSecurity.buildCanonicalStoragePaths({
+            clienteId,
+            periodo,
+            modulo: 'liquidaciones',
+            sanitizedFilename: safePdfName,
+            uniqueSuffix: `${periodo}_${String(trabajadorId).replace(/[^a-zA-Z0-9._-]/g, '')}`
+        });
+        const contenidoHash = documentClassification.computeFileHash(pdfBuffer);
+
+        if (useCloudStorage) {
+            try {
+                const bucket = getStorage().bucket();
+                const filePath = `clientes/${clienteId}/liquidaciones/${periodo}_${trabajadorId}.pdf`;
+                const file = bucket.file(filePath);
+                await file.save(pdfBuffer, { metadata: { contentType: 'application/pdf' } });
+                urlPDF = filePath;
+            } catch (storageErr) {
+                console.warn('Almacenamiento nube no disponible, usando respaldo local + descarga directa:', errorSanitizer.sanitizeForLog(storageErr));
+            }
         }
 
-        // Guardar metadatos en Firestore
+        let nombreArchivoLocal = null;
+        if (!urlPDF) {
+            const safeLocal = fileSecurity.resolveSafeLocalUploadPath(__dirname, paths.localRelativePath);
+            if (safeLocal.allowed) {
+                fs.mkdirSync(path.dirname(safeLocal.absolutePath), { recursive: true });
+                fs.writeFileSync(safeLocal.absolutePath, pdfBuffer);
+                nombreArchivoLocal = paths.localRelativePath;
+            }
+        }
+
+        // Guardar metadatos en Firestore (contrato compatible con Storage futuro)
         const { FieldValue } = require('firebase-admin/firestore');
         await db.collection(`clientes/${clienteId}/liquidaciones`).doc(`${periodo}_${trabajadorId}`).set({
             periodo,
             trabajadorId,
             trabajadorNombre: trabajadorNombre || '',
             clienteId,
+            storagePath: urlPDF || paths.storagePath,
+            nombreArchivoLocal,
+            contenidoHash,
+            tamanoBytes: pdfBuffer.length,
+            mimeType: 'application/pdf',
             urlPDF: urlPDF || null,
             pdfBase64: urlPDF ? null : pdfBuffer.toString('base64'),
             liquidacion,
             generadoEn: FieldValue.serverTimestamp()
         });
 
-        // Si Storage funcionó → devolver ruta; si no → devolver base64 para descarga directa
+        // Si Storage nube funcionó → devolver ruta; en modo Spark/local → devolver base64 para descarga directa
         if (urlPDF) {
             res.json({ success: true, urlPDF });
         } else {
-            res.json({ success: true, urlPDF: null, pdfBase64: pdfBuffer.toString('base64'), filename: `liquidacion_${periodo}_${trabajadorId}.pdf` });
+            res.json({ success: true, urlPDF: null, pdfBase64: pdfBuffer.toString('base64'), filename: safePdfName });
         }
     } catch (e) {
-        console.error('Error generando PDF:', e);
-        res.status(500).json({ error: e.message });
+        console.error('Error generando PDF:', errorSanitizer.sanitizeForLog(e));
+        res.status(500).json({ error: 'No se pudo generar el PDF de liquidación.' });
     }
 });
 
-// POST /api/remuneraciones/descargar-pdf — genera Signed URL con validación de autenticación
+// POST /api/remuneraciones/descargar-pdf — entrega Signed URL (Blaze/Storage) o descarga directa segura (Spark/local)
 app.post('/api/remuneraciones/descargar-pdf', async (req, res) => {
+    res.set('Cache-Control', 'private, no-store');
     try {
-        const authHeader = req.headers.authorization || '';
-        const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : null;
-
-        if (!token) {
-            return res.status(401).json({ error: 'No autenticado.' });
-        }
-
-        // Verificar el token Firebase Auth
-        let decodedToken;
-        try {
-            const { getAuth } = require('firebase-admin/auth');
-            decodedToken = await getAuth().verifyIdToken(token);
-        } catch (authErr) {
-            return res.status(401).json({ error: 'Token inválido o expirado.' });
-        }
-
-        const { filePath, clienteId } = req.body;
-        if (!filePath) return res.status(400).json({ error: 'Ruta de archivo no proporcionada.' });
-
-        // Validar autorización: el usuario debe ser admin (email de Sebastián) o el propietario del cliente
-        const adminEmail = process.env.ADMIN_EMAIL || 'sebastian@svcontabilidades.cl';
-        const esAdmin = decodedToken.email === adminEmail;
-
-        if (!esAdmin && db && clienteId) {
-            const clienteDoc = await db.collection('clientes').doc(clienteId).get();
-            const clienteData = clienteDoc.exists ? clienteDoc.data() : null;
-            if (!clienteData || clienteData.authUid !== decodedToken.uid) {
-                return res.status(403).json({ error: 'No tienes permiso para acceder a este documento.' });
+        let decodedToken = req.authUser;
+        if (!decodedToken) {
+            const authHeader = req.headers.authorization || '';
+            const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : null;
+            if (!token) {
+                return res.status(401).json({ code: 'SESSION_REQUIRED', error: 'Debes iniciar sesión para continuar.' });
+            }
+            try {
+                decodedToken = await getAuth().verifyIdToken(token);
+            } catch (authErr) {
+                console.error('Error validando sesión en descargar-pdf:', errorSanitizer.sanitizeForLog(authErr));
+                return res.status(401).json({ code: 'SESSION_EXPIRED', error: errorSanitizer.DEFAULT_SESSION_EXPIRED_MESSAGE });
             }
         }
 
-        const bucket = getStorage().bucket();
-        const file = bucket.file(filePath);
-        const [url] = await file.getSignedUrl({
-            action: 'read',
-            expires: Date.now() + 60 * 60 * 1000 // 1 hora
-        });
+        const { filePath, clienteId } = req.body || {};
+        if (!filePath) return res.status(400).json({ error: 'Ruta de archivo no proporcionada.' });
 
-        res.json({ success: true, url });
+        let resolvedClientId = null;
+        if (!isAdminUser(decodedToken)) {
+            if (!db || !clienteId) {
+                return res.status(403).json({ error: 'No tienes permiso para acceder a este documento.' });
+            }
+
+            const clients = await db.collection('clientes')
+                .where('authUid', '==', decodedToken.uid)
+                .limit(1)
+                .get();
+            if (clients.empty) {
+                return res.status(403).json({ error: 'No tienes permiso para acceder a este documento.' });
+            }
+
+            const client = clients.docs[0];
+            const clientData = client.data();
+            if (![client.id, clientData.rut].some(value => String(value || '') === String(clienteId))) {
+                return res.status(403).json({ error: 'No tienes permiso para acceder a este documento.' });
+            }
+            resolvedClientId = client.id;
+
+            const safeFolder = client.id.replace(/[^a-zA-Z0-9]/g, '');
+            const allowedCloudPrefix = filePath.startsWith(`clientes/${client.id}/liquidaciones/`);
+            const allowedLocalPrefix = filePath.startsWith(`uploads/clientes/${safeFolder}/`);
+            if (!allowedCloudPrefix && !allowedLocalPrefix) {
+                return res.status(403).json({ error: 'Ruta de liquidación no autorizada.' });
+            }
+        } else if (clienteId && db) {
+            const found = await findClientByIdentifier(clienteId);
+            resolvedClientId = found ? found.id : clienteId;
+        }
+
+        // 1. Si Firebase Storage nube está activo, intentar Signed URL
+        const useCloudStorage = process.env.FIREBASE_STORAGE_ENABLED === 'true' && !process.env.FIRESTORE_EMULATOR_HOST;
+        if (useCloudStorage && !String(filePath).startsWith('uploads/')) {
+            try {
+                const bucket = getStorage().bucket();
+                const file = bucket.file(filePath);
+                const [url] = await file.getSignedUrl({
+                    action: 'read',
+                    expires: Date.now() + 60 * 60 * 1000 // 1 hora
+                });
+                return res.json({ success: true, url });
+            } catch (storageErr) {
+                console.warn('Signed URL no disponible, intentando respaldo local/Firestore:', errorSanitizer.sanitizeForLog(storageErr));
+            }
+        }
+
+        // 2. Modo Spark / sin bucket nube: intentar archivo local validado en uploads/ o pdfBase64 de la liquidación
+        if (String(filePath).startsWith('uploads/')) {
+            const safeLocal = fileSecurity.resolveSafeLocalUploadPath(__dirname, filePath);
+            if (!safeLocal.allowed) {
+                return res.status(403).json({ error: safeLocal.error });
+            }
+            if (fs.existsSync(safeLocal.absolutePath)) {
+                const buf = fs.readFileSync(safeLocal.absolutePath);
+                return res.json({
+                    success: true,
+                    pdfBase64: buf.toString('base64'),
+                    filename: fileSecurity.sanitizeFilename(path.basename(safeLocal.absolutePath))
+                });
+            }
+        }
+
+        if (db && resolvedClientId) {
+            const baseName = path.basename(String(filePath), '.pdf');
+            const liqDoc = await db.collection(`clientes/${resolvedClientId}/liquidaciones`).doc(baseName).get();
+            if (liqDoc.exists) {
+                const liqData = liqDoc.data() || {};
+                if (liqData.nombreArchivoLocal) {
+                    const safeLocal = fileSecurity.resolveSafeLocalUploadPath(__dirname, liqData.nombreArchivoLocal);
+                    if (safeLocal.allowed && fs.existsSync(safeLocal.absolutePath)) {
+                        const buf = fs.readFileSync(safeLocal.absolutePath);
+                        return res.json({
+                            success: true,
+                            pdfBase64: buf.toString('base64'),
+                            filename: fileSecurity.sanitizeFilename(`${baseName}.pdf`)
+                        });
+                    }
+                }
+                if (liqData.pdfBase64) {
+                    return res.json({
+                        success: true,
+                        pdfBase64: liqData.pdfBase64,
+                        filename: fileSecurity.sanitizeFilename(`${baseName}.pdf`)
+                    });
+                }
+            }
+        }
+
+        return res.status(404).json({ success: false, error: 'El PDF de liquidación no está disponible en este momento.' });
     } catch (e) {
-        console.error('Error generando Signed URL:', e);
-        res.status(500).json({ error: e.message });
+        console.error('Error descargando PDF de liquidación:', errorSanitizer.sanitizeForLog(e));
+        res.status(500).json({ error: 'No se pudo obtener el PDF de liquidación.' });
     }
 });
 
@@ -730,8 +1747,13 @@ app.post('/api/remuneraciones/lista-liquidaciones', async (req, res) => {
     try {
         const { clienteId } = req.body;
         if (!clienteId) return res.status(400).json({ error: 'clienteId no proporcionado.' });
-        if (!db) return res.json({ success: true, data: [] });
-        const snapshot = await db.collection(`clientes/${clienteId}/liquidaciones`).orderBy('generadoEn', 'desc').limit(50).get();
+        if (!db) return res.status(503).json({ success: false, error: 'Firestore no está disponible.' });
+        const clientDoc = await db.collection('clientes').doc(clienteId).get();
+        const resolvedClientId = clientDoc.exists
+            ? clientDoc.id
+            : (await db.collection('clientes').where('rut', '==', clienteId).limit(1).get()).docs[0]?.id;
+        if (!resolvedClientId) return res.status(404).json({ error: 'Cliente no encontrado.' });
+        const snapshot = await db.collection(`clientes/${resolvedClientId}/liquidaciones`).orderBy('generadoEn', 'desc').limit(50).get();
         const data = [];
         snapshot.forEach(doc => data.push({ id: doc.id, ...doc.data() }));
         res.json({ success: true, data });
@@ -744,59 +1766,56 @@ app.post('/api/remuneraciones/lista-liquidaciones', async (req, res) => {
 
 // POST /api/procesar-facturas — procesar DTEs, guardar en Firestore y calcular F29 básico
 app.post('/api/procesar-facturas', async (req, res) => {
+    let facturasRegistradas = 0;
+    let asientosCreados = 0;
     try {
         const { rutEmpresa, mesAno, remanenteAnterior, tasaPPM, facturas } = req.body;
-        if (!rutEmpresa || !mesAno || !facturas) {
+        if (!rutEmpresa || !mesAno || !Array.isArray(facturas) || facturas.length === 0) {
             return res.status(400).json({ error: 'Faltan datos obligatorios (rutEmpresa, mesAno, facturas).' });
         }
         if (!db) return res.status(503).json({ error: 'Firestore no disponible.' });
+        if (!req.isAdmin) return res.status(403).json({ success: false, error: 'Solo el contador puede procesar DTE.' });
 
-        // Encontrar cliente por RUT
-        const clientesSnap = await db.collection('clientes').get();
-        let targetClientId = null;
-        let targetClientData = null;
-        clientesSnap.forEach(doc => {
-            if (doc.data().rut === rutEmpresa || doc.id === rutEmpresa) {
-                targetClientId = doc.id;
-                targetClientData = doc.data();
-            }
-        });
+        const client = await findClientByIdentifier(rutEmpresa);
+        if (!client) return res.status(404).json({ success: false, error: 'Cliente no encontrado.' });
 
-        if (!targetClientId) {
-            return res.status(404).json({ error: 'Cliente no encontrado.' });
-        }
-
-        const batch = db.batch();
         let ventasNetas = 0;
         let comprasNetas = 0;
         let ivaVentas = 0;
         let ivaCompras = 0;
         const cuentasActivas = await accounting.loadAccounts(db);
+        const periodoNormalizado = accounting.normalizePeriodo(mesAno);
+        const clavesProcesadas = new Set();
+        const facturasNormalizadas = facturas.map(facturaInput =>
+            accounting.normalizeDte(facturaInput, periodoNormalizado)
+        );
 
-        // Guardar cada factura en la subcolección 'facturas' del cliente
-        for (const factura of facturas) {
-            const facturaRef = db.collection(`clientes/${targetClientId}/facturas`).doc();
-            const facturaConId = { ...factura, _firestoreId: facturaRef.id };
+        for (const factura of facturasNormalizadas) {
+            const key = accounting.invoiceKey(factura, periodoNormalizado);
+            if (!key) {
+                return res.status(422).json({ success: false, error: 'DTE incompleto: faltan tipo, período, folio o RUT.' });
+            }
             const asientoResult = accounting.buildInvoiceAsiento({
-                clienteId: targetClientId,
-                cliente: targetClientData,
-                factura: facturaConId,
-                periodo: mesAno,
+                clienteId: client.id,
+                cliente: client.data,
+                factura,
+                periodo: periodoNormalizado,
                 accounts: cuentasActivas
             });
             if (!asientoResult.success) {
-                return res.status(422).json({ error: asientoResult.error, details: asientoResult.details || {} });
+                return res.status(422).json({
+                    success: false,
+                    error: asientoResult.error,
+                    details: asientoResult.details || {}
+                });
             }
 
-            const asientoRefResult = accounting.addAsientoToBatch(db, batch, targetClientId, asientoResult);
-            if (!asientoRefResult.success) {
-                return res.status(422).json({ error: asientoRefResult.error, details: asientoRefResult.details || {} });
-            }
-            batch.set(facturaRef, { ...factura, MES_AÑO: mesAno, ingresadoEn: new Date().toISOString() });
-            
-            const tipo = String(factura.TIPO || '').toUpperCase();
-            const neto = Number(factura.NETO) || 0;
-            const iva = Number(factura.IVA) || 0;
+            if (clavesProcesadas.has(key)) continue;
+            clavesProcesadas.add(key);
+
+            const tipo = factura.TIPO;
+            const neto = factura.NETO;
+            const iva = factura.IVA;
 
             if (tipo === 'VENTA') {
                 ventasNetas += neto;
@@ -805,6 +1824,24 @@ app.post('/api/procesar-facturas', async (req, res) => {
                 comprasNetas += neto;
                 ivaCompras += iva;
             }
+        }
+
+        const persistenceContext = await loadDtePersistenceContext(client.id);
+        for (const facturaInput of facturas) {
+            const factura = accounting.normalizeDte(facturaInput, periodoNormalizado);
+            const key = accounting.invoiceKey(factura, periodoNormalizado);
+            if (!key || !clavesProcesadas.has(key)) continue;
+            clavesProcesadas.delete(key);
+
+            const result = await persistDteWithAsiento({
+                clienteId: client.id,
+                cliente: client.data,
+                facturaInput,
+                periodo: periodoNormalizado,
+                persistenceContext
+            });
+            if (result.facturaCreada) facturasRegistradas++;
+            if (result.asientoCreado) asientosCreados++;
         }
 
         // Calcular F29 básico
@@ -817,9 +1854,9 @@ app.post('/api/procesar-facturas', async (req, res) => {
         }
         const totalPagarF29 = ivaAPagar + ppm;
 
-        const f29Ref = db.collection(`clientes/${targetClientId}/impuestos`).doc(mesAno);
-        batch.set(f29Ref, {
-            mesAno,
+        const f29Ref = db.collection(`clientes/${client.id}/impuestos`).doc(periodoNormalizado);
+        await f29Ref.set({
+            mesAno: periodoNormalizado,
             ventasNetas,
             comprasNetas,
             ivaVentas,
@@ -832,12 +1869,20 @@ app.post('/api/procesar-facturas', async (req, res) => {
             generadoEn: new Date().toISOString()
         }, { merge: true });
 
-        await batch.commit();
-
-        res.json({ success: true, message: 'Facturas procesadas y guardadas en Firestore.' });
+        res.json({
+            success: true,
+            message: 'DTE procesados, asientos contables y F29 generados.',
+            facturasRegistradas,
+            asientosCreados,
+            omitidos: clavesProcesadas.size
+        });
     } catch (error) {
         console.error('Error procesando facturas:', error);
-        res.status(500).json({ error: error.message });
+        res.status(error.status || 500).json({
+            success: false,
+            error: error.message,
+            details: { facturasRegistradas, asientosCreados, ...(error.details || {}) }
+        });
     }
 });
 
@@ -847,36 +1892,31 @@ app.post('/api/facturas/manual', async (req, res) => {
         const { rutEmpresa, factura } = req.body;
         if (!rutEmpresa || !factura) return res.status(400).json({ error: 'Faltan datos obligatorios.' });
         if (!db) return res.status(503).json({ error: 'Firestore no disponible.' });
+        if (!req.isAdmin) return res.status(403).json({ success: false, error: 'Solo el contador puede registrar DTE manuales.' });
 
-        const clientesSnap = await db.collection('clientes').get();
-        let targetClientId = null;
-        let targetClientData = null;
-        clientesSnap.forEach(doc => {
-            if (doc.data().rut === rutEmpresa || doc.id === rutEmpresa) {
-                targetClientId = doc.id;
-                targetClientData = doc.data();
-            }
+        const client = await findClientByIdentifier(rutEmpresa);
+        if (!client) return res.status(404).json({ success: false, error: 'Cliente no encontrado.' });
+
+        const result = await persistDteWithAsiento({
+            clienteId: client.id,
+            cliente: client.data,
+            facturaInput: factura,
+            periodo: factura.periodo
         });
-        if (!targetClientId) return res.status(404).json({ error: 'Cliente no encontrado.' });
-
-        // Unicidad
-        const facturasSnap = await db.collection(`clientes/${targetClientId}/facturas`)
-            .where('folio', '==', String(factura.folio))
-            .where('tipoRegistro', '==', factura.tipoRegistro)
-            .where('rut', '==', factura.rut)
-            .where('periodo', '==', factura.periodo)
-            .get();
-
-        if (!facturasSnap.empty) {
-            return res.status(400).json({ error: 'El DTE ya existe en este periodo (mismo folio, tipo y RUT).' });
-        }
-
-        factura.ingresadoEn = new Date().toISOString();
-        const docRef = await db.collection(`clientes/${targetClientId}/facturas`).add(factura);
-        res.json({ success: true, id: docRef.id });
+        res.json({
+            success: true,
+            ...result,
+            message: result.duplicado
+                ? 'El DTE ya estaba registrado; no se duplicó.'
+                : 'DTE registrado y contabilizado.'
+        });
     } catch (e) {
         console.error('Error insertando DTE manual:', e);
-        res.status(500).json({ error: 'Error interno del servidor.' });
+        res.status(e.status || 500).json({
+            success: false,
+            error: e.message || 'Error interno del servidor.',
+            details: e.details || {}
+        });
     }
 });
 
@@ -884,52 +1924,444 @@ app.post('/api/facturas/manual', async (req, res) => {
 app.post('/api/facturas/importar', async (req, res) => {
     try {
         const { rutEmpresa, facturas } = req.body;
-        if (!rutEmpresa || !facturas || !Array.isArray(facturas)) return res.status(400).json({ error: 'Faltan datos o formato incorrecto.' });
-        
-        const clientesSnap = await db.collection('clientes').get();
-        let targetClientId = null;
-        let targetClientData = null;
-        clientesSnap.forEach(doc => {
-            if (doc.data().rut === rutEmpresa || doc.id === rutEmpresa) {
-                targetClientId = doc.id;
-                targetClientData = doc.data();
-            }
-        });
-        if (!targetClientId) return res.status(404).json({ error: 'Cliente no encontrado.' });
+        if (!rutEmpresa || !Array.isArray(facturas)) {
+            return res.status(400).json({ success: false, error: 'Faltan datos o formato incorrecto.' });
+        }
+        if (!db) return res.status(503).json({ success: false, error: 'Firestore no disponible.' });
+        if (!req.isAdmin) return res.status(403).json({ success: false, error: 'Solo el contador puede importar DTE.' });
 
-        const facturasExistentesSnap = await db.collection(`clientes/${targetClientId}/facturas`).get();
-        const llavesExistentes = new Set();
-        facturasExistentesSnap.forEach(doc => {
-            const d = doc.data();
-            // llave: folio_tipo_rut_periodo
-            llavesExistentes.add(`${d.folio}_${d.tipoRegistro}_${d.rut}_${d.periodo}`);
-        });
+        const client = await findClientByIdentifier(rutEmpresa);
+        if (!client) return res.status(404).json({ success: false, error: 'Cliente no encontrado.' });
 
-        const batch = db.batch();
+        const persistenceContext = await loadDtePersistenceContext(client.id);
         let insertados = 0;
         let omitidos = 0;
+        let asientosCreados = 0;
 
         for (const f of facturas) {
-            const key = `${f.folio}_${f.tipoRegistro}_${f.rut}_${f.periodo}`;
-            if (!llavesExistentes.has(key)) {
-                const newRef = db.collection(`clientes/${targetClientId}/facturas`).doc();
-                f.ingresadoEn = new Date().toISOString();
-                batch.set(newRef, f);
-                llavesExistentes.add(key); // prevent duplicates in the same batch
-                insertados++;
-            } else {
-                omitidos++;
-            }
+            const result = await persistDteWithAsiento({
+                clienteId: client.id,
+                cliente: client.data,
+                facturaInput: f,
+                periodo: f.periodo,
+                persistenceContext
+            });
+            if (result.facturaCreada) insertados++;
+            else omitidos++;
+            if (result.asientoCreado) asientosCreados++;
         }
 
-        if (insertados > 0) {
+        res.json({ success: true, insertados, omitidos, asientosCreados });
+    } catch (e) {
+        console.error('Error importando CSV:', e);
+        res.status(e.status || 500).json({
+            success: false,
+            error: e.message || 'Error interno del servidor.',
+            details: e.details || {}
+        });
+    }
+});
+
+app.get('/api/cliente/perfil', (req, res) => {
+    if (!req.clientData || !req.clientId) {
+        return res.status(403).json({ success: false, error: 'Perfil de cliente no disponible.' });
+    }
+
+    const { authUid, ...profile } = req.clientData;
+    res.json({
+        success: true,
+        data: {
+            ...profile,
+            id: req.clientId,
+            rut: profile.rut || req.clientId,
+            regimenTributario: honorariosDomain.normalizeRegimenTributario(profile.regimenTributario)
+        }
+    });
+});
+
+// PATCH /api/admin/clientes/:clienteId/regimen — actualiza régimen tributario del cliente (PRO_PYME_GENERAL | SEGUNDA_CATEGORIA_HONORARIOS)
+app.patch('/api/admin/clientes/:clienteId/regimen', async (req, res) => {
+    try {
+        if (!req.isAdmin) return res.status(403).json({ success: false, error: 'Solo el contador puede cambiar el régimen tributario.' });
+        if (!db) return res.status(503).json({ success: false, error: 'El servicio de datos no está disponible temporalmente.' });
+
+        const client = await findClientByIdentifier(req.params.clienteId);
+        if (!client) return res.status(404).json({ success: false, error: 'Cliente no encontrado.' });
+
+        const regimenNorm = honorariosDomain.normalizeRegimenTributario(req.body && req.body.regimenTributario);
+        const isHonorarios = regimenNorm === honorariosDomain.REGIMEN_HONORARIOS;
+        const patch = {
+            regimenTributario: regimenNorm,
+            actualizadoEn: new Date().toISOString()
+        };
+        if (isHonorarios) {
+            patch.afectoIVA = false;
+        }
+        await db.collection('clientes').doc(client.id).set(patch, { merge: true });
+        res.json({
+            success: true,
+            clienteId: client.id,
+            regimenTributario: regimenNorm,
+            message: `Régimen tributario actualizado a ${regimenNorm}.`
+        });
+    } catch (error) {
+        console.error('Error actualizando régimen tributario:', errorSanitizer.sanitizeForLog(error));
+        res.status(500).json({ success: false, error: error.message });
+    }
+});
+
+// ==========================================
+// HONORARIOS (2ª CATEGORÍA) — BACK-OFFICE & PORTAL CLIENTE
+// ==========================================
+
+// GET /api/admin/honorarios — lista boletas, acumulados mensual/anual, cruce caja y estado de período
+app.get('/api/admin/honorarios', async (req, res) => {
+    try {
+        if (!req.isAdmin) return res.status(403).json({ success: false, error: 'Solo el contador puede consultar el módulo de honorarios.' });
+        if (!db) return res.status(503).json({ success: false, error: 'El servicio de datos no está disponible temporalmente.' });
+
+        const { rutCliente, periodo, anio } = req.query;
+        if (!rutCliente) return res.status(400).json({ success: false, error: 'Debes seleccionar un cliente válido.' });
+
+        const client = await findClientByIdentifier(rutCliente);
+        if (!client) return res.status(404).json({ success: false, error: 'Cliente no encontrado.' });
+
+        const periodoNorm = accounting.normalizePeriodo(periodo || new Date().toISOString().slice(0, 7));
+        const anioNorm = Number(anio || periodoNorm.slice(0, 4));
+
+        const [boletasSnap, movsSnap, periodRecord] = await Promise.all([
+            db.collection(`clientes/${client.id}/honorarios`).get(),
+            db.collection(`clientes/${client.id}/movimientos`).get(),
+            getClientPeriodRecord(client.id, periodoNorm)
+        ]);
+
+        const boletas = boletasSnap.docs
+            .map(d => ({ id: d.id, ...d.data() }))
+            .sort((a, b) => String(b.fecha || '').localeCompare(String(a.fecha || '')) || String(b.folio || '').localeCompare(String(a.folio || '')));
+
+        const movimientos = movsSnap.docs.map(d => ({ id: d.id, ...d.data() }));
+        const summary = honorariosDomain.calculateHonorariosSummary({
+            boletas,
+            movimientosBanco: movimientos,
+            periodo: periodoNorm,
+            anioTributario: anioNorm
+        });
+
+        const abonosDisponibles = movimientos
+            .filter(m => {
+                const abono = Number(m.abono || 0) > 0 ? Number(m.abono) : (String(m.tipo || '').toUpperCase() === 'ABONO' || String(m.tipo || '').toUpperCase() === 'INGRESO' ? Math.abs(Number(m.monto) || 0) : (Number(m.monto) > 0 ? Number(m.monto) : 0));
+                return abono > 0 && accounting.normalizePeriodo(m.periodo || m.fecha) === periodoNorm;
+            })
+            .map(m => ({
+                id: m.id,
+                fecha: m.fecha || '',
+                glosa: m.glosaBanco || m.descripcion || m.glosa || 'Abono bancario',
+                monto: Number(m.abono || 0) > 0 ? Math.round(Number(m.abono)) : Math.round(Math.abs(Number(m.monto) || 0)),
+                conciliado: Boolean(m.conciliado)
+            }));
+
+        res.json({
+            success: true,
+            clienteId: client.id,
+            regimenTributario: honorariosDomain.normalizeRegimenTributario(client.data.regimenTributario),
+            periodo: periodoNorm,
+            anioTributario: anioNorm,
+            estadoPeriodo: periodLock.normalizePeriodState(periodRecord && periodRecord.estado),
+            periodRecord: periodRecord || { periodo: periodoNorm, estado: 'ABIERTO' },
+            tasaLegalAnio: summary.tasaLegalAnio,
+            resumen: summary,
+            boletas: boletas.filter(b => !periodo || b.periodo === periodoNorm),
+            boletasAnio: boletas.filter(b => Number(b.anioTributario || String(b.periodo || '').slice(0, 4)) === anioNorm),
+            abonosDisponibles
+        });
+    } catch (error) {
+        console.error('Error consultando honorarios:', errorSanitizer.sanitizeForLog(error));
+        res.status(error.status || 500).json({ success: false, error: error.message });
+    }
+});
+
+// POST /api/admin/honorarios/boleta — registra boleta(s) de honorarios manual o por CSV (respetando bloqueo 423)
+app.post('/api/admin/honorarios/boleta', async (req, res) => {
+    try {
+        if (!req.isAdmin) return res.status(403).json({ success: false, error: 'Solo el contador puede registrar boletas de honorarios.' });
+        if (!db) return res.status(503).json({ success: false, error: 'El servicio de datos no está disponible temporalmente.' });
+
+        const { rutCliente, boleta, boletas, csvText, ratesByYear } = req.body || {};
+        if (!rutCliente) return res.status(400).json({ success: false, error: 'Debes seleccionar un cliente válido antes de registrar honorarios.' });
+
+        const client = await findClientByIdentifier(rutCliente);
+        if (!client) return res.status(404).json({ success: false, error: 'Cliente no encontrado.' });
+
+        let itemsToSave = [];
+        let parseErrors = [];
+
+        if (typeof csvText === 'string' && csvText.trim()) {
+            const parsed = honorariosDomain.parseHonorariosCsv(csvText, { ratesByYear });
+            if (!parsed.success && parsed.boletas.length === 0) {
+                return res.status(422).json({ success: false, error: parsed.error || 'No se encontraron boletas válidas en el CSV.', errors: parsed.errors });
+            }
+            itemsToSave = parsed.boletas;
+            parseErrors = parsed.errors || [];
+        } else if (Array.isArray(boletas) && boletas.length > 0) {
+            for (const rawItem of boletas) {
+                const resItem = honorariosDomain.normalizeBoletaHonorarios(rawItem, { ratesByYear });
+                if (!resItem.success) {
+                    parseErrors.push({ folio: rawItem && rawItem.folio, error: resItem.error });
+                } else {
+                    itemsToSave.push(resItem.value);
+                }
+            }
+            if (itemsToSave.length === 0) {
+                return res.status(422).json({ success: false, error: parseErrors[0]?.error || 'No se recibieron boletas válidas.' });
+            }
+        } else {
+            const single = honorariosDomain.normalizeBoletaHonorarios(boleta || req.body, { ratesByYear });
+            if (!single.success) {
+                return res.status(422).json({ success: false, error: single.error });
+            }
+            itemsToSave = [single.value];
+        }
+
+        // Validar candado de período CERRADO (HTTP 423) para cada período involucrado
+        const uniquePeriods = Array.from(new Set(itemsToSave.map(item => item.periodo)));
+        for (const per of uniquePeriods) {
+            await assertClientPeriodOpen(client.id, per);
+        }
+
+        const existingSnap = await db.collection(`clientes/${client.id}/honorarios`).get();
+        const existingKeys = new Set(existingSnap.docs.map(d => d.data().boletaKey || d.id));
+
+        const batch = db.batch();
+        const now = new Date().toISOString();
+        let insertadas = 0;
+        let omitidasDuplicadas = 0;
+        const guardadas = [];
+
+        for (const item of itemsToSave) {
+            if (existingKeys.has(item.boletaKey)) {
+                omitidasDuplicadas += 1;
+                continue;
+            }
+            existingKeys.add(item.boletaKey);
+            const ref = db.collection(`clientes/${client.id}/honorarios`).doc(item.boletaKey);
+            const record = {
+                ...item,
+                id: item.boletaKey,
+                clienteId: client.id,
+                creadoEn: now,
+                actualizadoEn: now,
+                creadoPor: (req.authUser && req.authUser.email) || 'contador'
+            };
+            batch.set(ref, record);
+            guardadas.push(record);
+            insertadas += 1;
+        }
+
+        if (insertadas > 0) {
             await batch.commit();
         }
 
-        res.json({ success: true, insertados, omitidos });
-    } catch (e) {
-        console.error('Error importando CSV:', e);
-        res.status(500).json({ error: 'Error interno del servidor.' });
+        res.json({
+            success: true,
+            insertadas,
+            omitidasDuplicadas,
+            errores: parseErrors,
+            data: guardadas,
+            message: insertadas > 0
+                ? `Se registraron ${insertadas} boleta(s) de honorarios.${omitidasDuplicadas ? ` (${omitidasDuplicadas} duplicadas omitidas)` : ''}`
+                : 'La(s) boleta(s) ya se encontraban registradas (sin duplicar).'
+        });
+    } catch (error) {
+        console.error('Error registrando boleta de honorarios:', errorSanitizer.sanitizeForLog(error));
+        res.status(error.status || 500).json({ success: false, error: error.message });
+    }
+});
+
+// PATCH /api/admin/honorarios/boleta/:boletaId — actualiza estado, abono, tasa o aprobación (bloqueo 423 si período CERRADO)
+app.patch('/api/admin/honorarios/boleta/:boletaId', async (req, res) => {
+    try {
+        if (!req.isAdmin) return res.status(403).json({ success: false, error: 'Solo el contador puede editar boletas de honorarios.' });
+        if (!db) return res.status(503).json({ success: false, error: 'El servicio de datos no está disponible temporalmente.' });
+
+        const { rutCliente } = req.body || {};
+        if (!rutCliente) return res.status(400).json({ success: false, error: 'Falta rutCliente.' });
+        const client = await findClientByIdentifier(rutCliente);
+        if (!client) return res.status(404).json({ success: false, error: 'Cliente no encontrado.' });
+
+        const docRef = db.collection(`clientes/${client.id}/honorarios`).doc(req.params.boletaId);
+        const snap = await docRef.get();
+        if (!snap.exists) return res.status(404).json({ success: false, error: 'Boleta de honorarios no encontrada.' });
+
+        const current = { id: snap.id, ...snap.data() };
+        await assertClientPeriodOpen(client.id, current.periodo);
+
+        const merged = {
+            ...current,
+            ...req.body,
+            id: current.id
+        };
+        const normalized = honorariosDomain.normalizeBoletaHonorarios(merged);
+        if (!normalized.success) {
+            return res.status(422).json({ success: false, error: normalized.error });
+        }
+        if (normalized.value.periodo !== current.periodo) {
+            await assertClientPeriodOpen(client.id, normalized.value.periodo);
+        }
+
+        const updated = {
+            ...current,
+            ...normalized.value,
+            id: current.id,
+            boletaKey: current.boletaKey || current.id,
+            actualizadoEn: new Date().toISOString()
+        };
+        await docRef.set(updated, { merge: true });
+
+        res.json({ success: true, data: updated, message: 'Boleta de honorarios actualizada.' });
+    } catch (error) {
+        console.error('Error actualizando boleta de honorarios:', errorSanitizer.sanitizeForLog(error));
+        res.status(error.status || 500).json({ success: false, error: error.message });
+    }
+});
+
+// POST /api/admin/honorarios/conciliar — aplica un abono bancario a una boleta de honorarios (bloqueo 423 si período CERRADO)
+app.post('/api/admin/honorarios/conciliar', async (req, res) => {
+    try {
+        if (!req.isAdmin) return res.status(403).json({ success: false, error: 'Solo el contador puede conciliar honorarios.' });
+        if (!db) return res.status(503).json({ success: false, error: 'El servicio de datos no está disponible temporalmente.' });
+
+        const { rutCliente, boletaId, montoAbono, movimientoId, fecha, glosa } = req.body || {};
+        if (!rutCliente || !boletaId) return res.status(400).json({ success: false, error: 'Falta cliente y boletaId.' });
+
+        const client = await findClientByIdentifier(rutCliente);
+        if (!client) return res.status(404).json({ success: false, error: 'Cliente no encontrado.' });
+
+        const boletaRef = db.collection(`clientes/${client.id}/honorarios`).doc(boletaId);
+        const boletaSnap = await boletaRef.get();
+        if (!boletaSnap.exists) return res.status(404).json({ success: false, error: 'Boleta no encontrada.' });
+
+        const current = { id: boletaSnap.id, ...boletaSnap.data() };
+        await assertClientPeriodOpen(client.id, current.periodo);
+
+        const applied = honorariosDomain.applyBankAbonoToBoleta(current, {
+            monto: montoAbono,
+            movimientoId: movimientoId || null,
+            fecha,
+            glosa
+        });
+        if (!applied.success) return res.status(422).json({ success: false, error: applied.error });
+
+        const batch = db.batch();
+        batch.set(boletaRef, {
+            montoCobrado: applied.value.montoCobrado,
+            saldoPendiente: applied.value.saldoPendiente,
+            estado: applied.value.estado,
+            movimientosConciliados: applied.value.movimientosConciliados,
+            actualizadoEn: new Date().toISOString()
+        }, { merge: true });
+
+        if (movimientoId) {
+            const movRef = db.collection(`clientes/${client.id}/movimientos`).doc(movimientoId);
+            batch.set(movRef, {
+                conciliado: true,
+                boletaId,
+                matchHonorarios: true,
+                actualizadoEn: new Date().toISOString()
+            }, { merge: true });
+        }
+        await batch.commit();
+
+        res.json({
+            success: true,
+            data: applied.value,
+            message: `Abono aplicado. Estado boleta: ${applied.value.estado} (saldo pendiente: $${applied.value.saldoPendiente.toLocaleString('es-CL')}).`
+        });
+    } catch (error) {
+        console.error('Error conciliando boleta de honorarios:', errorSanitizer.sanitizeForLog(error));
+        res.status(error.status || 500).json({ success: false, error: error.message });
+    }
+});
+
+// DELETE /api/admin/honorarios/boleta/:boletaId — elimina boleta si período está ABIERTO (bloqueo 423)
+app.delete('/api/admin/honorarios/boleta/:boletaId', async (req, res) => {
+    try {
+        if (!req.isAdmin) return res.status(403).json({ success: false, error: 'Solo el contador puede eliminar boletas de honorarios.' });
+        if (!db) return res.status(503).json({ success: false, error: 'El servicio de datos no está disponible temporalmente.' });
+
+        const rutCliente = req.query.rutCliente || (req.body && req.body.rutCliente);
+        if (!rutCliente) return res.status(400).json({ success: false, error: 'Falta rutCliente.' });
+        const client = await findClientByIdentifier(rutCliente);
+        if (!client) return res.status(404).json({ success: false, error: 'Cliente no encontrado.' });
+
+        const boletaRef = db.collection(`clientes/${client.id}/honorarios`).doc(req.params.boletaId);
+        const snap = await boletaRef.get();
+        if (!snap.exists) return res.status(404).json({ success: false, error: 'Boleta no encontrada.' });
+
+        await assertClientPeriodOpen(client.id, snap.data().periodo);
+        await boletaRef.delete();
+
+        res.json({ success: true, message: 'Boleta de honorarios eliminada.' });
+    } catch (error) {
+        console.error('Error eliminando boleta de honorarios:', errorSanitizer.sanitizeForLog(error));
+        res.status(error.status || 500).json({ success: false, error: error.message });
+    }
+});
+
+// GET /api/cliente/honorarios — resumen aprobado de honorarios, retenciones y comprobantes del cliente autenticado
+app.get('/api/cliente/honorarios', async (req, res) => {
+    try {
+        if (!db) return res.status(503).json({ success: false, error: 'El servicio de datos no está disponible temporalmente.' });
+        const targetClientId = req.isAdmin
+            ? (await findClientByIdentifier(req.query.rutCliente))?.id
+            : req.clientId;
+
+        if (!targetClientId) {
+            return res.status(403).json({ success: false, error: 'No tienes permiso para consultar estos honorarios.' });
+        }
+
+        const periodoNorm = accounting.normalizePeriodo(req.query.periodo || new Date().toISOString().slice(0, 7));
+        const anioNorm = Number(req.query.anio || periodoNorm.slice(0, 4));
+
+        const snap = await db.collection(`clientes/${targetClientId}/honorarios`).get();
+        const aprobadas = snap.docs
+            .map(d => honorariosDomain.sanitizeBoletaForClient({ id: d.id, ...d.data() }))
+            .filter(Boolean)
+            .sort((a, b) => String(b.fecha || '').localeCompare(String(a.fecha || '')));
+
+        const summary = honorariosDomain.calculateHonorariosSummary({
+            boletas: aprobadas,
+            movimientosBanco: [],
+            periodo: periodoNorm,
+            anioTributario: anioNorm
+        });
+
+        res.json({
+            success: true,
+            periodo: periodoNorm,
+            anioTributario: anioNorm,
+            resumen: {
+                mensual: {
+                    cantidad: summary.mensual.cantidad,
+                    bruto: summary.mensual.bruto,
+                    retencion: summary.mensual.retencion,
+                    liquido: summary.mensual.liquido,
+                    cobrado: summary.mensual.cobrado,
+                    pendiente: summary.mensual.pendiente
+                },
+                anual: {
+                    cantidad: summary.anual.cantidad,
+                    bruto: summary.anual.bruto,
+                    retencion: summary.anual.retencion,
+                    liquido: summary.anual.liquido,
+                    cobrado: summary.anual.cobrado,
+                    pendiente: summary.anual.pendiente
+                }
+            },
+            data: aprobadas.filter(b => !req.query.periodo || b.periodo === periodoNorm)
+        });
+    } catch (error) {
+        console.error('Error consultando honorarios cliente:', errorSanitizer.sanitizeForLog(error));
+        res.status(500).json({ success: false, error: error.message });
     }
 });
 
@@ -937,7 +2369,8 @@ app.post('/api/facturas/importar', async (req, res) => {
 app.get('/api/cliente/dte', async (req, res) => {
     try {
         const { rutCliente } = req.query;
-        if (!rutCliente || !db) return res.json({ success: true, data: [] });
+        if (!rutCliente) return res.status(400).json({ success: false, error: 'Falta rutCliente.' });
+        if (!db) return res.status(503).json({ success: false, error: 'Firestore no está disponible.' });
         
         const clientesSnap = await db.collection('clientes').get();
         let targetClientId = null;
@@ -945,34 +2378,626 @@ app.get('/api/cliente/dte', async (req, res) => {
             if (doc.data().rut === rutCliente || doc.id === rutCliente) targetClientId = doc.id;
         });
         
-        if (!targetClientId) return res.json({ success: true, data: [] });
+        if (!targetClientId) return res.status(404).json({ success: false, error: 'Cliente no encontrado.' });
         
         const facturasSnap = await db.collection(`clientes/${targetClientId}/facturas`).orderBy('ingresadoEn', 'desc').get();
         const data = [];
-        facturasSnap.forEach(doc => data.push({ id: doc.id, ...doc.data() }));
+        facturasSnap.forEach(doc => data.push({ id: doc.id, ...accounting.normalizeDte(doc.data()) }));
         res.json({ success: true, data });
     } catch (e) {
         res.status(500).json({ error: e.message });
     }
 });
 
-// GET /api/cliente/f29 — obtener historial de impuestos
+// POST /api/admin/f29/calcular — calcula F29 desde los registros del cliente (DTEs, liquidaciones, remanente previo) y contrasta con propuesta SII
+app.post('/api/admin/f29/calcular', async (req, res) => {
+    try {
+        if (!req.isAdmin) return res.status(403).json({ success: false, error: 'Solo el contador puede calcular F29.' });
+        if (!db) return res.status(503).json({ success: false, error: 'Firestore no está disponible.' });
+
+        const {
+            rutCliente,
+            periodo,
+            tasaPPM,
+            remanenteAnterior,
+            utmActual,
+            utmAnterior,
+            factorUsoComun,
+            impuestoUnicoManual,
+            retencionHonorariosManual,
+            propuestaSii
+        } = req.body || {};
+
+        if (!rutCliente || !periodo) {
+            return res.status(400).json({ success: false, error: 'Se requiere cliente y período (YYYY-MM).' });
+        }
+
+        const client = await findClientByIdentifier(rutCliente);
+        if (!client) return res.status(404).json({ success: false, error: 'Cliente no encontrado.' });
+
+        const periodoNormalizado = accounting.normalizePeriodo(periodo);
+        const periodoPrevio = f29Engine.previousPeriodo(periodoNormalizado);
+
+        const [facturasSnap, liqSnap, f29ActualSnap, f29PrevioSnap, indicadores, periodoRecord] = await Promise.all([
+            db.collection(`clientes/${client.id}/facturas`).get(),
+            db.collection(`clientes/${client.id}/liquidaciones`).get(),
+            db.collection(`clientes/${client.id}/impuestos`).doc(periodoNormalizado).get(),
+            periodoPrevio ? db.collection(`clientes/${client.id}/impuestos`).doc(periodoPrevio).get() : Promise.resolve(null),
+            resolveServerIndicators({ periodo: periodoNormalizado }),
+            getClientPeriodRecord(client.id, periodoNormalizado)
+        ]);
+
+        const facturas = facturasSnap.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+        const liquidaciones = liqSnap.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+        const f29Previo = f29PrevioSnap && f29PrevioSnap.exists ? f29PrevioSnap.data() : null;
+        const f29Guardado = f29ActualSnap.exists ? f29ActualSnap.data() : null;
+
+        const utmDetectada = Number(utmActual) || Number(f29Guardado?.utmActual) || Number(indicadores?.utm) || 0;
+        const remanenteSugerido = (remanenteAnterior !== undefined && remanenteAnterior !== null && remanenteAnterior !== '')
+            ? Number(remanenteAnterior)
+            : Number(f29Previo?.remanenteSiguiente || f29Guardado?.remanenteAnterior || 0);
+
+        const calcResult = f29Engine.calculateF29FromRecords({
+            periodo: periodoNormalizado,
+            cliente: client.data,
+            facturas,
+            liquidaciones,
+            tasaPPM,
+            remanenteAnterior: remanenteSugerido,
+            remanenteAnteriorUtm: Number(f29Previo?.remanenteSiguienteUtm || 0),
+            utmAnterior: Number(utmAnterior) || Number(f29Previo?.utmActual || 0),
+            utmActual: utmDetectada,
+            factorUsoComun,
+            impuestoUnicoManual,
+            retencionHonorariosManual
+        });
+
+        if (!calcResult.success) {
+            return res.status(400).json({ success: false, error: calcResult.error });
+        }
+
+        const propuestaEfectiva = propuestaSii && Object.keys(propuestaSii).length > 0
+            ? propuestaSii
+            : (f29Guardado?.propuestaSii || {});
+
+        const contrasteSii = f29Engine.contrastWithSiiProposal(calcResult.value, propuestaEfectiva);
+
+        res.json({
+            success: true,
+            estadoPeriodo: periodLock.normalizePeriodState(periodoRecord?.estado),
+            periodoAudit: periodoRecord || null,
+            indicadoresEconomicos: {
+                uf: indicadores?.uf || null,
+                utm: indicadores?.utm || null,
+                origen: indicadores?.origen || 'automatico',
+                esHistorico: Boolean(indicadores?.esHistorico),
+                pendienteConfirmacionManual: Boolean(indicadores?.pendienteConfirmacionManual),
+                aviso: indicadores?.aviso || null
+            },
+            cliente: {
+                id: client.id,
+                rut: client.data.rut || client.id,
+                razonSocial: client.data.razonSocial || client.data.nombre || client.id,
+                regimenTributario: client.data.regimenTributario || client.data.REGIMEN_TRIBUTARIO || 'Pro Pyme General (14 D3)',
+                afectoIVA: client.data.afectoIVA !== false,
+                tasaPPMDefault: f29Engine.inferDefaultPpmRate(client.data)
+            },
+            remanentePrevioSugerido: Number(f29Previo?.remanenteSiguiente || 0),
+            periodoPrevio,
+            calculado: calcResult.value,
+            propuestaSii: propuestaEfectiva,
+            contrasteSii,
+            registroGuardado: f29Guardado ? {
+                estado: f29Guardado.estado || 'borrador',
+                folioSii: f29Guardado.folioSii || '',
+                observaciones: f29Guardado.observaciones || '',
+                generadoEn: f29Guardado.generadoEn || null
+            } : null
+        });
+    } catch (error) {
+        console.error('Error calculando F29:', error);
+        res.status(500).json({ success: false, error: error.message });
+    }
+});
+
+// POST /api/admin/f29/guardar — guarda F29 calculado + contraste SII + estado y notifica al cliente
+app.post('/api/admin/f29/guardar', async (req, res) => {
+    try {
+        if (!req.isAdmin) return res.status(403).json({ success: false, error: 'Solo el contador puede guardar F29.' });
+        if (!db) return res.status(503).json({ success: false, error: 'Firestore no está disponible.' });
+
+        const {
+            rutCliente,
+            periodo,
+            calculado,
+            propuestaSii = {},
+            contrasteSii = null,
+            estado = 'borrador',
+            folioSii = '',
+            observaciones = '',
+            ppmValidado = false,
+            remanenteValidado = false,
+            notificarCliente = true
+        } = req.body || {};
+
+        if (!rutCliente || !periodo || !calculado) {
+            return res.status(400).json({ success: false, error: 'Faltan datos obligatorios para guardar el F29.' });
+        }
+
+        const client = await findClientByIdentifier(rutCliente);
+        if (!client) return res.status(404).json({ success: false, error: 'Cliente no encontrado.' });
+
+        const periodoNormalizado = accounting.normalizePeriodo(periodo);
+        await assertClientPeriodOpen(client.id, periodoNormalizado);
+        const allowedStates = ['borrador', 'revisado', 'declarado', 'pagado'];
+        const normalizedEstado = allowedStates.includes(String(estado).toLowerCase())
+            ? String(estado).toLowerCase()
+            : 'borrador';
+
+        if (['revisado', 'declarado', 'pagado'].includes(normalizedEstado)) {
+            if (!Boolean(ppmValidado) || !Boolean(remanenteValidado)) {
+                return res.status(422).json({
+                    success: false,
+                    error: 'Para marcar el F29 como revisado, declarado o pagado debes confirmar explícitamente la validación de tasa/base de PPM y del Remanente de Crédito Fiscal anterior.'
+                });
+            }
+        }
+
+        const contrasteFinal = contrasteSii || f29Engine.contrastWithSiiProposal(calculado, propuestaSii);
+
+        const f29Doc = {
+            mesAno: periodoNormalizado,
+            tasaPPM: Number(calculado.tasaPPM) || 0,
+            utmActual: Number(calculado.utmActual) || 0,
+            ventasNetas: Number(calculado.ventasNetas) || 0,
+            ventasExentas: Number(calculado.ventasExentas) || 0,
+            comprasNetas: Number(calculado.comprasNetas) || 0,
+            comprasExentas: Number(calculado.comprasExentas) || 0,
+            ivaVentas: Number(calculado.ivaVentas) || 0,
+            ivaCompras: Number(calculado.ivaCompras) || 0,
+            remanenteAnterior: Number(calculado.remanenteAnterior) || 0,
+            creditoFiscalTotal: Number(calculado.creditoFiscalTotal) || 0,
+            ivaAPagar: Number(calculado.ivaAPagar) || 0,
+            remanenteSiguiente: Number(calculado.remanenteSiguiente) || 0,
+            remanenteSiguienteUtm: Number(calculado.remanenteSiguienteUtm) || 0,
+            ppm: Number(calculado.ppm) || 0,
+            impuestoUnico: Number(calculado.impuestoUnico) || 0,
+            retencionHonorarios: Number(calculado.retencionHonorarios) || 0,
+            totalPagarF29: Number(calculado.totalPagarF29) || 0,
+            propuestaSii,
+            contrasteEstado: contrasteFinal.estadoGlobal,
+            contrasteDiferencias: contrasteFinal.diferenciasCount,
+            estado: normalizedEstado,
+            ppmValidado: Boolean(ppmValidado),
+            remanenteValidado: Boolean(remanenteValidado),
+            folioSii: String(folioSii || '').trim(),
+            observaciones: String(observaciones || '').trim(),
+            actualizadoPor: (req.authUser && req.authUser.email) || 'contador',
+            generadoEn: new Date().toISOString()
+        };
+
+        const batch = db.batch();
+        const f29Ref = db.collection(`clientes/${client.id}/impuestos`).doc(periodoNormalizado);
+        batch.set(f29Ref, f29Doc, { merge: true });
+
+        if (normalizedEstado === 'declarado' || normalizedEstado === 'pagado') {
+            const vencId = `${periodoNormalizado}_f29`;
+            batch.set(db.collection(`clientes/${client.id}/vencimientos`).doc(vencId), {
+                estado: 'completado',
+                actualizadoEn: FieldValue.serverTimestamp()
+            }, { merge: true });
+            batch.set(db.collection('vencimientosGlobales').doc(`${client.id}_${vencId}`), {
+                estado: 'completado',
+                actualizadoEn: FieldValue.serverTimestamp()
+            }, { merge: true });
+        }
+
+        await batch.commit();
+
+        if (notificarCliente) {
+            const totalFmt = `$${Number(f29Doc.totalPagarF29).toLocaleString('es-CL')}`;
+            await emitClientNotification(client.id, {
+                tipo: 'impuestos',
+                severidad: normalizedEstado === 'declarado' || normalizedEstado === 'pagado' ? 'media' : 'baja',
+                titulo: `F29 ${periodoNormalizado} (${normalizedEstado})`,
+                mensaje: `Total F29: ${totalFmt} (IVA: $${Number(f29Doc.ivaAPagar).toLocaleString('es-CL')} · PPM: $${Number(f29Doc.ppm).toLocaleString('es-CL')})${f29Doc.folioSii ? ` · Folio SII ${f29Doc.folioSii}` : ''}.`,
+                destinoVista: 'view-impuestos'
+            });
+        }
+
+        res.json({
+            success: true,
+            data: f29Doc,
+            message: `F29 del período ${periodoNormalizado} guardado en estado "${normalizedEstado}".`
+        });
+    } catch (error) {
+        console.error('Error guardando F29:', error);
+        res.status(500).json({ success: false, error: error.message });
+    }
+});
+
+// GET /api/admin/f29/historial — lista historial F29 de un cliente para el contador
+app.get('/api/admin/f29/historial', async (req, res) => {
+    try {
+        if (!req.isAdmin) return res.status(403).json({ success: false, error: 'Solo el contador puede ver este historial.' });
+        if (!db) return res.status(503).json({ success: false, error: 'Firestore no está disponible.' });
+
+        const { rutCliente } = req.query;
+        if (!rutCliente) return res.status(400).json({ success: false, error: 'Falta rutCliente.' });
+
+        const client = await findClientByIdentifier(rutCliente);
+        if (!client) return res.status(404).json({ success: false, error: 'Cliente no encontrado.' });
+
+        const snap = await db.collection(`clientes/${client.id}/impuestos`).orderBy('mesAno', 'desc').get();
+        const data = snap.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+        res.json({ success: true, data });
+    } catch (error) {
+        console.error('Error cargando historial F29:', error);
+        res.status(500).json({ success: false, error: error.message });
+    }
+});
+
+// PATCH /api/admin/facturas/:clienteId/:facturaId/tratamiento-iva — clasifica tratamiento tributario RCV de una compra sin alterar banco
+app.patch('/api/admin/facturas/:clienteId/:facturaId/tratamiento-iva', async (req, res) => {
+    try {
+        if (!req.isAdmin) return res.status(403).json({ success: false, error: 'Solo el contador puede clasificar el tratamiento de IVA.' });
+        if (!db) return res.status(503).json({ success: false, error: 'Firestore no está disponible.' });
+
+        const { clienteId, facturaId } = req.params;
+        const { tratamientoIva, factorUsoComun } = req.body || {};
+        const client = await findClientByIdentifier(clienteId);
+        if (!client) return res.status(404).json({ success: false, error: 'Cliente no encontrado.' });
+
+        const facturaRef = db.collection(`clientes/${client.id}/facturas`).doc(facturaId);
+        const facturaSnap = await facturaRef.get();
+        if (!facturaSnap.exists) return res.status(404).json({ success: false, error: 'Factura no encontrada.' });
+
+        const currentFactura = { id: facturaSnap.id, ...facturaSnap.data() };
+        const normFactura = accounting.normalizeDte(currentFactura);
+        if (normFactura.TIPO !== 'COMPRA') {
+            return res.status(400).json({ success: false, error: 'El tratamiento tributario RCV aplica únicamente a DTEs de compra.' });
+        }
+
+        const periodoNorm = accounting.normalizePeriodo(normFactura['MES_AÑO'] || accounting.periodoFromDate(normFactura.FECHA));
+        await assertClientPeriodOpen(client.id, periodoNorm);
+
+        const normalizedTreatment = accounting.normalizeVatTreatment(tratamientoIva);
+        const factorNorm = accounting.clampFactor(factorUsoComun, 1);
+
+        const updatedFactura = {
+            ...currentFactura,
+            tratamientoIva: normalizedTreatment,
+            factorUsoComun: factorNorm
+        };
+
+        const cuentasActivas = await accounting.loadAccounts(db);
+        const asientoResult = accounting.buildInvoiceAsiento({
+            clienteId: client.id,
+            cliente: client.data,
+            factura: { ...updatedFactura, _firestoreId: facturaId },
+            periodo: periodoNorm,
+            accounts: cuentasActivas,
+            factorUsoComunPeriodo: factorNorm
+        });
+        if (!asientoResult.success) {
+            return res.status(422).json({ success: false, error: asientoResult.error });
+        }
+
+        const key = accounting.invoiceKey(updatedFactura, periodoNorm);
+        const asientosSnap = await db.collection(`clientes/${client.id}/asientos`).where('origen', '==', 'DTE').get();
+        const asientos = asientosSnap.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+        const asientoExistente = accounting.findInvoiceAsiento(asientos, facturaId, key);
+        const asientoRef = asientoExistente
+            ? db.collection(`clientes/${client.id}/asientos`).doc(asientoExistente.id)
+            : db.collection(`clientes/${client.id}/asientos`).doc(accounting.dteDocumentId(key));
+
+        const batch = db.batch();
+        batch.set(facturaRef, {
+            tratamientoIva: normalizedTreatment,
+            factorUsoComun: factorNorm,
+            actualizadoEn: new Date().toISOString()
+        }, { merge: true });
+        batch.set(asientoRef, {
+            ...asientoResult.value,
+            numero: asientoRef.id
+        });
+        await batch.commit();
+
+        res.json({
+            success: true,
+            facturaId,
+            tratamientoIva: normalizedTreatment,
+            factorUsoComun: factorNorm,
+            asientoId: asientoRef.id,
+            message: `Tratamiento IVA actualizado a "${normalizedTreatment}" y asiento contable recalculado sin alterar el banco.`
+        });
+    } catch (error) {
+        console.error('Error actualizando tratamiento IVA:', error);
+        res.status(error.status || 500).json({ success: false, error: error.message });
+    }
+});
+
+// ==========================================
+// INDICADORES ECONÓMICOS (UF DIARIA / UTM MENSUAL + RESPALDO MANUAL)
+// ==========================================
+
+// GET /api/admin/indicadores — consulta indicadores vigentes o de un período, con refresco TTL diferenciado o sincronización forzada
+app.get('/api/admin/indicadores', async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    try {
+        if (!req.isAdmin) {
+            return res.status(403).json({ success: false, error: 'Solo el contador puede gestionar indicadores económicos.' });
+        }
+        if (!db) {
+            return res.status(503).json({ success: false, error: 'El servicio de datos no está disponible temporalmente.' });
+        }
+
+        const forceSync = String(req.query.forceSync || '').toLowerCase() === 'true';
+        const periodo = req.query.periodo ? String(req.query.periodo).trim() : null;
+        const store = indicadoresEngine.createFirestoreIndicatorStore(db);
+
+        const [resolved, snapshots] = await Promise.all([
+            indicadoresEngine.resolveIndicators({ store, forceSync, periodoSolicitado: periodo, logger: console }),
+            store.listHistoricalSnapshots()
+        ]);
+
+        res.json({
+            success: true,
+            data: resolved,
+            historicos: snapshots.slice(0, 12).map(s => {
+                const norm = indicadoresEngine.normalizeStoredIndicators(s);
+                return {
+                    id: s.id,
+                    uf: norm ? norm.uf : null,
+                    utm: norm ? norm.utm : null,
+                    origen: norm ? norm.origen : 'automatico',
+                    actualizadoPor: norm ? norm.actualizadoPor : null,
+                    motivo: norm ? norm.motivo : ''
+                };
+            })
+        });
+    } catch (error) {
+        console.error('Error consultando indicadores económicos:', errorSanitizer.sanitizeForLog(error));
+        res.status(500).json({
+            success: false,
+            error: 'No se pudieron consultar los indicadores económicos en este momento.'
+        });
+    }
+});
+
+// POST /api/admin/indicadores/manual — ingreso o corrección manual de UF y/o UTM con auditoría (solo isAdmin)
+app.post('/api/admin/indicadores/manual', async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    try {
+        if (!req.isAdmin) {
+            return res.status(403).json({ success: false, error: 'Solo el contador puede actualizar indicadores manualmente.' });
+        }
+        if (!db) {
+            return res.status(503).json({ success: false, error: 'El servicio de datos no está disponible temporalmente.' });
+        }
+
+        const { uf, utm, fecha, periodo, motivo } = req.body || {};
+        const store = indicadoresEngine.createFirestoreIndicatorStore(db);
+        const usuario = (req.authUser && req.authUser.email) || 'contador';
+
+        const result = await indicadoresEngine.saveManualIndicators({
+            store,
+            uf,
+            utm,
+            fecha,
+            periodo,
+            motivo,
+            usuario
+        });
+
+        if (!result.success) {
+            return res.status(result.status || 422).json({ success: false, error: result.error });
+        }
+
+        res.json(result);
+    } catch (error) {
+        console.error('Error guardando indicadores manuales:', errorSanitizer.sanitizeForLog(error));
+        res.status(500).json({
+            success: false,
+            error: 'No se pudieron guardar los indicadores manuales.'
+        });
+    }
+});
+
+// GET /api/admin/periodos — consulta estado de períodos y auditoría de cierres/reaperturas
+app.get('/api/admin/periodos', async (req, res) => {
+    try {
+        if (!req.isAdmin) return res.status(403).json({ success: false, error: 'Solo el contador puede consultar períodos.' });
+        if (!db) return res.status(503).json({ success: false, error: 'Firestore no está disponible.' });
+
+        const { rutCliente } = req.query;
+        if (!rutCliente) return res.status(400).json({ success: false, error: 'Falta rutCliente.' });
+        const client = await findClientByIdentifier(rutCliente);
+        if (!client) return res.status(404).json({ success: false, error: 'Cliente no encontrado.' });
+
+        const [periodosSnap, auditSnap] = await Promise.all([
+            db.collection(`clientes/${client.id}/periodos`).get(),
+            db.collection(`clientes/${client.id}/auditoriaPeriodos`).get()
+        ]);
+        const periodos = periodosSnap.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+        const auditoria = auditSnap.docs
+            .map(doc => ({ id: doc.id, ...doc.data() }))
+            .sort((a, b) => new Date(b.fecha || 0) - new Date(a.fecha || 0));
+
+        res.json({ success: true, periodos, auditoria });
+    } catch (error) {
+        console.error('Error consultando períodos:', error);
+        res.status(500).json({ success: false, error: error.message });
+    }
+});
+
+// POST /api/admin/periodos/cerrar — cierra formalmente un período contable/tributario
+app.post('/api/admin/periodos/cerrar', async (req, res) => {
+    try {
+        if (!req.isAdmin) return res.status(403).json({ success: false, error: 'Solo el contador puede cerrar períodos.' });
+        if (!db) return res.status(503).json({ success: false, error: 'Firestore no está disponible.' });
+
+        const { rutCliente, periodo, motivo } = req.body || {};
+        if (!rutCliente || !periodo) return res.status(400).json({ success: false, error: 'Falta cliente y período.' });
+        const client = await findClientByIdentifier(rutCliente);
+        if (!client) return res.status(404).json({ success: false, error: 'Cliente no encontrado.' });
+
+        const usuario = (req.authUser && req.authUser.email) || 'contador';
+        const closeResult = periodLock.buildPeriodClosePatch({ periodo, usuario, motivo });
+        if (!closeResult.success) return res.status(400).json({ success: false, error: closeResult.error });
+
+        const { auditEntry, ...periodPatch } = closeResult.value;
+        const periodoRef = db.collection(`clientes/${client.id}/periodos`).doc(periodPatch.periodo);
+        const auditRef = db.collection(`clientes/${client.id}/auditoriaPeriodos`).doc();
+
+        const batch = db.batch();
+        batch.set(periodoRef, periodPatch, { merge: true });
+        batch.set(auditRef, { id: auditRef.id, ...auditEntry });
+        await batch.commit();
+
+        res.json({
+            success: true,
+            data: periodPatch,
+            auditoria: auditEntry,
+            message: `Período ${periodPatch.periodo} cerrado formalmente. Las escrituras contables y tributarias quedan bloqueadas.`
+        });
+    } catch (error) {
+        console.error('Error cerrando período:', error);
+        res.status(500).json({ success: false, error: error.message });
+    }
+});
+
+// POST /api/admin/periodos/reabrir — reabre explícitamente un período cerrado exigiendo motivo de auditoría
+app.post('/api/admin/periodos/reabrir', async (req, res) => {
+    try {
+        if (!req.isAdmin) return res.status(403).json({ success: false, error: 'Solo el contador puede reabrir períodos cerrados.' });
+        if (!db) return res.status(503).json({ success: false, error: 'Firestore no está disponible.' });
+
+        const { rutCliente, periodo, motivo } = req.body || {};
+        if (!rutCliente || !periodo) return res.status(400).json({ success: false, error: 'Falta cliente y período.' });
+        const client = await findClientByIdentifier(rutCliente);
+        if (!client) return res.status(404).json({ success: false, error: 'Cliente no encontrado.' });
+
+        const usuario = (req.authUser && req.authUser.email) || 'contador';
+        const reopenResult = periodLock.buildPeriodReopenPatch({ periodo, usuario, motivo });
+        if (!reopenResult.success) return res.status(400).json({ success: false, error: reopenResult.error });
+
+        const { auditEntry, ...periodPatch } = reopenResult.value;
+        const periodoRef = db.collection(`clientes/${client.id}/periodos`).doc(periodPatch.periodo);
+        const auditRef = db.collection(`clientes/${client.id}/auditoriaPeriodos`).doc();
+
+        const batch = db.batch();
+        batch.set(periodoRef, periodPatch, { merge: true });
+        batch.set(auditRef, { id: auditRef.id, ...auditEntry });
+        await batch.commit();
+
+        res.json({
+            success: true,
+            data: periodPatch,
+            auditoria: auditEntry,
+            message: `Período ${periodPatch.periodo} reabierto con registro de auditoría.`
+        });
+    } catch (error) {
+        console.error('Error reabriendo período:', error);
+        res.status(500).json({ success: false, error: error.message });
+    }
+});
+
+// POST /api/admin/cuadratura — motor de cuadratura integral por cliente y período (Cartola, RCV/Mayor/F29, Saldos a Favor, Nómina)
+app.post('/api/admin/cuadratura', async (req, res) => {
+    try {
+        if (!req.isAdmin) return res.status(403).json({ success: false, error: 'Solo el contador puede ejecutar cuadraturas.' });
+        if (!db) return res.status(503).json({ success: false, error: 'Firestore no está disponible.' });
+
+        const { rutCliente, periodo, tasaPPM, remanenteAnterior, factorUsoComun } = req.body || {};
+        if (!rutCliente || !periodo) {
+            return res.status(400).json({ success: false, error: 'Se requiere rutCliente y período (YYYY-MM).' });
+        }
+
+        const client = await findClientByIdentifier(rutCliente);
+        if (!client) return res.status(404).json({ success: false, error: 'Cliente no encontrado.' });
+
+        const periodoNorm = accounting.normalizePeriodo(periodo);
+        const periodoPrevio = f29Engine.previousPeriodo(periodoNorm);
+
+        const [
+            facturasSnap,
+            asientosSnap,
+            movsSnap,
+            cartolasSnap,
+            liqsSnap,
+            saldosSnap,
+            f29ActualSnap,
+            f29PrevioSnap
+        ] = await Promise.all([
+            db.collection(`clientes/${client.id}/facturas`).get(),
+            db.collection(`clientes/${client.id}/asientos`).get(),
+            db.collection(`clientes/${client.id}/movimientos`).get(),
+            db.collection(`clientes/${client.id}/cartolas`).get(),
+            db.collection(`clientes/${client.id}/liquidaciones`).get(),
+            db.collection(`clientes/${client.id}/saldosFavor`).get(),
+            db.collection(`clientes/${client.id}/impuestos`).doc(periodoNorm).get(),
+            periodoPrevio ? db.collection(`clientes/${client.id}/impuestos`).doc(periodoPrevio).get() : Promise.resolve(null)
+        ]);
+
+        const result = cuadraturaEngine.evaluateClientPeriodCuadratura({
+            clienteId: client.id,
+            cliente: client.data,
+            periodo: periodoNorm,
+            facturas: facturasSnap.docs.map(d => ({ id: d.id, ...d.data() })),
+            asientos: asientosSnap.docs.map(d => ({ id: d.id, ...d.data() })),
+            movimientos: movsSnap.docs.map(d => ({ id: d.id, ...d.data() })),
+            cartolas: cartolasSnap.docs.map(d => ({ id: d.id, ...d.data() })),
+            liquidaciones: liqsSnap.docs.map(d => ({ id: d.id, ...d.data() })),
+            saldosFavor: saldosSnap.docs.map(d => ({ id: d.id, ...d.data() })),
+            f29Guardado: f29ActualSnap.exists ? f29ActualSnap.data() : null,
+            f29Previo: f29PrevioSnap && f29PrevioSnap.exists ? f29PrevioSnap.data() : null,
+            tasaPPM,
+            remanenteAnterior,
+            factorUsoComun
+        });
+
+        if (!result.success) return res.status(400).json({ success: false, error: result.error });
+        res.json({ success: true, data: result.value });
+    } catch (error) {
+        console.error('Error ejecutando cuadratura integral:', error);
+        res.status(500).json({ success: false, error: error.message });
+    }
+});
+
+// GET /api/admin/saldos-favor — consulta saldos a favor con proveedores o clientes (originados por Notas de Crédito)
+app.get('/api/admin/saldos-favor', async (req, res) => {
+    try {
+        if (!req.isAdmin) return res.status(403).json({ success: false, error: 'Solo el contador puede consultar saldos a favor.' });
+        if (!db) return res.status(503).json({ success: false, error: 'Firestore no está disponible.' });
+
+        const { rutCliente } = req.query;
+        if (!rutCliente) return res.status(400).json({ success: false, error: 'Falta rutCliente.' });
+        const client = await findClientByIdentifier(rutCliente);
+        if (!client) return res.status(404).json({ success: false, error: 'Cliente no encontrado.' });
+
+        const snap = await db.collection(`clientes/${client.id}/saldosFavor`).get();
+        const data = snap.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+        res.json({ success: true, data });
+    } catch (error) {
+        console.error('Error consultando saldos a favor:', error);
+        res.status(500).json({ success: false, error: error.message });
+    }
+});
+
+// GET /api/cliente/f29 — obtener historial de impuestos (solo declaraciones revisadas/declaradas/pagadas, sin borradores ni datos internos)
 app.get('/api/cliente/f29', async (req, res) => {
     try {
         const { rutCliente } = req.query;
-        if (!rutCliente || !db) return res.json({ success: true, data: [] });
+        if (!rutCliente) return res.status(400).json({ success: false, error: 'Falta rutCliente.' });
+        if (!db) return res.status(503).json({ success: false, error: 'Firestore no está disponible.' });
         
-        const clientesSnap = await db.collection('clientes').get();
-        let targetClientId = null;
-        clientesSnap.forEach(doc => {
-            if (doc.data().rut === rutCliente || doc.id === rutCliente) targetClientId = doc.id;
-        });
+        const client = await findClientByIdentifier(rutCliente);
+        if (!client) return res.status(404).json({ success: false, error: 'Cliente no encontrado.' });
         
-        if (!targetClientId) return res.json({ success: true, data: [] });
-        
-        const f29Snap = await db.collection(`clientes/${targetClientId}/impuestos`).orderBy('mesAno', 'desc').get();
-        const data = [];
-        f29Snap.forEach(doc => data.push({ id: doc.id, ...doc.data() }));
+        const f29Snap = await db.collection(`clientes/${client.id}/impuestos`).orderBy('mesAno', 'desc').get();
+        const rawDocs = f29Snap.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+        const data = req.isAdmin ? rawDocs : periodLock.sanitizeClientF29List(rawDocs);
         res.json({ success: true, data });
     } catch (e) {
         res.status(500).json({ error: e.message });
@@ -983,7 +3008,8 @@ app.get('/api/cliente/f29', async (req, res) => {
 app.get('/api/cliente/dashboard-metrics', async (req, res) => {
     try {
         const { rutCliente } = req.query;
-        if (!rutCliente || !db) return res.json({ success: true, data: {} });
+        if (!rutCliente) return res.status(400).json({ success: false, error: 'Falta rutCliente.' });
+        if (!db) return res.status(503).json({ success: false, error: 'Firestore no está disponible.' });
         
         const clientesSnap = await db.collection('clientes').get();
         let targetClientId = null;
@@ -991,21 +3017,27 @@ app.get('/api/cliente/dashboard-metrics', async (req, res) => {
             if (doc.data().rut === rutCliente || doc.id === rutCliente) targetClientId = doc.id;
         });
         
-        if (!targetClientId) return res.json({ success: true, data: {} });
+        if (!targetClientId) return res.status(404).json({ success: false, error: 'Cliente no encontrado.' });
         
         // 1. Calcular KPIs de Ventas y Compras Totales
         const facturasSnap = await db.collection(`clientes/${targetClientId}/facturas`).get();
         let totalVentas = 0;
         let totalCompras = 0;
         let totalIvaFavor = 0;
+        let cantidadVentas = 0;
+        let cantidadCompras = 0;
         
         facturasSnap.forEach(doc => {
-            const data = doc.data();
-            const tipo = String(data.TIPO || '').toUpperCase();
-            if (tipo === 'VENTA') totalVentas += Number(data.NETO) || 0;
+            const data = accounting.normalizeDte(doc.data());
+            const tipo = data.TIPO;
+            if (tipo === 'VENTA') {
+                totalVentas += data.NETO;
+                cantidadVentas++;
+            }
             if (tipo === 'COMPRA') {
-                totalCompras += Number(data.NETO) || 0;
-                totalIvaFavor += Number(data.IVA) || 0;
+                totalCompras += data.NETO;
+                totalIvaFavor += data.IVA;
+                cantidadCompras++;
             }
         });
         
@@ -1016,9 +3048,17 @@ app.get('/api/cliente/dashboard-metrics', async (req, res) => {
         
         liqSnap.forEach(doc => {
             const l = doc.data();
-            totalLeyesSociales += (l.desc_afp || 0) + (l.desc_salud || 0) + (l.desc_cesantia || 0);
-            totalSueldosLiquidos += (l.liquido_pago || 0);
+            const liquidacion = l.liquidacion || l;
+            totalLeyesSociales += (Number(liquidacion.desc_afp) || 0) +
+                (Number(liquidacion.desc_salud) || 0) +
+                (Number(liquidacion.desc_cesantia) || 0);
+            totalSueldosLiquidos += Number(liquidacion.liquido_pago) || 0;
         });
+
+        const f29Snap = await db.collection(`clientes/${targetClientId}/impuestos`)
+            .orderBy('mesAno', 'desc')
+            .get();
+        const ultimoF29 = f29Snap.empty ? null : f29Snap.docs[0].data();
         
         // Retornar métricas
         res.json({
@@ -1029,11 +3069,140 @@ app.get('/api/cliente/dashboard-metrics', async (req, res) => {
                 totalIvaFavor,
                 totalLeyesSociales,
                 totalSueldosLiquidos,
-                cantidadFacturas: facturasSnap.size
+                cantidadFacturas: facturasSnap.size,
+                cantidadVentas,
+                cantidadCompras,
+                cantidadLiquidaciones: liqSnap.size,
+                cantidadF29: f29Snap.size,
+                ultimoPeriodoF29: ultimoF29 ? ultimoF29.mesAno || null : null
             }
         });
     } catch (e) {
         res.status(500).json({ error: e.message });
+    }
+});
+
+app.get('/api/cliente/reporte-pdf', async (req, res) => {
+    const periodo = accounting.normalizePeriodo(req.query.periodo);
+    if (!req.clientId || !req.clientData || !isClientIdentifier(req.query.rutCliente, req.clientId, req.clientData)) {
+        return res.status(403).json({ success: false, error: 'Perfil de cliente no disponible.' });
+    }
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(periodo)) {
+        return res.status(400).json({ success: false, error: 'El período debe usar el formato YYYY-MM.' });
+    }
+
+    try {
+        const clientPath = `clientes/${req.clientId}`;
+        const [facturasSnap, impuestosDoc, movimientosSnap, asientosSnap, liquidacionesSnap] = await Promise.all([
+            db.collection(`${clientPath}/facturas`).get(),
+            db.collection(`${clientPath}/impuestos`).doc(periodo).get(),
+            db.collection(`${clientPath}/movimientos`).get(),
+            db.collection(`${clientPath}/asientos`).get(),
+            db.collection(`${clientPath}/liquidaciones`).get()
+        ]);
+
+        const facturas = facturasSnap.docs
+            .map(doc => accounting.normalizeDte(doc.data()))
+            .filter(factura => accounting.normalizePeriodo(
+                factura['MES_AÑO'] || accounting.periodoFromDate(factura.FECHA)
+            ) === periodo);
+        const ventas = facturas.filter(factura => factura.TIPO === 'VENTA');
+        const compras = facturas.filter(factura => factura.TIPO === 'COMPRA');
+        const movimientos = movimientosSnap.docs
+            .map(doc => ({ id: doc.id, ...doc.data() }))
+            .filter(movimiento => accounting.normalizePeriodo(accounting.periodoFromDate(movimiento.fecha)) === periodo);
+        const asientos = asientosSnap.docs
+            .map(doc => doc.data())
+            .filter(asiento => accounting.normalizePeriodo(asiento.periodo && asiento.periodo.id) === periodo);
+        const liquidaciones = liquidacionesSnap.docs
+            .map(doc => doc.data())
+            .filter(liquidacion => accounting.normalizePeriodo(liquidacion.periodo) === periodo);
+
+        const sum = (items, key) => items.reduce((total, item) => total + (Number(item[key]) || 0), 0);
+        const ventasNetas = sum(ventas, 'NETO');
+        const comprasNetas = sum(compras, 'NETO');
+        const ivaDebito = sum(ventas, 'IVA');
+        const ivaCredito = sum(compras, 'IVA');
+        const impuesto = impuestosDoc.exists ? impuestosDoc.data() : {};
+        const montoMovimiento = movimiento => {
+            const monto = Number(movimiento.monto) || 0;
+            const tipo = String(movimiento.cargoAbono || movimiento.cargosAbonos || movimiento.tipo || '').toUpperCase();
+            if (tipo.includes('CARGO')) return -Math.abs(monto);
+            if (tipo.includes('ABONO')) return Math.abs(monto);
+            return monto;
+        };
+        const entradas = movimientos.reduce((total, movimiento) => total + Math.max(0, montoMovimiento(movimiento)), 0);
+        const salidas = movimientos.reduce((total, movimiento) => total + Math.max(0, -montoMovimiento(movimiento)), 0);
+        const totalLiquido = liquidaciones.reduce((total, registro) => {
+            const liquidacion = registro.liquidacion || registro;
+            return total + (Number(liquidacion.liquido_pago) || 0);
+        }, 0);
+        const formatoDinero = monto => `$${Math.round(Number(monto) || 0).toLocaleString('es-CL')}`;
+
+        const document = new PDFDocument({
+            size: 'A4',
+            margin: 48,
+            info: { Title: `Reporte contable ${periodo}`, Author: 'SV Contabilidades' }
+        });
+        const pdfBuffer = await new Promise((resolve, reject) => {
+            const chunks = [];
+            document.on('data', chunk => chunks.push(chunk));
+            document.on('error', reject);
+            document.on('end', () => resolve(Buffer.concat(chunks)));
+
+            document.font('Helvetica-Bold').fontSize(18).text('Resumen contable del período');
+            document.moveDown(0.4);
+            document.font('Helvetica').fontSize(10)
+                .text(`${req.clientData.razonSocial || 'Empresa'} · RUT ${req.clientData.rut || req.clientId}`)
+                .text(`Período: ${periodo}`)
+                .text('Reporte informativo generado desde los registros disponibles; no es una declaración al SII ni un estado financiero auditado.');
+            document.moveDown();
+
+            const line = (label, value) => {
+                document.font('Helvetica').fontSize(10).text(label, { continued: true });
+                document.font('Helvetica-Bold').text(value, { align: 'right' });
+            };
+            document.font('Helvetica-Bold').fontSize(12).text('Documentos tributarios');
+            line('Ventas netas', formatoDinero(ventasNetas));
+            line('Compras netas', formatoDinero(comprasNetas));
+            line('IVA débito', formatoDinero(ivaDebito));
+            line('IVA crédito', formatoDinero(ivaCredito));
+            line('Cantidad de ventas / compras', `${ventas.length} / ${compras.length}`);
+            document.moveDown(0.7);
+
+            document.font('Helvetica-Bold').fontSize(12).text('F29 registrado');
+            line('IVA estimado a pagar', formatoDinero(impuesto.ivaAPagar));
+            line('PPM', formatoDinero(impuesto.ppm));
+            line('Total registrado', formatoDinero(impuesto.totalPagarF29));
+            document.moveDown(0.7);
+
+            document.font('Helvetica-Bold').fontSize(12).text('Flujo bancario registrado');
+            line('Abonos', formatoDinero(entradas));
+            line('Cargos', formatoDinero(salidas));
+            line('Variación neta (sin saldo inicial)', formatoDinero(entradas - salidas));
+            line('Movimientos conciliados', `${movimientos.filter(movimiento => movimiento.conciliado).length} / ${movimientos.length}`);
+            document.moveDown(0.7);
+
+            document.font('Helvetica-Bold').fontSize(12).text('Remuneraciones y contabilidad');
+            line('Liquidaciones registradas', String(liquidaciones.length));
+            line('Líquido total informado', formatoDinero(totalLiquido));
+            line('Asientos contables del período', String(asientos.length));
+            const totalDebe = asientos.reduce((total, asiento) => total + (Number(asiento.totalDebe) || 0), 0);
+            const totalHaber = asientos.reduce((total, asiento) => total + (Number(asiento.totalHaber) || 0), 0);
+            line('Debe / Haber', `${formatoDinero(totalDebe)} / ${formatoDinero(totalHaber)}`);
+
+            document.moveDown();
+            document.font('Helvetica').fontSize(9).fillColor('#555555')
+                .text('Los datos reflejan únicamente documentos, conciliaciones y liquidaciones guardados en el sistema para el período indicado. Verifique su clasificación, saldos de apertura, parámetros tributarios y obligaciones antes de tomar decisiones.');
+            document.end();
+        });
+
+        res.setHeader('Content-Type', 'application/pdf');
+        res.setHeader('Content-Disposition', `attachment; filename="reporte_${periodo}.pdf"`);
+        res.send(pdfBuffer);
+    } catch (error) {
+        console.error('Error generando reporte contable del cliente:', error);
+        res.status(500).json({ success: false, error: error.message });
     }
 });
 
@@ -1050,8 +3219,12 @@ app.post('/api/onboarding-tributario', async (req, res) => {
         if (db && rutEmpresa) {
             const clientesSnap = await db.collection('clientes').get();
             let targetClientId = null;
+            let targetClientData = null;
             clientesSnap.forEach(doc => {
-                if (doc.data().rut === rutEmpresa || doc.id === rutEmpresa) targetClientId = doc.id;
+                if (doc.data().rut === rutEmpresa || doc.id === rutEmpresa) {
+                    targetClientId = doc.id;
+                    targetClientData = doc.data();
+                }
             });
             
             if (targetClientId) {
@@ -1063,7 +3236,8 @@ app.post('/api/onboarding-tributario', async (req, res) => {
                         tieneTrabajadores: trabajadores.includes('Sí'),
                         regimenInferido: regimen,
                         configuradoEn: new Date().toISOString()
-                    }
+                    },
+                    onboardingCompletado: true
                 }, { merge: true });
             }
         }
@@ -1077,97 +3251,164 @@ app.post('/api/onboarding-tributario', async (req, res) => {
 // POST /api/ai-reconciliation
 app.post('/api/ai-reconciliation', async (req, res) => {
     try {
-        const { rutEmpresa, cartolaText } = req.body;
-        if (!rutEmpresa || !cartolaText) return res.status(400).json({ error: 'Faltan datos.' });
+        const {
+            rutEmpresa,
+            cartolaText,
+            movimientosPrevia,
+            cuentaBancaria = '',
+            saldoInicial,
+            saldoFinal,
+            periodo
+        } = req.body;
+        const hasPreviewRows = Array.isArray(movimientosPrevia) && movimientosPrevia.length > 0;
+        if (!rutEmpresa || (!hasPreviewRows && !cartolaText)) {
+            return res.status(400).json({ error: 'Faltan datos de cliente o movimientos de cartola.' });
+        }
         if (!db) return res.status(503).json({ error: 'Firestore inactivo.' });
 
         // Encontrar cliente por RUT
-        const clientesSnap = await db.collection('clientes').get();
-        let targetClientId = null;
-        let targetClientData = null;
-        clientesSnap.forEach(doc => {
-            if (doc.data().rut === rutEmpresa || doc.id === rutEmpresa) {
-                targetClientId = doc.id;
-                targetClientData = doc.data();
-            }
-        });
-        if (!targetClientId) return res.status(404).json({ error: 'Cliente no encontrado.' });
+        const client = await findClientByIdentifier(rutEmpresa);
+        if (!client) return res.status(404).json({ error: 'Cliente no encontrado.' });
+        const targetClientId = client.id;
 
-        // 1. Usar IA para parsear el CSV a JSON
-        const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY);
-        const model = genAI.getGenerativeModel({ model: "gemini-2.5-flash" });
-        
-        const parsePrompt = `Eres un experto financiero. Extrae las transacciones de esta cartola cruda (CSV/texto) y conviértela en un JSON array.
-Espera columnas como fecha, descripción/glosa, cargos, abonos y saldo.
-Formato de salida estricto: [{"fecha":"YYYY-MM-DD", "glosaBanco":"Texto", "monto": 15000, "cargoAbono": "ABONO"}, ...]
+        const genAI = process.env.GEMINI_API_KEY ? new GoogleGenerativeAI(process.env.GEMINI_API_KEY) : null;
+        const model = genAI ? genAI.getGenerativeModel({ model: "gemini-2.5-flash" }) : null;
+
+        // 1. Obtener movimientos desde la vista previa ya validada o parsear CSV/texto con IA
+        let movimientosRaw = [];
+        if (hasPreviewRows) {
+            movimientosRaw = movimientosPrevia;
+        } else {
+            if (!model) {
+                return res.status(503).json({ error: 'GEMINI_API_KEY no configurada para leer cartolas sin vista previa.' });
+            }
+            const parsePrompt = `Eres un experto financiero. Extrae las transacciones de esta cartola cruda (CSV/texto) y conviértela en un JSON array.
+Espera columnas como fecha, número de operación, descripción/glosa, cargos, abonos y saldo.
+Formato de salida estricto: [{"fecha":"YYYY-MM-DD", "numeroOperacion":"8845120", "glosaBanco":"Texto", "monto": 15000, "cargoAbono": "ABONO", "saldo": 678500}, ...]
 Monto siempre debe ser positivo. 'cargoAbono' debe ser 'CARGO' o 'ABONO'.
 Devuelve SOLO el JSON array, sin markdown.
 CARTOLA:
-${cartolaText.substring(0, 5000)}`;
+${String(cartolaText).substring(0, 15000)}`;
 
-        const parseResult = await model.generateContent(parsePrompt);
-        let aiText = parseResult.response.text().trim();
-        
-        let movimientosCartola = [];
-        try {
-            // Buscar un array JSON con regex, por si Gemini responde con markdown o texto conversacional
-            const jsonMatch = aiText.match(/\[[\s\S]*\]/);
-            if (jsonMatch) {
-                movimientosCartola = JSON.parse(jsonMatch[0]);
-            } else {
-                movimientosCartola = JSON.parse(aiText);
+            const parseResult = await model.generateContent(parsePrompt);
+            const aiText = parseResult.response.text().trim();
+            try {
+                const jsonMatch = aiText.match(/\[[\s\S]*\]/);
+                movimientosRaw = JSON.parse(jsonMatch ? jsonMatch[0] : aiText);
+            } catch (e) {
+                console.error("Error parseando respuesta del modelo de cartola:", errorSanitizer.sanitizeForLog(e));
+                return res.status(422).json({
+                    success: false,
+                    error: "No se pudo interpretar automáticamente el formato de la cartola. Revisa las columnas e intenta nuevamente."
+                });
             }
-        } catch (e) {
-            console.error("Error parseando respuesta de Gemini:", aiText);
-            return res.status(500).json({ error: "Gemini no devolvió un JSON válido. " + e.message, debugText: aiText });
         }
 
-        // 2. Guardar en Firestore previniendo duplicados
+        const movimientosCartola = (Array.isArray(movimientosRaw) ? movimientosRaw : [])
+            .map(row => reconciliationEngine.normalizeBankMovement({
+                ...row,
+                cuentaBancaria: row.cuentaBancaria || cuentaBancaria
+            }))
+            .filter(m => m.fecha && m.monto > 0 && m.glosaBanco && ['ABONO', 'CARGO'].includes(m.cargoAbono));
+
+        if (movimientosCartola.length === 0) {
+            return res.status(422).json({
+                success: false,
+                error: 'No se pudieron leer movimientos válidos de la cartola. Verifica que el archivo tenga fecha, descripción y monto.'
+            });
+        }
+
+        const periodoInferido = periodo
+            ? accounting.normalizePeriodo(periodo)
+            : accounting.periodoFromDate(movimientosCartola[0].fecha);
+        await assertClientPeriodOpen(targetClientId, periodoInferido);
+
+        // Validar cuadratura matemática de cartola: Saldo Inicial + Abonos - Cargos = Saldo Final
+        const balanceCheck = reconciliationEngine.validateCartolaBalance({
+            saldoInicial,
+            saldoFinal,
+            movimientos: movimientosCartola
+        });
+        if (!balanceCheck.valid) {
+            return res.status(422).json({
+                success: false,
+                error: balanceCheck.error,
+                balanceCheck
+            });
+        }
+
+        if (balanceCheck.checked) {
+            const cartolaRef = db.collection(`clientes/${targetClientId}/cartolas`).doc();
+            await cartolaRef.set({
+                id: cartolaRef.id,
+                cuentaBancaria: String(cuentaBancaria || 'Cuenta Principal').trim(),
+                periodo: periodoInferido,
+                saldoInicial: balanceCheck.saldoInicial,
+                totalAbonos: balanceCheck.totalAbonos,
+                totalCargos: balanceCheck.totalCargos,
+                saldoCalculado: balanceCheck.saldoCalculado,
+                saldoFinal: balanceCheck.saldoFinal,
+                cuadrada: true,
+                cantidadMovimientos: movimientosCartola.length,
+                creadoEn: new Date().toISOString()
+            });
+        }
+
+        // 2. Guardar en Firestore previniendo duplicados con clave normalizada
         const movsRef = db.collection(`clientes/${targetClientId}/movimientos`);
         const snapshot = await movsRef.get();
-        const existentes = [];
-        snapshot.forEach(doc => existentes.push(doc.data()));
+        const existingKeys = new Set();
+        snapshot.forEach(doc => {
+            const key = reconciliationEngine.bankMovementKey(doc.data());
+            if (key) existingKeys.add(key);
+        });
 
         const batch = db.batch();
         const nuevosMovimientos = [];
         let procesados = 0;
+        let duplicados = 0;
 
         for (const mov of movimientosCartola) {
-            // Check duplicados
-            const exists = existentes.find(e => 
-                e.fecha === mov.fecha && 
-                e.monto === mov.monto && 
-                e.glosaBanco === mov.glosaBanco
-            );
-            
-            if (!exists) {
-                const newRef = movsRef.doc();
-                const movData = {
-                    ...mov,
-                    conciliado: false,
-                    posibleMatch: null,
-                    creadoEn: new Date().toISOString()
-                };
-                batch.set(newRef, movData);
-                nuevosMovimientos.push({ id: newRef.id, ...movData });
-                existentes.push(movData);
-                procesados++;
+            const key = reconciliationEngine.bankMovementKey(mov);
+            if (!key || existingKeys.has(key)) {
+                duplicados++;
+                continue;
             }
+            const newRef = movsRef.doc();
+            const movData = {
+                ...mov,
+                conciliado: false,
+                posibleMatch: null,
+                creadoEn: new Date().toISOString()
+            };
+            batch.set(newRef, movData);
+            nuevosMovimientos.push({ id: newRef.id, ...movData });
+            existingKeys.add(key);
+            procesados++;
         }
-        await batch.commit();
+        if (procesados > 0) {
+            await batch.commit();
+        }
 
-        let movimientosToMatch = nuevosMovimientos;
+        let movimientosToMatch = [...nuevosMovimientos];
 
-        if (procesados === 0 && nuevosMovimientos.length === 0) {
-            // Si no hay nuevos, buscar movimientos sin conciliar que no tengan match
+        if (movimientosToMatch.length === 0) {
+            // Si todos ya existían, intentar cruzar los movimientos sin conciliar que aún no tienen match
             const unconciliatedSnap = await movsRef.where('conciliado', '==', false).get();
             unconciliatedSnap.forEach(doc => {
                 const data = doc.data();
                 if (!data.posibleMatch) movimientosToMatch.push({ id: doc.id, ...data });
             });
-            
+
             if (movimientosToMatch.length === 0) {
-                return res.json({ success: true, procesados: 0, msg: "No hay movimientos pendientes de conciliar sin match." });
+                return res.json({
+                    success: true,
+                    totalLeidos: movimientosCartola.length,
+                    procesados: 0,
+                    duplicados,
+                    matchesEncontrados: 0,
+                    msg: "No hay movimientos pendientes de conciliar sin match."
+                });
             }
         }
 
@@ -1177,16 +3418,7 @@ ${cartolaText.substring(0, 5000)}`;
         facturasSnap.forEach(doc => {
             const data = doc.data();
             if (data.ESTADO !== 'CONCILIADO' && data.estado !== 'CONCILIADO') {
-                facturasPendientes.push({ 
-                    id: doc.id, 
-                    folio: data.FOLIO || data.folio, 
-                    tipo: data.TIPO || data.tipo,
-                    neto: data.NETO || data.neto,
-                    iva: data.IVA || data.iva,
-                    total: data.TOTAL || data.total || data.monto_total || data.MONTO_TOTAL,
-                    razonSocial: data.RAZON_SOCIAL || data.razon_social || data.razon_social_contraparte || data.nombre,
-                    emision: data.FECHA_EMISION || data.fecha || data.fecha_emision
-                });
+                facturasPendientes.push(reconciliationEngine.normalizePendingInvoice(doc.id, data));
             }
         });
 
@@ -1197,103 +3429,14 @@ ${cartolaText.substring(0, 5000)}`;
             cuentasActivas.push({ id: doc.id, codigo: doc.data().codigo, nombre: doc.data().nombre, tipo: doc.data().tipo });
         });
 
-        // 5. Motor Determinista de Conciliación
-        const normalizeText = (text) => {
-            if (!text) return '';
-            let t = text.toLowerCase()
-                        .normalize("NFD").replace(/[\u0300-\u036f]/g, "") // Remove accents
-                        .replace(/[.,]/g, "") // Remove dots and commas
-                        .trim();
-            // Remove legal suffixes
-            const suffixes = [" spa", " eirl", " ltda", " sa", " limitada"];
-            for (const suf of suffixes) {
-                if (t.endsWith(suf)) {
-                    t = t.substring(0, t.length - suf.length).trim();
-                }
-            }
-            return t;
-        };
-
-        const diffDays = (d1, d2) => {
-            if (!d1 || !d2) return Infinity;
-            const date1 = new Date(d1);
-            const date2 = new Date(d2);
-            if (isNaN(date1.getTime()) || isNaN(date2.getTime())) return Infinity;
-            const diffTime = Math.abs(date2 - date1);
-            return Math.ceil(diffTime / (1000 * 60 * 60 * 24));
-        };
-
-        let matches = [];
-        let movimientosRestantes = [...movimientosToMatch];
-        let facturasDisponibles = [...facturasPendientes];
-
-        const tryMatch = (paseName, condicionFechas, esConfianzaBaja = false) => {
-            const tempMatches = [];
-            const facturasAsignadas = new Set();
-            const movsAAsignar = new Set();
-
-            for (const mov of movimientosRestantes) {
-                const movMonto = parseFloat(mov.monto);
-                const movNormalizado = normalizeText(mov.glosaBanco);
-                
-                // Encontrar facturas candidatas para este movimiento en este pase
-                const candidatas = facturasDisponibles.filter(fac => {
-                    const facTotal = parseFloat(fac.total);
-                    const facNormalizado = normalizeText(fac.razonSocial);
-                    
-                    // Condición 1: Dirección del dinero
-                    const direccionOk = (mov.cargoAbono === 'ABONO' && fac.tipo === 'venta') || 
-                                        (mov.cargoAbono === 'CARGO' && fac.tipo === 'compra');
-                    
-                    // Condición 2: Monto exacto
-                    const montoOk = movMonto === facTotal;
-                    
-                    // Condición 3: Contraparte
-                    const contraparteOk = movNormalizado.includes(facNormalizado) || facNormalizado.includes(movNormalizado);
-                    
-                    // Condición 4: Fechas (definida por el pase)
-                    const fechaOk = condicionFechas(mov.fecha, fac.emision);
-
-                    return direccionOk && montoOk && contraparteOk && fechaOk;
-                });
-
-                // Match 1 a 1: Si hay exactamente UNA factura candidata, y esa factura no ha sido ya reclamada
-                if (candidatas.length === 1) {
-                    const fac = candidatas[0];
-                    if (!facturasAsignadas.has(fac.id)) {
-                        tempMatches.push({
-                            movimientoId: mov.id,
-                            tipoMatch: 'factura',
-                            facturaId: fac.id,
-                            confianza: esConfianzaBaja ? 'baja' : 'alta',
-                            origen: paseName,
-                            revisionManualSugerida: esConfianzaBaja
-                        });
-                        facturasAsignadas.add(fac.id);
-                        movsAAsignar.add(mov.id);
-                    } else {
-                        // Colisión: la factura ya fue asignada a otro movimiento en este pase
-                        const idx = tempMatches.findIndex(m => m.facturaId === fac.id);
-                        if (idx !== -1) {
-                            movsAAsignar.delete(tempMatches[idx].movimientoId);
-                            tempMatches.splice(idx, 1);
-                        }
-                    }
-                }
-            }
-
-            matches = matches.concat(tempMatches);
-            movimientosRestantes = movimientosRestantes.filter(m => !movsAAsignar.has(m.id));
-            facturasDisponibles = facturasDisponibles.filter(f => !facturasAsignadas.has(f.id));
-        };
-
-        // Ejecutar los 3 pases
-        tryMatch('Pase 1 (Exacto)', (fMov, fFac) => diffDays(fMov, fFac) === 0, false);
-        tryMatch('Pase 2 (Tolerancia 1 día)', (fMov, fFac) => diffDays(fMov, fFac) === 1, false);
-        tryMatch('Pase 3 (Tolerancia 45 días)', (fMov, fFac) => diffDays(fMov, fFac) <= 45, true);
+        // 5. Motor Determinista de Conciliación (soporta folio, razón social, DD/MM/YYYY y TIPO en mayúscula/minúscula)
+        let { matches, movimientosRestantes } = reconciliationEngine.matchMovementsToInvoices(
+            movimientosToMatch,
+            facturasPendientes
+        );
 
         // 6. Preguntar a IA SOLO por reglas de categorización para movimientos huérfanos
-        if (movimientosRestantes.length > 0) {
+        if (movimientosRestantes.length > 0 && model) {
             const aiMatches = [];
             const aiPrompt = `Eres un auditor contable experto. Tu ÚNICA tarea es clasificar estos movimientos bancarios sin factura asignada, sugiriendo a qué cuenta contable del PLAN DE CUENTAS podrían pertenecer (ej. comisiones bancarias, pago de sueldos, leyes sociales).
 Reglas:
@@ -1313,11 +3456,9 @@ ${JSON.stringify(cuentasActivas)}`;
 
             try {
                 const aiResult = await model.generateContent(aiPrompt);
-                let aiText = aiResult.response.text().trim();
-                if (aiText.startsWith('\`\`\`json')) {
-                    aiText = aiText.substring(7, aiText.length - 3).trim();
-                }
-                const parsedAi = JSON.parse(aiText);
+                const aiText = aiResult.response.text().trim();
+                const jsonMatch = aiText.match(/\[[\s\S]*\]/);
+                const parsedAi = JSON.parse(jsonMatch ? jsonMatch[0] : aiText);
                 if (Array.isArray(parsedAi)) {
                     parsedAi.forEach(m => {
                         m.origen = 'Clasificación IA';
@@ -1344,6 +3485,8 @@ ${JSON.stringify(cuentasActivas)}`;
                                 facturaId: m.facturaId, 
                                 confianza: m.confianza,
                                 origen: m.origen,
+                                esPagoParcial: Boolean(m.esPagoParcial),
+                                saldoRestanteEstimado: Number(m.saldoRestanteEstimado) || 0,
                                 revisionManualSugerida: m.revisionManualSugerida || false
                             } 
                         });
@@ -1364,14 +3507,21 @@ ${JSON.stringify(cuentasActivas)}`;
             await updateBatch.commit();
         }
 
-        // 6. Lanzar recalculate resumen (Trigger simulación)
+        // 8. Lanzar recalculate resumen (Trigger simulación)
         await recalcularResumen(db, targetClientId);
 
-        res.json({ success: true, procesados, matchesEncontrados: matches.length });
+        res.json({
+            success: true,
+            totalLeidos: movimientosCartola.length,
+            procesados,
+            duplicados,
+            matchesEncontrados: matches.length,
+            balanceCheck
+        });
 
     } catch(e) {
         console.error(e);
-        res.status(500).json({ error: e.message });
+        res.status(e.status || 500).json({ success: false, error: e.message, details: e.details || {} });
     }
 });
 
@@ -1381,15 +3531,14 @@ app.post('/api/confirm-reconciliation', async (req, res) => {
         const { rutEmpresa, movimientoId, facturaId, action } = req.body;
         if (!rutEmpresa || !movimientoId || !facturaId || !action) return res.status(400).json({ error: 'Faltan datos.' });
 
-        const clientesSnap = await db.collection('clientes').get();
-        let targetClientId = null;
-        clientesSnap.forEach(doc => {
-            if (doc.data().rut === rutEmpresa || doc.id === rutEmpresa) targetClientId = doc.id;
-        });
-        if (!targetClientId) return res.status(404).json({ error: 'Cliente no encontrado.' });
+        const client = await findClientByIdentifier(rutEmpresa);
+        if (!client) return res.status(404).json({ error: 'Cliente no encontrado.' });
+        const targetClientId = client.id;
+        const targetClientData = client.data;
 
         const batch = db.batch();
         const movRef = db.collection(`clientes/${targetClientId}/movimientos`).doc(movimientoId);
+        let pagoAplicado = null;
         
         if (action === 'confirm') {
             const movDoc = await movRef.get();
@@ -1399,11 +3548,23 @@ app.post('/api/confirm-reconciliation', async (req, res) => {
                 return res.status(404).json({ error: 'Movimiento o factura no encontrados.' });
             }
 
+            const movData = { id: movimientoId, ...movDoc.data() };
+            const factData = { id: facturaId, ...factDoc.data() };
+            const periodoMov = accounting.periodoFromDate(movData.fecha);
+            await assertClientPeriodOpen(targetClientId, periodoMov);
+
+            const paymentResult = reconciliationEngine.applyPaymentToInvoice(factData, movData.monto);
+            if (!paymentResult.success) {
+                return res.status(422).json({ success: false, error: paymentResult.error });
+            }
+            pagoAplicado = paymentResult.value;
+
             const asientoResult = accounting.buildInvoicePaymentAsiento({
                 clienteId: targetClientId,
                 cliente: targetClientData,
-                movimiento: { id: movimientoId, ...movDoc.data() },
-                factura: { id: facturaId, ...factDoc.data() }
+                movimiento: movData,
+                factura: factData,
+                periodo: periodoMov
             });
             if (!asientoResult.success) {
                 return res.status(422).json({ error: asientoResult.error, details: asientoResult.details || {} });
@@ -1414,22 +3575,50 @@ app.post('/api/confirm-reconciliation', async (req, res) => {
                 return res.status(422).json({ error: asientoRefResult.error, details: asientoRefResult.details || {} });
             }
 
-            batch.update(movRef, { conciliado: true });
+            batch.update(movRef, {
+                conciliado: true,
+                facturaConciliadaId: facturaId,
+                asientoPagoId: asientoRefResult.value,
+                esPagoParcial: pagoAplicado.esPagoParcial
+            });
             
-            batch.update(factRef, { estado: 'CONCILIADO', origen: 'BANCO', asientoPagoId: asientoRefResult.value });
+            batch.update(factRef, {
+                estado: pagoAplicado.estado,
+                montoPagado: pagoAplicado.montoPagado,
+                saldoPendiente: pagoAplicado.saldoPendiente,
+                origen: 'BANCO',
+                asientoPagoId: asientoRefResult.value,
+                pagosAplicados: FieldValue.arrayUnion({
+                    movimientoId,
+                    monto: pagoAplicado.montoAplicado,
+                    fecha: movData.fecha || new Date().toISOString().slice(0, 10),
+                    asientoPagoId: asientoRefResult.value
+                })
+            });
         } else if (action === 'reject') {
+            const movDoc = await movRef.get();
+            if (movDoc.exists) {
+                const periodoMov = accounting.periodoFromDate(movDoc.data().fecha);
+                await assertClientPeriodOpen(targetClientId, periodoMov);
+            }
             batch.update(movRef, { posibleMatch: null });
         }
 
         await batch.commit();
 
-        // 6. Lanzar recalculate resumen (Trigger simulación)
+        // Lanzar recalculate resumen (Trigger simulación)
         await recalcularResumen(db, targetClientId);
 
-        res.json({ success: true });
+        res.json({
+            success: true,
+            pago: pagoAplicado,
+            message: pagoAplicado && pagoAplicado.esPagoParcial
+                ? `Abono parcial aplicado ($${pagoAplicado.montoAplicado.toLocaleString('es-CL')}). Saldo pendiente abierto: $${pagoAplicado.saldoPendiente.toLocaleString('es-CL')}.`
+                : 'Conciliación confirmada correctamente.'
+        });
     } catch(e) {
         console.error(e);
-        res.status(500).json({ error: e.message });
+        res.status(e.status || 500).json({ success: false, error: e.message, details: e.details || {} });
     }
 });
 // POST /api/manual-reconciliation
@@ -1438,20 +3627,17 @@ app.post('/api/manual-reconciliation', async (req, res) => {
         const { rutEmpresa, movimientoId, categoria, cuentaId, cuentaNombre } = req.body;
         if (!rutEmpresa || !movimientoId) return res.status(400).json({ error: 'Faltan datos.' });
 
-        const clientesSnap = await db.collection('clientes').get();
-        let targetClientId = null;
-        let targetClientData = null;
-        clientesSnap.forEach(doc => {
-            if (doc.data().rut === rutEmpresa || doc.id === rutEmpresa) {
-                targetClientId = doc.id;
-                targetClientData = doc.data();
-            }
-        });
-        if (!targetClientId) return res.status(404).json({ error: 'Cliente no encontrado.' });
+        const client = await findClientByIdentifier(rutEmpresa);
+        if (!client) return res.status(404).json({ error: 'Cliente no encontrado.' });
+        const targetClientId = client.id;
+        const targetClientData = client.data;
 
         const movRef = db.collection(`clientes/${targetClientId}/movimientos`).doc(movimientoId);
         const movDoc = await movRef.get();
         if (!movDoc.exists) return res.status(404).json({ error: 'Movimiento no encontrado.' });
+
+        const periodoMov = accounting.periodoFromDate(movDoc.data().fecha);
+        await assertClientPeriodOpen(targetClientId, periodoMov);
 
         let cuenta = null;
         if (cuentaId) {
@@ -1492,44 +3678,8 @@ app.post('/api/manual-reconciliation', async (req, res) => {
 
         res.json({ success: true });
     } catch(e) {
-        console.error(e);
-        res.status(500).json({ error: e.message });
-    }
-});
-
-// POST /api/test-invoice (Solo para pruebas de conciliación)
-app.post('/api/test-invoice', async (req, res) => {
-    try {
-        const { rutEmpresa, tipo, folio, nombre, monto } = req.body;
-        if (!rutEmpresa || !monto) return res.status(400).json({ error: 'Faltan datos' });
-        
-        // Encontrar cliente por RUT
-        const clientesSnap = await db.collection('clientes').get();
-        let targetClientId = null;
-        clientesSnap.forEach(doc => {
-            if (doc.data().rut === rutEmpresa || doc.id === rutEmpresa) targetClientId = doc.id;
-        });
-        if (!targetClientId) return res.status(404).json({ error: 'Cliente no encontrado.' });
-
-        const factura = {
-            tipo: tipo === 'venta' ? 'Fac. Venta' : 'Fac. Compra',
-            folio: folio || String(Math.floor(Math.random() * 10000)),
-            rut_contraparte: '11.111.111-1',
-            razon_social_contraparte: nombre || 'Empresa de Prueba',
-            monto_total: Number(monto),
-            estado: 'PENDIENTE',
-            mes: '2026-06',
-            fecha: new Date().toISOString().split('T')[0]
-        };
-
-        const newDoc = await db.collection(`clientes/${targetClientId}/facturas`).add(factura);
-        
-        // Llamar a rollup
-        if (recalcularResumen) await recalcularResumen(db, targetClientId);
-
-        res.json({ success: true, id: newDoc.id });
-    } catch (e) {
-        res.status(500).json({ error: e.message });
+        console.error('Error en conciliación manual:', errorSanitizer.sanitizeForLog(e));
+        res.status(e.status || 500).json({ success: false, error: e.message, details: e.details || {} });
     }
 });
 
@@ -1563,11 +3713,105 @@ app.get('/api/movimientos-cartola', async (req, res) => {
     }
 });
 // GET /api/get-vencimientos-globales — lista vencimientos desde Firestore
+// POST /api/admin/asientos/sincronizar-dtes - crea una sola vez los asientos DTE faltantes
+app.post('/api/admin/asientos/sincronizar-dtes', async (req, res) => {
+    try {
+        if (!req.isAdmin) return res.status(403).json({ success: false, error: 'Solo el contador puede sincronizar DTE.' });
+        if (!db) return res.status(503).json({ success: false, error: 'Firestore no está disponible.' });
+
+        const { rutCliente, periodo } = req.body || {};
+        if (!rutCliente || !periodo) {
+            return res.status(400).json({ success: false, error: 'Se requiere cliente y período.' });
+        }
+
+        const client = await findClientByIdentifier(rutCliente);
+        if (!client) return res.status(404).json({ success: false, error: 'Cliente no encontrado.' });
+
+        const periodoSeleccionado = accounting.normalizePeriodo(periodo);
+        await assertClientPeriodOpen(client.id, periodoSeleccionado);
+        const [facturasSnapshot, asientosSnapshot] = await Promise.all([
+            db.collection(`clientes/${client.id}/facturas`).get(),
+            db.collection(`clientes/${client.id}/asientos`).where('origen', '==', 'DTE').get()
+        ]);
+        const asientos = asientosSnapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+        const cuentasActivas = await accounting.loadAccounts(db);
+        const pendientes = [];
+        const errores = [];
+        const clavesVistas = new Set();
+        let omitidos = 0;
+
+        for (const facturaDoc of facturasSnapshot.docs) {
+            const factura = accounting.normalizeDte(facturaDoc.data());
+            if (!['VENTA', 'COMPRA'].includes(factura.TIPO)) continue;
+
+            const periodoFactura = accounting.normalizePeriodo(
+                factura['MES_AÑO'] || accounting.periodoFromDate(factura.FECHA)
+            );
+            if (periodoFactura !== periodoSeleccionado) continue;
+
+            const key = accounting.invoiceKey(factura, periodoFactura);
+            if (!key) {
+                errores.push({ facturaId: facturaDoc.id, error: 'No se pudo determinar la clave del DTE.' });
+                continue;
+            }
+            if (clavesVistas.has(key) || accounting.findInvoiceAsiento(asientos, facturaDoc.id, key)) {
+                clavesVistas.add(key);
+                omitidos++;
+                continue;
+            }
+            clavesVistas.add(key);
+
+            const asientoResult = accounting.buildInvoiceAsiento({
+                clienteId: client.id,
+                cliente: client.data,
+                factura: { ...factura, _firestoreId: facturaDoc.id },
+                periodo: periodoFactura,
+                accounts: cuentasActivas
+            });
+            if (!asientoResult.success) {
+                errores.push({ facturaId: facturaDoc.id, error: asientoResult.error });
+                continue;
+            }
+
+            const asientoId = accounting.dteDocumentId(key);
+            pendientes.push({
+                ref: db.collection(`clientes/${client.id}/asientos`).doc(asientoId),
+                data: { ...asientoResult.value, numero: asientoId }
+            });
+        }
+
+        if (errores.length > 0) {
+            return res.status(422).json({
+                success: false,
+                error: 'Hay DTE que no se pueden contabilizar; no se guardó ningún asiento.',
+                details: errores
+            });
+        }
+
+        for (let offset = 0; offset < pendientes.length; offset += 450) {
+            const batch = db.batch();
+            pendientes.slice(offset, offset + 450).forEach(item => batch.set(item.ref, item.data));
+            await batch.commit();
+        }
+
+        res.json({
+            success: true,
+            contabilizados: pendientes.length,
+            omitidos,
+            periodo: periodoSeleccionado
+        });
+    } catch (error) {
+        console.error('Error sincronizando asientos DTE:', error);
+        res.status(error.status || 500).json({ success: false, error: error.message || 'Error interno del servidor.', details: error.details || {} });
+    }
+});
+
 // GET /api/asientos - lista asientos contables validados por cliente y periodo opcional
 app.get('/api/asientos', async (req, res) => {
     try {
         const { rutCliente, periodo } = req.query;
         if (!rutCliente) return res.status(400).json({ error: 'Falta rutCliente.' });
+        if (!db) return res.status(503).json({ success: false, error: 'Firestore no está disponible.' });
 
         const clientesSnap = await db.collection('clientes').get();
         let targetClientId = null;
@@ -1602,6 +3846,397 @@ app.get('/api/get-vencimientos-globales', async (req, res) => {
     }
 });
 
+app.get('/api/alertas-globales', async (req, res) => {
+    if (!db) return res.status(503).json({ success: false, error: 'Firestore no disponible.' });
+    try {
+        const snapshot = await db.collection('alertas').where('resuelta', '==', false).get();
+        const clientsSnapshot = await db.collection('clientes').get();
+        const existingClientIds = new Set();
+        clientsSnapshot.forEach(doc => {
+            existingClientIds.add(doc.id);
+            if (doc.data().rut) existingClientIds.add(String(doc.data().rut));
+        });
+        const data = snapshot.docs
+            .map(doc => {
+                const raw = doc.data();
+                return {
+                    id: doc.id,
+                    ...raw,
+                    creadaEn: documentClassification.serializeTimestamp(raw.creadaEn) || raw.fecha || null
+                };
+            })
+            .filter(alerta => existingClientIds.has(String(alerta.clienteId || '')))
+            .sort((a, b) => new Date(b.creadaEn || 0) - new Date(a.creadaEn || 0));
+
+        const clientsByType = {
+            tesoreria: new Set(),
+            impuestos: new Set(),
+            remuneraciones: new Set(),
+            documentos: new Set(),
+            reportes: new Set(),
+            solicitud: new Set()
+        };
+        data.forEach(alerta => {
+            const clients = clientsByType[alerta.tipo];
+            if (clients && alerta.clienteId) clients.add(String(alerta.clienteId));
+        });
+        const summary = Object.fromEntries(
+            Object.entries(clientsByType).map(([type, clients]) => [type, clients.size])
+        );
+        res.json({ success: true, data, summary });
+    } catch (error) {
+        console.error('Error fetching global alerts:', error);
+        res.status(500).json({ success: false, error: 'No se pudieron cargar alertas.' });
+    }
+});
+
+// POST /api/admin/alertas/:alertaId/estado — actualiza estado de una alerta, adjunta documento opcional y sincroniza con solicitud del cliente
+app.post('/api/admin/alertas/:alertaId/estado', async (req, res) => {
+    try {
+        if (!req.isAdmin) {
+            return res.status(403).json({ success: false, error: 'Solo el contador puede gestionar alertas.' });
+        }
+        if (!db) return res.status(503).json({ success: false, error: 'Firestore no disponible.' });
+
+        const { alertaId } = req.params;
+        const { estado = 'resuelta', leida, respuestaContador = '', adjunto = null } = req.body || {};
+        const alertRef = db.collection('alertas').doc(alertaId);
+        const alertSnap = await alertRef.get();
+        if (!alertSnap.exists) {
+            return res.status(404).json({ success: false, error: 'Alerta no encontrada.' });
+        }
+
+        const alertData = alertSnap.data();
+        const normalizedEstado = clientActivity.ALLOWED_REQUEST_STATES.includes(estado) ? estado : 'resuelta';
+        const isResolved = normalizedEstado === 'resuelta';
+        const cleanReply = String(respuestaContador || '').trim();
+
+        let documentoRespuestaId = alertData.documentoRespuestaId || null;
+        let documentoRespuestaNombre = alertData.documentoRespuestaNombre || null;
+
+        const batch = db.batch();
+
+        if (adjunto && adjunto.fileBase64 && adjunto.filename && alertData.clienteId) {
+            const validated = fileSecurity.validateUploadedFile({
+                fileBase64: adjunto.fileBase64,
+                filename: adjunto.filename,
+                mimeType: adjunto.mimeType
+            });
+            if (!validated.success) {
+                return res.status(validated.status || 415).json({ success: false, error: validated.error });
+            }
+
+            const client = await findClientByIdentifier(alertData.clienteId);
+            const targetClientId = client ? client.id : String(alertData.clienteId);
+            const clienteNombre = (client && (client.data.razonSocial || client.data.nombre)) || alertData.clienteNombre || targetClientId;
+            const paths = fileSecurity.buildCanonicalStoragePaths({
+                clienteId: targetClientId,
+                periodo: alertData.periodo || null,
+                modulo: 'solicitudes',
+                sanitizedFilename: validated.value.sanitizedFilename
+            });
+
+            const persisted = await persistDocumentBinary({ validated, paths, clienteId: targetClientId });
+
+            const docRef = db.collection(`clientes/${targetClientId}/documentos`).doc();
+            const clasificacionMap = {
+                reportes: 'TRIBUTARIO',
+                impuestos: 'TRIBUTARIO',
+                remuneraciones: 'REMUNERACIONES',
+                tesoreria: 'CARTOLA',
+                documentos: 'RESPALDO'
+            };
+            const docData = {
+                id: docRef.id,
+                clienteId: targetClientId,
+                clienteNombre,
+                periodo: paths.periodo,
+                modulo: paths.modulo,
+                storageProvider: persisted.storageProvider,
+                driveFileId: persisted.driveFileId,
+                storagePath: persisted.storagePath,
+                nombreArchivo: validated.value.sanitizedFilename,
+                nombreArchivoLocal: persisted.nombreArchivoLocal,
+                contenidoHash: validated.value.contenidoHash,
+                tamanoBytes: validated.value.tamanoBytes,
+                subidoPor: 'contador',
+                estado: 'clasificado',
+                estadoRevision: 'aprobado',
+                clasificacion: clasificacionMap[alertData.tipo] || 'RESPALDO',
+                observacion: cleanReply || `Entregable adjunto en respuesta a: ${alertData.titulo || 'solicitud de cliente'}.`,
+                solicitudId: alertData.solicitudId || null,
+                alertaId,
+                clasificadoPor: (req.authUser && req.authUser.email) || 'contador',
+                clasificadoEn: FieldValue.serverTimestamp(),
+                fechaSubida: FieldValue.serverTimestamp(),
+                mimeType: validated.value.mimeType
+            };
+
+            batch.set(docRef, docData);
+            batch.set(db.collection('documentosGlobales').doc(docRef.id), docData);
+            documentoRespuestaId = docRef.id;
+            documentoRespuestaNombre = validated.value.sanitizedFilename;
+        }
+
+        const finalReply = cleanReply || (documentoRespuestaNombre ? `Documento adjuntado: ${documentoRespuestaNombre}` : '');
+
+        const patch = {
+            estado: normalizedEstado,
+            leida: leida !== undefined ? Boolean(leida) : true,
+            resuelta: isResolved,
+            ...(finalReply ? { respuestaContador: finalReply } : {}),
+            ...(documentoRespuestaId ? { documentoRespuestaId, documentoRespuestaNombre } : {}),
+            actualizadaEn: FieldValue.serverTimestamp(),
+            ...(isResolved ? { resueltaEn: FieldValue.serverTimestamp(), resueltaPor: (req.authUser && req.authUser.email) || 'contador' } : {})
+        };
+
+        batch.set(alertRef, patch, { merge: true });
+
+        if (alertData.solicitudId) {
+            const reqPatch = {
+                estado: normalizedEstado,
+                ...(finalReply ? { respuestaContador: finalReply } : {}),
+                ...(documentoRespuestaId ? { documentoRespuestaId, documentoRespuestaNombre } : {}),
+                actualizadaEn: FieldValue.serverTimestamp()
+            };
+            batch.set(db.collection('solicitudesGlobales').doc(alertData.solicitudId), reqPatch, { merge: true });
+            if (alertData.clienteId) {
+                batch.set(db.collection(`clientes/${alertData.clienteId}/solicitudes`).doc(alertData.solicitudId), reqPatch, { merge: true });
+            }
+        }
+        await batch.commit();
+
+        if (alertData.clienteId && (finalReply || documentoRespuestaId || alertData.solicitudId)) {
+            await emitClientNotification(alertData.clienteId, {
+                tipo: alertData.tipo || 'solicitud',
+                severidad: isResolved ? 'media' : 'baja',
+                titulo: isResolved
+                    ? `Solicitud resuelta: ${alertData.titulo || 'Actualización del contador'}`
+                    : `Avance en tu solicitud: ${alertData.titulo || 'En proceso'}`,
+                mensaje: finalReply || (isResolved ? 'Tu solicitud fue marcada como resuelta por el contador.' : 'El contador está trabajando en tu solicitud.'),
+                destinoVista: alertData.solicitudId ? 'view-solicitudes' : (documentoRespuestaId ? 'view-documentos' : 'view-dashboard'),
+                documentoId: documentoRespuestaId,
+                documentoNombre: documentoRespuestaNombre,
+                solicitudId: alertData.solicitudId || null
+            });
+        }
+
+        res.json({
+            success: true,
+            alertaId,
+            estado: normalizedEstado,
+            resuelta: isResolved,
+            documentoRespuestaId,
+            documentoRespuestaNombre,
+            message: documentoRespuestaId
+                ? (isResolved ? 'Solicitud resuelta y documento enviado al cliente.' : 'Documento enviado al cliente y solicitud marcada en proceso.')
+                : (isResolved ? 'Alerta resuelta.' : 'Estado de alerta actualizado.')
+        });
+    } catch (error) {
+        console.error('Error actualizando alerta:', error);
+        res.status(500).json({ success: false, error: error.message });
+    }
+});
+
+// GET /api/cliente/notificaciones — lista notificaciones del contador y vencimientos pendientes para el cliente
+app.get('/api/cliente/notificaciones', async (req, res) => {
+    try {
+        if (!db) return res.status(503).json({ success: false, error: 'Firestore no disponible.' });
+        if (!req.clientId) return res.status(403).json({ success: false, error: 'Cliente no autenticado.' });
+
+        const [notifSnap, vencSnap] = await Promise.all([
+            db.collection(`clientes/${req.clientId}/notificaciones`).get(),
+            db.collection(`clientes/${req.clientId}/vencimientos`).get()
+        ]);
+
+        const items = notifSnap.docs.map(doc => {
+            const d = doc.data();
+            return {
+                id: doc.id,
+                ...d,
+                creadaEn: documentClassification.serializeTimestamp(d.creadaEn) || d.fecha || null
+            };
+        });
+
+        const now = Date.now();
+        vencSnap.forEach(doc => {
+            const v = doc.data();
+            if (v.estado !== 'pendiente' || !v.fecha) return;
+            const dueMs = new Date(v.fecha).getTime();
+            if (!Number.isFinite(dueMs)) return;
+            const daysDiff = Math.ceil((dueMs - now) / (1000 * 60 * 60 * 24));
+            if (daysDiff <= 10) {
+                items.push({
+                    id: `venc_${doc.id}`,
+                    esVencimiento: true,
+                    tipo: v.tipo === 'cotizaciones' ? 'remuneraciones' : 'impuestos',
+                    severidad: daysDiff <= 3 ? 'alta' : 'media',
+                    titulo: v.tipo === 'cotizaciones'
+                        ? `Vencimiento cotizaciones (${v.periodo || ''})`
+                        : `Vencimiento F29 (${v.periodo || ''})`,
+                    mensaje: daysDiff < 0
+                        ? `Venció hace ${Math.abs(daysDiff)} día(s). Revisa con tu contador.`
+                        : `Vence en ${daysDiff} día(s) (${new Date(dueMs).toLocaleDateString('es-CL')}).`,
+                    destinoVista: v.tipo === 'cotizaciones' ? 'view-remuneraciones' : 'view-impuestos',
+                    leida: false,
+                    creadaEn: new Date(dueMs).toISOString()
+                });
+            }
+        });
+
+        items.sort((a, b) => new Date(b.creadaEn || 0) - new Date(a.creadaEn || 0));
+        const noLeidas = items.filter(item => item.leida !== true).length;
+
+        res.json({ success: true, data: items, noLeidas });
+    } catch (error) {
+        console.error('Error obteniendo notificaciones del cliente:', error);
+        res.status(500).json({ success: false, error: error.message });
+    }
+});
+
+// POST /api/cliente/notificaciones/leer-todas — marca todas las notificaciones del cliente como leídas
+app.post('/api/cliente/notificaciones/leer-todas', async (req, res) => {
+    try {
+        if (!db) return res.status(503).json({ success: false, error: 'Firestore no disponible.' });
+        if (!req.clientId) return res.status(403).json({ success: false, error: 'Cliente no autenticado.' });
+
+        const snap = await db.collection(`clientes/${req.clientId}/notificaciones`).where('leida', '==', false).get();
+        if (!snap.empty) {
+            const batch = db.batch();
+            snap.forEach(doc => batch.set(doc.ref, { leida: true, leidaEn: FieldValue.serverTimestamp() }, { merge: true }));
+            await batch.commit();
+        }
+        res.json({ success: true, marcadas: snap.size });
+    } catch (error) {
+        console.error('Error marcando notificaciones como leídas:', error);
+        res.status(500).json({ success: false, error: error.message });
+    }
+});
+
+// POST /api/cliente/notificaciones/:notificacionId/leer — marca una notificación del cliente como leída
+app.post('/api/cliente/notificaciones/:notificacionId/leer', async (req, res) => {
+    try {
+        if (!db) return res.status(503).json({ success: false, error: 'Firestore no disponible.' });
+        if (!req.clientId) return res.status(403).json({ success: false, error: 'Cliente no autenticado.' });
+
+        const { notificacionId } = req.params;
+        if (String(notificacionId).startsWith('venc_')) {
+            return res.json({ success: true });
+        }
+        const ref = db.collection(`clientes/${req.clientId}/notificaciones`).doc(notificacionId);
+        await ref.set({ leida: true, leidaEn: FieldValue.serverTimestamp() }, { merge: true });
+        res.json({ success: true });
+    } catch (error) {
+        console.error('Error marcando notificación como leída:', error);
+        res.status(500).json({ success: false, error: error.message });
+    }
+});
+
+// GET /api/cliente/trabajadores — lista trabajadores del cliente autenticado (activos y pendientes de validación)
+app.get('/api/cliente/trabajadores', async (req, res) => {
+    try {
+        if (!db) return res.status(503).json({ success: false, error: 'Firestore no disponible.' });
+        if (!req.clientId) return res.status(403).json({ success: false, error: 'Cliente no autenticado.' });
+
+        const snap = await db.collection(`clientes/${req.clientId}/trabajadores`).get();
+        const data = snap.docs.map(doc => {
+            const d = doc.data();
+            return {
+                id: doc.id,
+                ...d,
+                estadoValidacion: d.estadoValidacion || (d.ACTIVO === false ? 'pendiente_validacion' : 'aprobado')
+            };
+        });
+        res.json({ success: true, data });
+    } catch (error) {
+        console.error('Error obteniendo trabajadores del cliente:', error);
+        res.status(500).json({ success: false, error: error.message });
+    }
+});
+
+// GET /api/cliente/solicitudes — lista solicitudes y avisos del cliente autenticado
+app.get('/api/cliente/solicitudes', async (req, res) => {
+    try {
+        if (!db) return res.status(503).json({ success: false, error: 'Firestore no disponible.' });
+        if (!req.clientId) return res.status(403).json({ success: false, error: 'Cliente no autenticado.' });
+
+        const snap = await db.collection(`clientes/${req.clientId}/solicitudes`).get();
+        const data = snap.docs
+            .map(doc => {
+                const d = doc.data();
+                return {
+                    id: doc.id,
+                    ...d,
+                    creadaEn: documentClassification.serializeTimestamp(d.creadaEn) || d.fecha || null,
+                    actualizadaEn: documentClassification.serializeTimestamp(d.actualizadaEn)
+                };
+            })
+            .sort((a, b) => new Date(b.creadaEn || 0) - new Date(a.creadaEn || 0));
+
+        res.json({ success: true, data });
+    } catch (error) {
+        console.error('Error obteniendo solicitudes del cliente:', error);
+        res.status(500).json({ success: false, error: error.message });
+    }
+});
+
+// POST /api/cliente/solicitudes — crea una solicitud transversal (reportes, facturas, F29, remuneraciones, etc.) y dispara alerta inmediata
+app.post('/api/cliente/solicitudes', async (req, res) => {
+    try {
+        if (!db) return res.status(503).json({ success: false, error: 'Firestore no disponible.' });
+        if (!req.clientId) return res.status(403).json({ success: false, error: 'Cliente no autenticado.' });
+
+        const clienteNombre = (req.clientData && (req.clientData.razonSocial || req.clientData.nombre)) || req.clientId;
+        const reqResult = clientActivity.buildClientRequest({
+            clienteId: req.clientId,
+            clienteNombre,
+            categoria: req.body.categoria,
+            asunto: req.body.asunto,
+            detalle: req.body.detalle,
+            prioridad: req.body.prioridad,
+            periodo: req.body.periodo
+        });
+        if (!reqResult.success) {
+            return res.status(400).json({ success: false, error: reqResult.error });
+        }
+
+        const solicitudRef = db.collection(`clientes/${req.clientId}/solicitudes`).doc();
+        const solicitudData = {
+            id: solicitudRef.id,
+            ...reqResult.value,
+            fecha: new Date().toISOString(),
+            creadaEn: FieldValue.serverTimestamp(),
+            actualizadaEn: FieldValue.serverTimestamp()
+        };
+
+        const batch = db.batch();
+        batch.set(solicitudRef, solicitudData);
+        batch.set(db.collection('solicitudesGlobales').doc(solicitudRef.id), solicitudData);
+        await batch.commit();
+
+        await emitClientAlert({
+            clienteId: req.clientId,
+            clienteNombre,
+            tipo: reqResult.value.tipoAlerta,
+            severidad: reqResult.value.prioridad === 'alta' ? 'alta' : 'media',
+            titulo: `Solicitud (${reqResult.value.categoria}): ${reqResult.value.asunto}`,
+            mensaje: reqResult.value.detalle,
+            destinoVista: reqResult.value.destinoVista,
+            solicitudId: solicitudRef.id,
+            periodo: reqResult.value.periodo
+        });
+
+        res.json({
+            success: true,
+            solicitudId: solicitudRef.id,
+            message: 'Solicitud enviada al contador. Recibirás respuesta aquí mismo.'
+        });
+    } catch (error) {
+        console.error('Error creando solicitud del cliente:', error);
+        res.status(500).json({ success: false, error: error.message });
+    }
+});
+
 // GET /api/get-maestro — lista maestro de cuentas desde Firestore
 app.get('/api/get-maestro', async (req, res) => {
     try {
@@ -1614,82 +4249,199 @@ app.get('/api/get-maestro', async (req, res) => {
     }
 });
 
-// POST /api/cliente/guardar-trabajador — endpoint del cliente para agregar trabajador
+// POST /api/cliente/guardar-trabajador — solicitud de alta de trabajador desde portal cliente (requiere validación del contador)
 app.post('/api/cliente/guardar-trabajador', async (req, res) => {
-    const authHeader = req.headers.authorization;
-    if (!authHeader || !authHeader.startsWith('Bearer ')) {
-        return res.status(401).json({ success: false, error: 'No token provided' });
+    let decodedToken = req.authUser;
+    if (!decodedToken) {
+        const authHeader = req.headers.authorization || '';
+        const idToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+        if (!idToken) {
+            return res.status(401).json({ success: false, code: 'SESSION_REQUIRED', error: 'Debes iniciar sesión para continuar.' });
+        }
+        try {
+            decodedToken = await getAuth().verifyIdToken(idToken);
+        } catch (authErr) {
+            console.error('Error validando sesión en guardar-trabajador:', errorSanitizer.sanitizeForLog(authErr));
+            return res.status(401).json({ success: false, code: 'SESSION_EXPIRED', error: errorSanitizer.DEFAULT_SESSION_EXPIRED_MESSAGE });
+        }
     }
-    const idToken = authHeader.split('Bearer ')[1];
     
     try {
-        const decodedToken = await getAuth().verifyIdToken(idToken);
-        const { rut_empresa, rut_trabajador, nombre, fecha_contrato, tipo_contrato, sueldo_base, afp, salud, plan_uf, cargas } = req.body;
+        const { rut_trabajador, rutTrabajador, nombre, fecha_contrato, fechaContrato, tipo_contrato, tipoContrato, sueldo_base, sueldoBase, afp, salud, plan_uf, planUf, cargas, observaciones } = req.body;
         
-        // Find the client by their authUid to ensure they only write to their own account
         const clientesSnap = await db.collection('clientes').where('authUid', '==', decodedToken.uid).get();
         if (clientesSnap.empty) {
-            return res.status(403).json({ success: false, error: 'Unauthorized: No client found for this token' });
+            return res.status(403).json({ success: false, error: 'Esta cuenta no tiene un cliente asociado.' });
         }
         
-        const clienteId = clientesSnap.docs[0].id;
-        
-        await db.collection(`clientes/${clienteId}/trabajadores`).doc(rut_trabajador).set({
-            rut: rut_trabajador, 
-            nombres: nombre,
-            fecha_contrato: fecha_contrato || null,
-            tipo_contrato: tipo_contrato || 'Indefinido',
-            cargas: Number(cargas) || 0,
-            sueldo_base: Number(sueldo_base),
-            afp, salud, plan_uf: Number(plan_uf) || 0,
+        const clienteDoc = clientesSnap.docs[0];
+        const clienteId = clienteDoc.id;
+        const clienteNombre = clienteDoc.data().razonSocial || clienteDoc.data().nombre || clienteId;
+
+        const draftResult = clientActivity.buildWorkerDraft({
+            rutTrabajador: rut_trabajador || rutTrabajador,
+            nombre,
+            fechaContrato: fecha_contrato || fechaContrato,
+            tipoContrato: tipo_contrato || tipoContrato,
+            sueldoBase: sueldo_base ?? sueldoBase,
+            afp,
+            salud,
+            planUf: plan_uf ?? planUf,
+            cargas,
+            observaciones
+        });
+        if (!draftResult.success) {
+            return res.status(400).json({ success: false, error: draftResult.error });
+        }
+
+        const workerDocId = draftResult.value.rut;
+        const workerRef = db.collection(`clientes/${clienteId}/trabajadores`).doc(workerDocId);
+        const existingWorkerSnap = await workerRef.get();
+        if (existingWorkerSnap.exists) {
+            const existing = existingWorkerSnap.data();
+            const isAlreadyApproved = existing.ACTIVO === true || existing.estadoValidacion === 'aprobado';
+            if (isAlreadyApproved) {
+                // No sobrescribir ni desactivar un trabajador ya aprobado: crear solicitud de modificación separada
+                const reqRef = db.collection(`clientes/${clienteId}/solicitudes`).doc();
+                const reqData = {
+                    id: reqRef.id,
+                    clienteId,
+                    clienteNombre,
+                    categoria: 'remuneraciones',
+                    tipoAlerta: 'remuneraciones',
+                    destinoVista: 'view-remuneraciones',
+                    asunto: `Solicitud de modificación de trabajador ${workerDocId}`,
+                    detalle: `El cliente solicitó actualizar la ficha del trabajador activo ${draftResult.value.nombres} (${workerDocId}): Sueldo $${draftResult.value.SUELDO_BASE.toLocaleString('es-CL')}, AFP ${draftResult.value.AFP}, Salud ${draftResult.value.SALUD}, Contrato ${draftResult.value.TIPO_CONTRATO}.`,
+                    prioridad: 'media',
+                    estado: 'pendiente',
+                    trabajadorId: workerDocId,
+                    cambiosPropuestos: draftResult.value,
+                    respuestaContador: '',
+                    fecha: new Date().toISOString(),
+                    creadaEn: FieldValue.serverTimestamp(),
+                    actualizadaEn: FieldValue.serverTimestamp()
+                };
+                const batch = db.batch();
+                batch.set(reqRef, reqData);
+                batch.set(db.collection('solicitudesGlobales').doc(reqRef.id), reqData);
+                await batch.commit();
+
+                await emitClientAlert({
+                    clienteId,
+                    clienteNombre,
+                    tipo: 'remuneraciones',
+                    severidad: 'media',
+                    titulo: `Solicitud de modificación de trabajador activo: ${draftResult.value.nombres}`,
+                    mensaje: reqData.detalle,
+                    destinoVista: 'view-remuneraciones',
+                    solicitudId: reqRef.id,
+                    trabajadorId: workerDocId
+                });
+
+                return res.json({
+                    success: true,
+                    trabajadorId: workerDocId,
+                    tipoOperacion: 'solicitud_modificacion',
+                    solicitudId: reqRef.id,
+                    message: 'Este trabajador ya está activo en nómina. Se envió una solicitud de modificación al contador sin alterar su ficha vigente.'
+                });
+            }
+        }
+
+        await workerRef.set({
+            ...draftResult.value,
+            rutEmpresa: clienteId,
             actualizadoEn: FieldValue.serverTimestamp()
         }, { merge: true });
+
+        await emitClientAlert({
+            clienteId,
+            clienteNombre,
+            tipo: 'remuneraciones',
+            severidad: 'alta',
+            titulo: `Solicitud alta de trabajador: ${draftResult.value.nombres}`,
+            mensaje: `RUT ${workerDocId} · Sueldo base $${draftResult.value.SUELDO_BASE.toLocaleString('es-CL')} (${draftResult.value.AFP} / ${draftResult.value.SALUD}). Pendiente de validación en Remuneraciones.`,
+            destinoVista: 'view-remuneraciones',
+            trabajadorId: workerDocId
+        });
         
-        res.json({ success: true });
+        res.json({
+            success: true,
+            trabajadorId: workerDocId,
+            estadoValidacion: 'pendiente_validacion',
+            message: 'Solicitud de trabajador enviada al contador para validación.'
+        });
     } catch (e) {
         console.error('Error saving worker for client:', e);
         res.status(500).json({ success: false, error: e.message });
     }
 });
 
-// POST /api/cliente/guardar-variables — endpoint del cliente para agregar variables del mes
+// POST /api/cliente/guardar-variables — endpoint del cliente para enviar novedades/variables del mes y alertar al contador
 app.post('/api/cliente/guardar-variables', async (req, res) => {
-    const authHeader = req.headers.authorization;
-    if (!authHeader || !authHeader.startsWith('Bearer ')) {
-        return res.status(401).json({ success: false, error: 'No token provided' });
+    let decodedToken = req.authUser;
+    if (!decodedToken) {
+        const authHeader = req.headers.authorization || '';
+        const idToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+        if (!idToken) {
+            return res.status(401).json({ success: false, code: 'SESSION_REQUIRED', error: 'Debes iniciar sesión para continuar.' });
+        }
+        try {
+            decodedToken = await getAuth().verifyIdToken(idToken);
+        } catch (authErr) {
+            console.error('Error validando sesión en guardar-variables:', errorSanitizer.sanitizeForLog(authErr));
+            return res.status(401).json({ success: false, code: 'SESSION_EXPIRED', error: errorSanitizer.DEFAULT_SESSION_EXPIRED_MESSAGE });
+        }
     }
-    const idToken = authHeader.split('Bearer ')[1];
     
     try {
-        const decodedToken = await getAuth().verifyIdToken(idToken);
-        const { mes_ano, rows } = req.body;
+        const { mes_ano, mesAno, rows } = req.body;
         
         const clientesSnap = await db.collection('clientes').where('authUid', '==', decodedToken.uid).get();
         if (clientesSnap.empty) {
-            return res.status(403).json({ success: false, error: 'Unauthorized: No client found for this token' });
+            return res.status(403).json({ success: false, error: 'Esta cuenta no tiene un cliente asociado.' });
         }
         
-        const clienteId = clientesSnap.docs[0].id;
-        
+        const clienteDoc = clientesSnap.docs[0];
+        const clienteId = clienteDoc.id;
+        const clienteNombre = clienteDoc.data().razonSocial || clienteDoc.data().nombre || clienteId;
+
+        const payloadResult = clientActivity.buildMonthlyVariablesPayload({
+            mesAno: mes_ano || mesAno,
+            rows
+        });
+        if (!payloadResult.success) {
+            return res.status(400).json({ success: false, error: payloadResult.error });
+        }
+
+        const periodo = payloadResult.value.mesAno;
         const batch = db.batch();
-        for (const row of rows) {
-            // Guardar variables en la subcoleccion del trabajador o a nivel de liquidaciones?
-            // El backend actual busca las variables al calcular.
-            // Para simplificar y seguir el modelo de variables, las guardaremos en `clientes/{clienteId}/variables/{mes_ano}_{rut_trabajador}`
-            const varRef = db.collection(`clientes/${clienteId}/variables`).doc(`${mes_ano}_${row.rut_trabajador}`);
+        for (const row of payloadResult.value.rows) {
+            const varRef = db.collection(`clientes/${clienteId}/variables`).doc(`${periodo}_${row.rut_trabajador}`);
             batch.set(varRef, {
-                rut_trabajador: row.rut_trabajador,
-                mes_ano: mes_ano,
-                ausencias: row.ausencias,
-                horas_extras: row.horas_extras,
-                bonos: row.bonos,
-                anticipos: row.anticipos,
+                ...row,
                 actualizadoEn: FieldValue.serverTimestamp()
             }, { merge: true });
         }
         await batch.commit();
+
+        await emitClientAlert({
+            clienteId,
+            clienteNombre,
+            tipo: 'remuneraciones',
+            severidad: 'media',
+            titulo: `Variables de nómina enviadas (${periodo})`,
+            mensaje: `El cliente informó novedades del mes ${periodo} para ${payloadResult.value.rows.length} trabajador(es).`,
+            destinoVista: 'view-remuneraciones',
+            periodo
+        });
         
-        res.json({ success: true });
+        res.json({
+            success: true,
+            periodo,
+            cantidad: payloadResult.value.rows.length,
+            message: `Novedades de nómina para ${periodo} enviadas al contador.`
+        });
     } catch (e) {
         console.error('Error saving variables for client:', e);
         res.status(500).json({ success: false, error: e.message });
@@ -1698,262 +4450,655 @@ app.post('/api/cliente/guardar-variables', async (req, res) => {
 
 // POST /api/documentos/upload — sube documento y guarda localmente
 app.post('/api/documentos/upload', async (req, res) => {
-    const authHeader = req.headers.authorization;
-    if (!authHeader || !authHeader.startsWith('Bearer ')) {
-        return res.status(401).json({ success: false, error: 'No token provided' });
+    let decodedToken = req.authUser;
+    if (!decodedToken) {
+        const authHeader = req.headers.authorization || '';
+        const idToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+        if (!idToken) {
+            return res.status(401).json({ success: false, code: 'SESSION_REQUIRED', error: 'Debes iniciar sesión para continuar.' });
+        }
+        try {
+            decodedToken = await getAuth().verifyIdToken(idToken);
+        } catch (authErr) {
+            console.error('Error validando sesión en documentos/upload:', errorSanitizer.sanitizeForLog(authErr));
+            return res.status(401).json({ success: false, code: 'SESSION_EXPIRED', error: errorSanitizer.DEFAULT_SESSION_EXPIRED_MESSAGE });
+        }
     }
-    const idToken = authHeader.split('Bearer ')[1];
     
     try {
-        const decodedToken = await getAuth().verifyIdToken(idToken);
-        const { fileBase64, filename, mimeType } = req.body;
-        
+        if (!db) {
+            return res.status(503).json({
+                success: false,
+                code: 'SERVICE_UNAVAILABLE',
+                error: 'El servicio de datos no está disponible temporalmente.',
+                retryable: true
+            });
+        }
+
+        const { fileBase64, filename, mimeType, periodo, modulo, categoria, tipoDocumento, idempotencyKey: bodyIdemKey } = req.body || {};
+
+        const uploadPolicy = fileSecurity.resolveDocumentUploadPolicy(process.env);
+        const validated = fileSecurity.validateUploadedFile({
+            fileBase64,
+            filename,
+            mimeType,
+            maxBytes: uploadPolicy.maxBytes,
+            allowedExtensions: uploadPolicy.allowedExtensions
+        });
+        if (!validated.success) {
+            return res.status(validated.status || 415).json({
+                success: false,
+                code: validated.code || 'INVALID_FILE',
+                error: validated.error,
+                estadoConciliacion: 'sin_cambios',
+                retryable: false
+            });
+        }
+
         const clientesSnap = await db.collection('clientes').where('authUid', '==', decodedToken.uid).get();
         if (clientesSnap.empty) {
-            return res.status(403).json({ success: false, error: 'Unauthorized: No client found' });
+            return res.status(403).json({ success: false, code: 'ACCESS_DENIED', error: 'Esta cuenta no tiene un cliente asociado.' });
         }
-        
+
         const clienteDoc = clientesSnap.docs[0];
-        // Sanitizar clienteId por seguridad
-        const clienteId = clienteDoc.id.replace(/[^a-zA-Z0-9]/g, '');
+        const clienteId = clienteDoc.id;
         const clienteNombre = clienteDoc.data().razonSocial || 'Cliente';
-        
-        // Sanitizar nombre de archivo para evitar Path Traversal
-        const sanitizedFilename = (filename || 'documento').replace(/[^a-zA-Z0-9.\-_]/g, '_');
-        
-        // Decodificar Base64
-        const base64Data = fileBase64.replace(/^data:([A-Za-z-+/]+);base64,/, '');
-        const buffer = Buffer.from(base64Data, 'base64');
-        
-        // Guardar localmente
-        const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1E9);
-        const folderPath = path.join(__dirname, 'uploads', 'clientes', clienteId, 'documentos');
-        
-        // Crear carpetas si no existen
-        if (!fs.existsSync(folderPath)) {
-            fs.mkdirSync(folderPath, { recursive: true });
-        }
-        
-        const storagePath = `uploads/clientes/${clienteId}/documentos/${uniqueSuffix}_${sanitizedFilename}`;
-        const absolutePath = path.join(__dirname, storagePath);
-        
-        console.log("=== DEBUG UPLOAD ===");
-        console.log("filename:", filename);
-        console.log("sanitizedFilename:", sanitizedFilename);
-        console.log("storagePath:", storagePath);
-        console.log("absolutePath:", absolutePath);
-        
-        fs.writeFileSync(absolutePath, buffer);
-        
-        // Guardar en Firestore (colección cliente y colección global)
+
+        const safeSubfolder = driveStorageAdapter.resolveDocumentSubfolder({ categoria, tipoDocumento, modulo });
+        const paths = fileSecurity.buildCanonicalStoragePaths({
+            clienteId,
+            periodo,
+            modulo: safeSubfolder,
+            sanitizedFilename: validated.value.sanitizedFilename
+        });
+
+        await assertClientPeriodOpen(clienteId, paths.periodo);
+
+        // Detectar posibles duplicados ANTES de subir el binario para fallar rápido si Firestore no responde
+        const contenidoHash = validated.value.contenidoHash;
+        const existingDocsSnap = await db.collection(`clientes/${clienteId}/documentos`).get();
+        const existingDocs = existingDocsSnap.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+        const duplicateMatch = documentClassification.findDuplicateUploadedDocument(existingDocs, {
+            contenidoHash,
+            nombreArchivo: validated.value.sanitizedFilename
+        });
+
         const docRef = db.collection(`clientes/${clienteId}/documentos`).doc();
-        const docData = {
-            id: docRef.id,
-            clienteId: clienteId,
-            clienteNombre: clienteNombre,
-            nombreArchivo: filename,
-            nombreArchivoLocal: storagePath,
-            subidoPor: 'cliente',
-            estado: 'sin_clasificar',
-            fechaSubida: FieldValue.serverTimestamp(),
-            mimeType: mimeType || ''
-        };
-        
-        const batch = db.batch();
-        batch.set(docRef, docData);
-        batch.set(db.collection('documentosGlobales').doc(docRef.id), docData);
-        await batch.commit();
-        
-        res.json({ success: true, docId: docRef.id });
+        const idempotencyKey = req.headers['x-idempotency-key'] || bodyIdemKey || '';
+
+        const uploadOutcome = await documentUploadCoordinator.executeUpload({
+            clienteId,
+            periodo: paths.periodo,
+            modulo: paths.modulo,
+            contenidoHash,
+            nombreArchivo: validated.value.sanitizedFilename,
+            tamanoBytes: validated.value.tamanoBytes,
+            origen: 'cliente_documentos_upload',
+            idempotencyKey,
+            expectedDocId: docRef.id,
+            persistBinary: () => persistDocumentBinary({ validated, paths, clienteId, categoria, tipoDocumento }),
+            persistMetadata: async (persisted) => {
+                const docData = {
+                    id: docRef.id,
+                    clienteId,
+                    clienteNombre,
+                    periodo: paths.periodo,
+                    modulo: paths.modulo,
+                    subcarpeta: persisted.subfolder || paths.modulo,
+                    categoria: persisted.subfolder || paths.modulo,
+                    storageProvider: persisted.storageProvider,
+                    driveFileId: persisted.driveFileId,
+                    storagePath: persisted.storagePath,
+                    nombreArchivo: validated.value.sanitizedFilename,
+                    nombreArchivoLocal: persisted.nombreArchivoLocal,
+                    contenidoHash,
+                    tamanoBytes: validated.value.tamanoBytes,
+                    posibleDuplicado: Boolean(duplicateMatch),
+                    duplicadoDe: duplicateMatch ? duplicateMatch.match.id : null,
+                    duplicadoMotivo: duplicateMatch ? duplicateMatch.reason : null,
+                    subidoPor: 'cliente',
+                    estado: 'sin_clasificar',
+                    estadoRevision: 'borrador',
+                    observacion: duplicateMatch
+                        ? (duplicateMatch.reason === 'contenido_identico'
+                            ? 'Alerta automática: archivo idéntico a uno subido previamente.'
+                            : 'Alerta automática: existe otro archivo con el mismo nombre.')
+                        : '',
+                    fechaSubida: FieldValue.serverTimestamp(),
+                    mimeType: validated.value.mimeType
+                };
+
+                const batch = db.batch();
+                batch.set(docRef, docData);
+                batch.set(db.collection('documentosGlobales').doc(docRef.id), docData);
+                await batch.commit();
+
+                return {
+                    docId: docRef.id,
+                    periodo: paths.periodo,
+                    subcarpeta: persisted.subfolder || paths.modulo,
+                    posibleDuplicado: Boolean(duplicateMatch),
+                    duplicadoDe: duplicateMatch ? duplicateMatch.match.id : null
+                };
+            },
+            deleteDriveFile: (driveFileId) => driveStorageAdapter.deleteFile(driveFileId),
+            deleteLocalFile: deletePersistedLocalFile,
+            recordReconciliationIncident: recordDocumentReconciliationIncident
+        });
+
+        if (!uploadOutcome.ok) {
+            return res.status(uploadOutcome.status || 500).json({
+                success: false,
+                code: uploadOutcome.code,
+                error: uploadOutcome.error,
+                estadoConciliacion: uploadOutcome.estadoConciliacion,
+                ...(uploadOutcome.incidentId ? { incidentId: uploadOutcome.incidentId } : {}),
+                retryable: Boolean(uploadOutcome.retryable)
+            });
+        }
+
+        if (!uploadOutcome.idempotentReplay) {
+            await emitClientAlert({
+                clienteId,
+                clienteNombre,
+                tipo: 'documentos',
+                severidad: duplicateMatch ? 'alta' : 'media',
+                titulo: `Nuevo documento subido: ${validated.value.sanitizedFilename}`,
+                mensaje: duplicateMatch
+                    ? `Posible duplicado detectado (${validated.value.sanitizedFilename}). Revisar y clasificar en Bandeja Pendientes.`
+                    : `El cliente subió "${validated.value.sanitizedFilename}" para revisión y clasificación.`,
+                destinoVista: 'view-bandeja',
+                documentoId: uploadOutcome.result.docId
+            });
+        }
+
+        return res.json({
+            success: true,
+            ...uploadOutcome.result,
+            idempotentReplay: Boolean(uploadOutcome.idempotentReplay)
+        });
     } catch (e) {
-        console.error('Error uploading document:', e);
-        res.status(500).json({ success: false, error: e.message });
+        console.error('Error uploading document:', errorSanitizer.sanitizeForLog(e));
+        res.status(e.status || 500).json({
+            success: false,
+            code: e.code || 'DOCUMENT_UPLOAD_ERROR',
+            error: e.status ? e.message : 'No se pudo subir el documento en este momento.',
+            retryable: !e.status || e.status >= 500
+        });
     }
 });
 
 // POST /api/admin/documentos/upload — sube documento como contador
 app.post('/api/admin/documentos/upload', async (req, res) => {
-    const authHeader = req.headers.authorization;
-    if (!authHeader || !authHeader.startsWith('Bearer ')) {
-        return res.status(401).json({ success: false, error: 'No token provided' });
+    let decodedToken = req.authUser;
+    if (!decodedToken) {
+        const authHeader = req.headers.authorization || '';
+        const idToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+        if (!idToken) {
+            return res.status(401).json({ success: false, code: 'SESSION_REQUIRED', error: 'Debes iniciar sesión para continuar.' });
+        }
+        try {
+            decodedToken = await getAuth().verifyIdToken(idToken);
+        } catch (authErr) {
+            console.error('Error validando sesión en admin/documentos/upload:', errorSanitizer.sanitizeForLog(authErr));
+            return res.status(401).json({ success: false, code: 'SESSION_EXPIRED', error: errorSanitizer.DEFAULT_SESSION_EXPIRED_MESSAGE });
+        }
     }
-    const idToken = authHeader.split('Bearer ')[1];
     
     try {
-        const decodedToken = await getAuth().verifyIdToken(idToken);
-        
-        // Verificar que sea admin
-        const adminEmails = [
-            'sebastian@svcontabilidades.cl',
-            'admin@svcontabilidades.cl',
-            'sebastian.andres.vasquez91@gmail.com',
-            (process.env.ADMIN_EMAIL || '').trim()
-        ];
-        
-        if (!adminEmails.includes(decodedToken.email)) {
-            return res.status(403).json({ success: false, error: 'Only admin can use this endpoint' });
+        if (!isAdminUser(decodedToken)) {
+            return res.status(403).json({ success: false, error: 'No tienes permisos para realizar esta acción.' });
+        }
+
+        if (!db) {
+            return res.status(503).json({
+                success: false,
+                code: 'SERVICE_UNAVAILABLE',
+                error: 'El servicio de datos no está disponible temporalmente.',
+                retryable: true
+            });
         }
         
-        let { fileBase64, filename, mimeType, clienteId } = req.body;
-        
+        let { fileBase64, filename, mimeType, clienteId, periodo, modulo, categoria, tipoDocumento, idempotencyKey: bodyIdemKey } = req.body || {};
+
         if (!clienteId) {
-            return res.status(400).json({ success: false, error: 'clienteId is required' });
+            return res.status(400).json({
+                success: false,
+                code: 'CLIENT_REQUIRED',
+                error: 'Debes seleccionar un cliente.',
+                estadoConciliacion: 'sin_cambios',
+                retryable: false
+            });
         }
-        
+
+        const uploadPolicy = fileSecurity.resolveDocumentUploadPolicy(process.env);
+        const validated = fileSecurity.validateUploadedFile({
+            fileBase64,
+            filename,
+            mimeType,
+            maxBytes: uploadPolicy.maxBytes,
+            allowedExtensions: uploadPolicy.allowedExtensions
+        });
+        if (!validated.success) {
+            return res.status(validated.status || 415).json({
+                success: false,
+                code: validated.code || 'INVALID_FILE',
+                error: validated.error,
+                estadoConciliacion: 'sin_cambios',
+                retryable: false
+            });
+        }
+
         let clienteDoc = await db.collection('clientes').doc(clienteId).get();
         if (!clienteDoc.exists) {
             // Intenta buscar por RUT
             const clientesSnap = await db.collection('clientes').where('rut', '==', clienteId).get();
             if (clientesSnap.empty) {
-                return res.status(404).json({ success: false, error: 'Client not found' });
+                return res.status(404).json({ success: false, code: 'CLIENT_NOT_FOUND', error: 'Cliente no encontrado.' });
             }
             clienteDoc = clientesSnap.docs[0];
             clienteId = clienteDoc.id; // Actualizar al ID real del documento
         }
-        
-        // Sanitizar clienteId por seguridad
-        clienteId = clienteId.replace(/[^a-zA-Z0-9]/g, '');
+
         const clienteNombre = clienteDoc.data().razonSocial || clienteDoc.data().nombre || 'Cliente';
-        
-        // Sanitizar nombre de archivo para evitar Path Traversal
-        const sanitizedFilename = (filename || 'documento').replace(/[^a-zA-Z0-9.\-_]/g, '_');
-        
-        // Decodificar Base64
-        const base64Data = fileBase64.replace(/^data:([A-Za-z-+/]+);base64,/, '');
-        const buffer = Buffer.from(base64Data, 'base64');
-        
-        // Guardar localmente
-        const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1E9);
-        const folderPath = path.join(__dirname, 'uploads', 'clientes', clienteId, 'documentos');
-        
-        if (!fs.existsSync(folderPath)) {
-            fs.mkdirSync(folderPath, { recursive: true });
-        }
-        
-        const storagePath = `uploads/clientes/${clienteId}/documentos/${uniqueSuffix}_${sanitizedFilename}`;
-        const absolutePath = path.join(__dirname, storagePath);
-        
-        fs.writeFileSync(absolutePath, buffer);
-        
-        // Guardar en Firestore
+        const safeSubfolder = driveStorageAdapter.resolveDocumentSubfolder({ categoria, tipoDocumento, modulo });
+        const paths = fileSecurity.buildCanonicalStoragePaths({
+            clienteId,
+            periodo,
+            modulo: safeSubfolder,
+            sanitizedFilename: validated.value.sanitizedFilename
+        });
+
+        await assertClientPeriodOpen(clienteId, paths.periodo);
+
+        // Consultar duplicados ANTES de subir el binario a Drive para reducir la ventana de fallo tras subida
+        const contenidoHash = validated.value.contenidoHash;
+        const existingDocsSnap = await db.collection(`clientes/${clienteId}/documentos`).get();
+        const existingDocs = existingDocsSnap.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+        const duplicateMatch = documentClassification.findDuplicateUploadedDocument(existingDocs, {
+            contenidoHash,
+            nombreArchivo: validated.value.sanitizedFilename
+        });
+
         const docRef = db.collection(`clientes/${clienteId}/documentos`).doc();
-        const docData = {
-            id: docRef.id,
-            clienteId: clienteId,
-            clienteNombre: clienteNombre,
-            nombreArchivo: filename,
-            nombreArchivoLocal: storagePath,
-            subidoPor: 'contador',
-            estado: 'clasificado',
-            fechaSubida: FieldValue.serverTimestamp(),
-            mimeType: mimeType || ''
-        };
-        
-        const batch = db.batch();
-        batch.set(docRef, docData);
-        batch.set(db.collection('documentosGlobales').doc(docRef.id), docData);
-        await batch.commit();
-        
-        res.json({ success: true, docId: docRef.id });
+        const idempotencyKey = req.headers['x-idempotency-key'] || bodyIdemKey || '';
+
+        const uploadOutcome = await documentUploadCoordinator.executeUpload({
+            clienteId,
+            periodo: paths.periodo,
+            modulo: paths.modulo,
+            contenidoHash,
+            nombreArchivo: validated.value.sanitizedFilename,
+            tamanoBytes: validated.value.tamanoBytes,
+            origen: 'admin_documentos_upload',
+            idempotencyKey,
+            expectedDocId: docRef.id,
+            persistBinary: () => persistDocumentBinary({ validated, paths, clienteId, categoria, tipoDocumento }),
+            persistMetadata: async (persisted) => {
+                const docData = {
+                    id: docRef.id,
+                    clienteId,
+                    clienteNombre,
+                    periodo: paths.periodo,
+                    modulo: paths.modulo,
+                    subcarpeta: persisted.subfolder || paths.modulo,
+                    categoria: persisted.subfolder || paths.modulo,
+                    storageProvider: persisted.storageProvider,
+                    driveFileId: persisted.driveFileId,
+                    storagePath: persisted.storagePath,
+                    nombreArchivo: validated.value.sanitizedFilename,
+                    nombreArchivoLocal: persisted.nombreArchivoLocal,
+                    contenidoHash,
+                    tamanoBytes: validated.value.tamanoBytes,
+                    posibleDuplicado: Boolean(duplicateMatch),
+                    duplicadoDe: duplicateMatch ? duplicateMatch.match.id : null,
+                    duplicadoMotivo: duplicateMatch ? duplicateMatch.reason : null,
+                    subidoPor: 'contador',
+                    estado: 'sin_clasificar',
+                    estadoRevision: 'aprobado',
+                    observacion: duplicateMatch
+                        ? (duplicateMatch.reason === 'contenido_identico'
+                            ? 'Alerta automática: archivo idéntico a uno subido previamente.'
+                            : 'Alerta automática: existe otro archivo con el mismo nombre.')
+                        : '',
+                    fechaSubida: FieldValue.serverTimestamp(),
+                    mimeType: validated.value.mimeType
+                };
+
+                const batch = db.batch();
+                batch.set(docRef, docData);
+                batch.set(db.collection('documentosGlobales').doc(docRef.id), docData);
+                await batch.commit();
+
+                return {
+                    docId: docRef.id,
+                    periodo: paths.periodo,
+                    subcarpeta: persisted.subfolder || paths.modulo,
+                    posibleDuplicado: Boolean(duplicateMatch),
+                    duplicadoDe: duplicateMatch ? duplicateMatch.match.id : null
+                };
+            },
+            deleteDriveFile: (driveFileId) => driveStorageAdapter.deleteFile(driveFileId),
+            deleteLocalFile: deletePersistedLocalFile,
+            recordReconciliationIncident: recordDocumentReconciliationIncident
+        });
+
+        if (!uploadOutcome.ok) {
+            return res.status(uploadOutcome.status || 500).json({
+                success: false,
+                code: uploadOutcome.code,
+                error: uploadOutcome.error,
+                estadoConciliacion: uploadOutcome.estadoConciliacion,
+                ...(uploadOutcome.incidentId ? { incidentId: uploadOutcome.incidentId } : {}),
+                retryable: Boolean(uploadOutcome.retryable)
+            });
+        }
+
+        if (!uploadOutcome.idempotentReplay) {
+            await emitClientNotification(clienteId, {
+                tipo: 'documentos',
+                severidad: 'media',
+                titulo: `Nuevo documento del contador: ${validated.value.sanitizedFilename}`,
+                mensaje: 'El contador subió un archivo a tu sección Documentos.',
+                destinoVista: 'view-documentos',
+                documentoId: uploadOutcome.result.docId,
+                documentoNombre: validated.value.sanitizedFilename
+            });
+        }
+
+        return res.json({
+            success: true,
+            ...uploadOutcome.result,
+            idempotentReplay: Boolean(uploadOutcome.idempotentReplay)
+        });
     } catch (e) {
-        console.error('Error uploading admin document:', e);
-        res.status(500).json({ success: false, error: e.message });
+        console.error('Error uploading admin document:', errorSanitizer.sanitizeForLog(e));
+        res.status(e.status || 500).json({
+            success: false,
+            code: e.code || 'ADMIN_DOCUMENT_UPLOAD_ERROR',
+            error: e.status ? e.message : 'No se pudo subir el documento en este momento.',
+            retryable: !e.status || e.status >= 500
+        });
     }
 });
 
 // GET /api/documentos/ver/:documentoId — sirve el archivo físico protegido
 app.get('/api/documentos/ver/:documentoId', async (req, res) => {
-    // Permitir token vía header Authorization o query param (útil para <a> links si se llegaran a usar)
-    let idToken = null;
-    const authHeader = req.headers.authorization;
-    if (authHeader && authHeader.startsWith('Bearer ')) {
-        idToken = authHeader.split('Bearer ')[1];
-    } else if (req.query.token) {
-        idToken = req.query.token;
+    let decodedToken = req.authUser;
+    if (!decodedToken) {
+        let idToken = null;
+        const authHeader = req.headers.authorization || '';
+        if (authHeader.startsWith('Bearer ')) {
+            idToken = authHeader.slice(7).trim();
+        }
+        if (!idToken) {
+            return res.status(401).json({ success: false, code: 'SESSION_REQUIRED', error: 'Debes iniciar sesión para continuar.' });
+        }
+        try {
+            decodedToken = await getAuth().verifyIdToken(idToken);
+        } catch (authErr) {
+            console.error('Error validando sesión en documentos/ver:', errorSanitizer.sanitizeForLog(authErr));
+            return res.status(401).json({ success: false, code: 'SESSION_EXPIRED', error: errorSanitizer.DEFAULT_SESSION_EXPIRED_MESSAGE });
+        }
     }
-    
-    if (!idToken) {
-        return res.status(401).json({ success: false, error: 'No token provided' });
+
+    if (!db) {
+        return res.status(503).json({
+            success: false,
+            code: 'SERVICE_UNAVAILABLE',
+            error: 'El servicio de datos no está disponible temporalmente.'
+        });
     }
-    
+
     try {
-        const decodedToken = await getAuth().verifyIdToken(idToken);
-        const { documentoId } = req.params;
-        
-        // Obtener metadatos del documento desde documentosGlobales
-        const docSnap = await db.collection('documentosGlobales').doc(documentoId).get();
-        if (!docSnap.exists) {
-            return res.status(404).json({ success: false, error: 'Document not found' });
-        }
-        
-        const docData = docSnap.data();
-        const clienteId = docData.clienteId;
-        
-        // Autorización: ¿Es admin o el dueño del documento?
-        let isAuthorized = false;
-        const adminEmails = [
-            'sebastian@svcontabilidades.cl',
-            'admin@svcontabilidades.cl',
-            'sebastian.andres.vasquez91@gmail.com',
-            (process.env.ADMIN_EMAIL || '').trim()
-        ];
-        
-        if (adminEmails.includes(decodedToken.email)) {
-            isAuthorized = true; // Contador admin
-        } else {
-            const clientesSnap = await db.collection('clientes').where('authUid', '==', decodedToken.uid).get();
-            if (!clientesSnap.empty && clientesSnap.docs[0].id === clienteId) {
-                isAuthorized = true; // Cliente dueño del documento
+        const isAdmin = req.isAdmin === true || isAdminUser(decodedToken);
+        const access = await documentAccessControl.authorizeDocumentAccess({
+            authUser: decodedToken,
+            isAdmin,
+            resolvedClientId: req.clientId || null,
+            documentoId: req.params.documentoId,
+            resolveClientIdByUid: async (uid) => {
+                const clientesSnap = await db.collection('clientes')
+                    .where('authUid', '==', uid)
+                    .limit(1)
+                    .get();
+                return clientesSnap.empty ? null : clientesSnap.docs[0].id;
+            },
+            fetchDocumentMetadata: async (docId) => {
+                const docSnap = await db.collection('documentosGlobales').doc(docId).get();
+                return docSnap.exists ? docSnap.data() : null;
             }
+        });
+
+        if (!access.allowed) {
+            return res.status(access.status).json({
+                success: false,
+                code: access.code,
+                error: access.error
+            });
         }
-        
-        if (!isAuthorized) {
-            return res.status(403).json({ success: false, error: 'No tienes permiso para ver este documento' });
+
+        const docData = access.docData;
+        const safeHeaders = fileSecurity.buildSafeDocumentResponseHeaders({
+            mimeType: docData.mimeType,
+            filename: docData.nombreArchivo || 'documento',
+            forceDownload: req.query.download === 'true'
+        });
+
+        // 1. Si el documento está almacenado en Google Drive privado, servirlo vía backend autenticado
+        if (docData.storageProvider === 'google_drive' && docData.driveFileId) {
+            const downloaded = await driveStorageAdapter.downloadFileStreamOrBuffer(docData.driveFileId);
+            Object.entries(safeHeaders).forEach(([header, value]) => res.setHeader(header, value));
+            return res.send(downloaded.buffer);
         }
-        
-        // Obtener la ruta del archivo local
+
+        // 2. Flujo local actual en uploads/ (modo Spark por defecto)
         const localPath = docData.nombreArchivoLocal || docData.storagePath;
         if (!localPath) {
-            return res.status(404).json({ success: false, error: 'No local path found in document' });
+            return res.status(404).json({
+                success: false,
+                code: 'DOCUMENT_NOT_FOUND',
+                error: 'El documento solicitado no está disponible.'
+            });
         }
-        
-        // Sanitizar y validar la ruta del archivo
-        // El storagePath en la BD es relativo (ej: uploads/clientes/123/documentos/file.pdf)
-        const absolutePath = path.resolve(__dirname, localPath);
-        
-        // Prevenir Path Traversal asegurando que la ruta resuelta siga dentro de la carpeta uploads
-        const uploadsDir = path.resolve(__dirname, 'uploads');
-        if (!absolutePath.startsWith(uploadsDir)) {
-            return res.status(403).json({ success: false, error: 'Invalid file path' });
+
+        const safeLocal = fileSecurity.resolveSafeLocalUploadPath(__dirname, localPath);
+        if (!safeLocal.allowed) {
+            return res.status(403).json({
+                success: false,
+                code: 'ACCESS_DENIED',
+                error: 'No tienes permiso para acceder a este documento.'
+            });
         }
-        
-        if (!fs.existsSync(absolutePath)) {
-            return res.status(404).json({ success: false, error: 'File not found on disk' });
+
+        if (!fs.existsSync(safeLocal.absolutePath)) {
+            return res.status(404).json({
+                success: false,
+                code: 'DOCUMENT_NOT_FOUND',
+                error: 'El documento solicitado no está disponible.'
+            });
         }
-        
-        // Servir el archivo
-        const mimeType = docData.mimeType || 'application/octet-stream';
-        res.setHeader('Content-Type', mimeType);
-        
-        // Si el usuario quiere descargar explícitamente
-        if (req.query.download === 'true') {
-            res.setHeader('Content-Disposition', `attachment; filename="${docData.nombreArchivo || 'documento'}"`);
-        } else {
-            res.setHeader('Content-Disposition', `inline; filename="${docData.nombreArchivo || 'documento'}"`);
-        }
-        
-        const fileStream = fs.createReadStream(absolutePath);
+
+        Object.entries(safeHeaders).forEach(([header, value]) => res.setHeader(header, value));
+        const fileStream = fs.createReadStream(safeLocal.absolutePath);
+        fileStream.on('error', (streamErr) => {
+            console.error('Error leyendo archivo local:', errorSanitizer.sanitizeForLog(streamErr));
+            if (!res.headersSent) {
+                res.status(500).json({
+                    success: false,
+                    code: 'DOCUMENT_READ_ERROR',
+                    error: 'No se pudo obtener el documento solicitado.'
+                });
+            }
+        });
         fileStream.pipe(res);
-        
+
     } catch (e) {
-        console.error('Error serving document:', e);
-        res.status(500).json({ success: false, error: e.message });
+        console.error('Error serving document:', errorSanitizer.sanitizeForLog(e));
+        const status = Number(e && e.status) || 500;
+        res.status(status).json({
+            success: false,
+            code: status === 404 ? 'DOCUMENT_NOT_FOUND' : (e && e.code ? e.code : 'DOCUMENT_SERVE_ERROR'),
+            error: status === 404
+                ? 'El documento solicitado no está disponible.'
+                : (e && e.status ? e.message : 'No se pudo obtener el documento solicitado.')
+        });
+    }
+});
+
+// POST /api/admin/documentos/:documentoId/clasificar — clasifica un documento evitando duplicidad o marcándolo con estado/observación
+app.post('/api/admin/documentos/:documentoId/clasificar', async (req, res) => {
+    try {
+        if (!req.isAdmin) {
+            return res.status(403).json({ success: false, error: 'Solo el contador puede clasificar documentos.' });
+        }
+        if (!db) {
+            return res.status(503).json({ success: false, error: 'Firestore no está disponible.' });
+        }
+
+        const { documentoId } = req.params;
+        const globalRef = db.collection('documentosGlobales').doc(documentoId);
+        const globalSnap = await globalRef.get();
+        if (!globalSnap.exists) {
+            return res.status(404).json({ success: false, error: 'Documento no encontrado.' });
+        }
+
+        const docData = globalSnap.data();
+        const clienteId = docData.clienteId;
+        if (!clienteId) {
+            return res.status(422).json({ success: false, error: 'El documento no está asociado a un cliente válido.' });
+        }
+
+        const client = await findClientByIdentifier(clienteId);
+        if (!client) {
+            return res.status(404).json({ success: false, error: 'Cliente asociado al documento no encontrado.' });
+        }
+
+        const {
+            modo,
+            accion,
+            factura,
+            estado,
+            clasificacion,
+            observacion,
+            duplicado,
+            duplicadoDe
+        } = req.body || {};
+
+        const clasificadoPor = (req.authUser && req.authUser.email) || 'contador';
+        const isDteMode = modo === 'dte' || accion === 'registrar_dte';
+
+        if (isDteMode) {
+            if (!factura || typeof factura !== 'object') {
+                return res.status(400).json({ success: false, error: 'Faltan los datos del DTE para registrar.' });
+            }
+
+            const result = await persistDteWithAsiento({
+                clienteId: client.id,
+                cliente: client.data,
+                facturaInput: factura,
+                periodo: factura.periodo,
+                documentoId,
+                observacion,
+                clasificadoPor
+            });
+
+            recalcularResumen(db, client.id).catch(err =>
+                console.warn('No se pudo recalcular resumen tras clasificar documento:', err.message)
+            );
+            resolveAlertsByField('documentoId', documentoId, result.documentoObservacion || 'Documento clasificado.').catch(() => {});
+            emitClientNotification(client.id, {
+                tipo: 'documentos',
+                severidad: 'baja',
+                titulo: `Documento registrado: ${docData.nombreArchivo || 'Documento'}`,
+                mensaje: result.documentoObservacion || 'Tu documento fue clasificado y contabilizado por el contador.',
+                destinoVista: 'view-documentos',
+                documentoId,
+                documentoNombre: docData.nombreArchivo || null
+            }).catch(() => {});
+
+            return res.json({
+                success: true,
+                modo: 'dte',
+                documentoId,
+                ...result,
+                estado: 'registrado',
+                message: result.duplicado
+                    ? 'El DTE ya estaba registrado; el documento fue marcado como registrado sin duplicar.'
+                    : 'Documento clasificado, DTE registrado y asiento contable generado.'
+            });
+        }
+
+        const patchResult = documentClassification.buildManualClassificationPatch({
+            estado,
+            clasificacion,
+            observacion,
+            duplicado,
+            duplicadoDe: duplicadoDe || docData.duplicadoDe || null,
+            clasificadoPor
+        });
+        if (!patchResult.success) {
+            return res.status(400).json({ success: false, error: patchResult.error });
+        }
+
+        const clientDocRef = db.collection(`clientes/${client.id}/documentos`).doc(documentoId);
+        const patchWithTimestamp = {
+            ...patchResult.value,
+            clasificadoEn: FieldValue.serverTimestamp()
+        };
+
+        const batch = db.batch();
+        batch.set(globalRef, patchWithTimestamp, { merge: true });
+        batch.set(clientDocRef, patchWithTimestamp, { merge: true });
+        await batch.commit();
+
+        recalcularResumen(db, client.id).catch(err =>
+            console.warn('No se pudo recalcular resumen tras marcar documento:', err.message)
+        );
+        if (patchResult.value.estado !== 'sin_clasificar') {
+            resolveAlertsByField('documentoId', documentoId, patchResult.value.observacion || 'Documento revisado.').catch(() => {});
+            emitClientNotification(client.id, {
+                tipo: 'documentos',
+                severidad: patchResult.value.estado === 'observado' ? 'alta' : 'baja',
+                titulo: patchResult.value.estado === 'observado'
+                    ? `Documento observado: ${docData.nombreArchivo || 'Documento'}`
+                    : `Documento ${patchResult.value.estado}: ${docData.nombreArchivo || 'Documento'}`,
+                mensaje: patchResult.value.observacion || 'El contador actualizó el estado de tu documento.',
+                destinoVista: 'view-documentos',
+                documentoId,
+                documentoNombre: docData.nombreArchivo || null
+            }).catch(() => {});
+        }
+
+        return res.json({
+            success: true,
+            modo: 'estado',
+            documentoId,
+            ...patchResult.value,
+            message: patchResult.value.estado === 'duplicado'
+                ? 'Documento marcado como duplicado sin generar registros contables.'
+                : patchResult.value.estado === 'registrado'
+                    ? 'Documento marcado como registrado sin duplicar.'
+                    : patchResult.value.estado === 'observado'
+                        ? 'Observación registrada en el documento.'
+                        : 'Documento clasificado correctamente.'
+        });
+    } catch (e) {
+        console.error('Error clasificando documento:', e);
+        res.status(e.status || 500).json({
+            success: false,
+            error: e.message || 'Error interno al clasificar el documento.',
+            details: e.details || {}
+        });
     }
 });
 
 // DELETE /api/documentos/:documentoId — elimina el documento de BD y local
 app.delete('/api/documentos/:documentoId', async (req, res) => {
     try {
+        if (!req.isAdmin) {
+            return res.status(403).json({ success: false, error: 'Solo el contador puede eliminar documentos.' });
+        }
         const { documentoId } = req.params;
         const docRef = db.collection('documentosGlobales').doc(documentoId);
         const docSnap = await docRef.get();
@@ -1987,29 +5132,29 @@ app.delete('/api/documentos/:documentoId', async (req, res) => {
     }
 });
 
-// GET /api/get-documentos-globales — lista documentos desde Firestore
+// GET /api/get-documentos-globales — lista documentos para el contador (opcionalmente filtrado por clienteId)
 app.get('/api/get-documentos-globales', async (req, res) => {
     try {
-        const snap = await db.collection('documentosGlobales').orderBy('fechaSubida', 'desc').get();
+        if (!req.isAdmin) {
+            return res.status(403).json({ success: false, error: 'Solo el contador puede consultar documentos globales.' });
+        }
+        const filtroClienteId = String(req.query.clienteId || '').trim();
+        let query = db.collection('documentosGlobales');
+        if (filtroClienteId) {
+            query = query.where('clienteId', '==', filtroClienteId);
+        }
+        const snap = await query.get();
         const data = [];
         snap.forEach(doc => {
             const d = doc.data();
-            let dateStr = new Date().toISOString();
-            if (d.fechaSubida) {
-                if (typeof d.fechaSubida.toDate === 'function') {
-                    dateStr = d.fechaSubida.toDate().toISOString();
-                } else if (d.fechaSubida._seconds) {
-                    dateStr = new Date(d.fechaSubida._seconds * 1000).toISOString();
-                } else {
-                    dateStr = new Date(d.fechaSubida).toISOString();
-                }
-            }
             data.push({
                 id: doc.id,
                 ...d,
-                fechaSubida: dateStr
+                fechaSubida: documentClassification.serializeTimestamp(d.fechaSubida) || new Date().toISOString(),
+                clasificadoEn: documentClassification.serializeTimestamp(d.clasificadoEn)
             });
         });
+        data.sort((a, b) => new Date(b.fechaSubida || 0) - new Date(a.fechaSubida || 0));
         res.json({ success: true, data });
     } catch(e) {
         res.status(500).json({ success: false, error: e.message });
@@ -2018,14 +5163,22 @@ app.get('/api/get-documentos-globales', async (req, res) => {
 
 // GET /api/mis-documentos — lista documentos del cliente logueado
 app.get('/api/mis-documentos', async (req, res) => {
-    const authHeader = req.headers.authorization;
-    if (!authHeader || !authHeader.startsWith('Bearer ')) {
-        return res.status(401).json({ success: false, error: 'No token provided' });
+    let decodedToken = req.authUser;
+    if (!decodedToken) {
+        const authHeader = req.headers.authorization || '';
+        const idToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+        if (!idToken) {
+            return res.status(401).json({ success: false, code: 'SESSION_REQUIRED', error: 'Debes iniciar sesión para continuar.' });
+        }
+        try {
+            decodedToken = await getAuth().verifyIdToken(idToken);
+        } catch (authErr) {
+            console.error('Error validando sesión en mis-documentos:', errorSanitizer.sanitizeForLog(authErr));
+            return res.status(401).json({ success: false, code: 'SESSION_EXPIRED', error: errorSanitizer.DEFAULT_SESSION_EXPIRED_MESSAGE });
+        }
     }
-    const idToken = authHeader.split('Bearer ')[1];
     
     try {
-        const decodedToken = await getAuth().verifyIdToken(idToken);
         const clientesSnap = await db.collection('clientes').where('authUid', '==', decodedToken.uid).get();
         if (clientesSnap.empty) {
             return res.status(404).json({ success: false, error: 'Client not found' });
@@ -2037,20 +5190,11 @@ app.get('/api/mis-documentos', async (req, res) => {
         const data = [];
         snap.forEach(doc => {
             const d = doc.data();
-            let dateStr = new Date().toISOString();
-            if (d.fechaSubida) {
-                if (typeof d.fechaSubida.toDate === 'function') {
-                    dateStr = d.fechaSubida.toDate().toISOString();
-                } else if (d.fechaSubida._seconds) {
-                    dateStr = new Date(d.fechaSubida._seconds * 1000).toISOString();
-                } else {
-                    dateStr = new Date(d.fechaSubida).toISOString();
-                }
-            }
             data.push({
                 id: doc.id,
                 ...d,
-                fechaSubida: dateStr
+                fechaSubida: documentClassification.serializeTimestamp(d.fechaSubida) || new Date().toISOString(),
+                clasificadoEn: documentClassification.serializeTimestamp(d.clasificadoEn)
             });
         });
         res.json({ success: true, data });
@@ -2117,17 +5261,23 @@ app.put('/api/cuentas/:id', async (req, res) => {
 });
 
 // Y añadimos un endpoint catch-all para los get- endpoints perdidos que actúan como proxy
+function normalizeClientRut(value) {
+    const rut = String(value || '').trim();
+    if (!rut || /^(undefined|null|nan|n\/a|rut cliente actual)$/i.test(rut)) return '';
+    return rut.replace(/[.\-\s]/g, '').toUpperCase();
+}
+
 app.all('/api/:action', async (req, res, next) => {
     const action = req.params.action;
     if (['get-clientes', 'execute-reconciliation', 'get-variables', 'execute-nomina', 'get-liquidaciones', 'get-facturas-pendientes', 'procesar-facturas'].includes(action)) {
         try {
             let webhookData = [];
-            if (process.env.GOOGLE_SHEETS_WEBHOOK_URL) {
+            if (googleSheetsWebhookUrl) {
                 // Proxy to Apps Script webhook
                 let payload = { action: action.replace(/-/g, '_') };
                 if (req.method === 'POST') payload = { ...payload, ...req.body };
                 
-                const resp = await fetch(process.env.GOOGLE_SHEETS_WEBHOOK_URL, {
+                const resp = await fetch(googleSheetsWebhookUrl, {
                     method: 'POST', headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify(payload)
                 });
@@ -2141,27 +5291,30 @@ app.all('/api/:action', async (req, res, next) => {
             if (action === 'get-clientes' && db) {
                 const snap = await db.collection('clientes').get();
                 const firestoreClientes = [];
+                const rutKeys = new Set();
                 snap.forEach(doc => {
                     const data = doc.data();
-                    firestoreClientes.push({
+                    const rut = data.rut || data.RUT_EMPRESA || data.rut_empresa || '';
+                    const cliente = {
+                        ...data,
                         id: doc.id,
-                        rut: data.rut,
-                        razonSocial: data.razonSocial,
-                        razon_social: data.razonSocial,
-                        email: data.email,
-                        authUid: data.authUid,
-                        ...data
-                    });
+                        rut: normalizeClientRut(rut) ? String(rut).trim() : ''
+                    };
+                    firestoreClientes.push(cliente);
+                    const rutKey = normalizeClientRut(cliente.rut);
+                    if (rutKey) rutKeys.add(rutKey);
                 });
 
-                // Merge (prefer Firestore if RUT matches)
+                // Firestore es la fuente de verdad en producción; solo se fusiona webhook legacy si se habilita explícitamente
                 const merged = [...firestoreClientes];
-                if (Array.isArray(webhookData)) {
+                if (process.env.MERGE_LEGACY_SHEETS_CLIENTS === 'true' && Array.isArray(webhookData)) {
                     webhookData.forEach(wc => {
+                        if (!wc || typeof wc !== 'object' || Array.isArray(wc)) return;
                         const rut = wc.rut || wc.RUT_EMPRESA || wc.rut_empresa;
-                        if (!merged.find(mc => mc.rut === rut)) {
-                            merged.push(wc);
-                        }
+                        const rutKey = normalizeClientRut(rut);
+                        if (!rutKey || rutKeys.has(rutKey)) return;
+                        merged.push({ ...wc, rut: String(rut).trim() });
+                        rutKeys.add(rutKey);
                     });
                 }
                 return res.json({ success: true, data: merged });
@@ -2176,9 +5329,42 @@ app.all('/api/:action', async (req, res, next) => {
     }
 });
 
-app.listen(port, () => {
-    console.log(`=========================================`);
-    console.log(`🚀 Servidor Backend corriendo en el puerto ${port}`);
-    console.log(`➡️  Asegúrate de haber puesto tu API Key en el archivo .env`);
-    console.log(`=========================================`);
+// Middleware global de manejo de errores Express — nunca expone mensajes crudos del SDK ni tokens
+app.use((err, req, res, next) => {
+    console.error('Error no controlado en servidor:', errorSanitizer.sanitizeForLog(err));
+    if (res.headersSent) return next(err);
+    const isExpired = errorSanitizer.isSessionExpiredError(err);
+    const status = isExpired ? 401 : (Number(err && (err.status || err.statusCode)) || 500);
+    return res.status(status).json({
+        success: false,
+        code: status === 401 ? 'SESSION_EXPIRED' : 'INTERNAL_ERROR',
+        error: errorSanitizer.sanitizeErrorMessage(err, undefined, status)
+    });
+});
+
+const logServerStart = () => {
+    const storageMode = driveStorageAdapter.isEnabled() ? 'google_drive' : 'local';
+    console.log(`[ops] event=server_started port=${port} storage=${storageMode} env=${process.env.NODE_ENV || 'development'}`);
+};
+
+const httpServer = process.env.HOST
+    ? app.listen(port, process.env.HOST, logServerStart)
+    : app.listen(port, logServerStart);
+
+// Timeouts HTTP alineados con reverse proxy (Nginx/Caddy) y cargas PDF de hasta 10 MB
+httpServer.keepAliveTimeout = 65000;
+httpServer.headersTimeout = 66000;
+httpServer.requestTimeout = 120000;
+
+serverShutdownController = opsHealth.createGracefulShutdown({
+    server: httpServer,
+    logger: console,
+    timeoutMs: Number(process.env.SHUTDOWN_TIMEOUT_MS) || opsHealth.DEFAULT_SHUTDOWN_TIMEOUT_MS
+});
+
+opsHealth.installProcessHandlers({
+    proc: process,
+    shutdown: serverShutdownController,
+    sanitizeForLog: errorSanitizer.sanitizeForLog,
+    logger: console
 });

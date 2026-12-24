@@ -1,0 +1,50 @@
+# Unidad systemd recomendada para despliegue en VPS Linux (Ubuntu / Debian)
+# Instalación:
+#   sudo cp deploy/sv-contabilidades.service /etc/systemd/system/sv-contabilidades.service
+#   sudo install -d -m 750 -o svapp -g svapp /etc/sv-contabilidades
+#   sudo cp .env /etc/sv-contabilidades/sv.env && sudo chmod 600 /etc/sv-contabilidades/sv.env
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now sv-contabilidades
+#
+# Rotación/retención de logs en /etc/systemd/journald.conf:
+#   SystemMaxUse=200M
+#   MaxRetentionSec=14day
+
+[Unit]
+Description=SV Contabilidades Backend API & Document Portal
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=svapp
+Group=svapp
+WorkingDirectory=/opt/sv-contabilidades
+Environment=NODE_ENV=production
+Environment=HOST=127.0.0.1
+Environment=PORT=3000
+Environment=TRUST_PROXY=true
+Environment=SHUTDOWN_TIMEOUT_MS=15000
+EnvironmentFile=/etc/sv-contabilidades/sv.env
+ExecStart=/usr/bin/node /opt/sv-contabilidades/legacy/server.js
+
+# Resiliencia y apagado ordenado (SIGTERM -> server.close -> salida limpia)
+Restart=on-failure
+RestartSec=5s
+KillSignal=SIGTERM
+TimeoutStopSec=20s
+
+# Endurecimiento del proceso en Linux
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/sv-contabilidades/legacy/uploads
+
+# Logs acotados vía journald (sin archivos sueltos sin rotación)
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sv-contabilidades
+
+[Install]
+WantedBy=multi-user.target

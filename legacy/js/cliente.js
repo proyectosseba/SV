@@ -1,20 +1,71 @@
+/**
+ * @file cliente.js
+ * @description Lógica del Portal Cliente (SV Contabilidades): resumen ejecutivo aislado por tenant,
+ *              adaptación por régimen (`PRO_PYME_GENERAL` vs `SEGUNDA_CATEGORIA_HONORARIOS`),
+ *              sanitización de errores (`SVErrorSanitizer`) y consumo de vistas aprobadas (`/api/cliente/*`).
+ *
+ * Reglas front-office:
+ * - Nunca renderiza `error.message` ni errores del SDK directamente en tablas, modales o alertas.
+ * - Solo consume F29 en estados aprobados/declarados/pagados y boletas de honorarios con `aprobada === true`.
+ */
 import { initChatbot } from './modules/chatbot.js';
 
-window.getLoggedRut = function() {
-    // Si no hay RUT guardado, usar uno de prueba por defecto o pedirlo
-    let rut = localStorage.getItem('rutCliente');
-    if (!rut) {
-        rut = '76.123.456-7';
-        localStorage.setItem('rutCliente', rut);
+function safeClientError(err, fallback = 'No se pudo completar la operación. Intenta nuevamente.', httpStatus) {
+    if (typeof window !== 'undefined' && window.SVErrorSanitizer) {
+        return window.SVErrorSanitizer.handleUiError(err, fallback, { httpStatus });
     }
-    return rut;
+    return fallback;
+}
+
+async function getClientAuthToken() {
+    if (typeof window !== 'undefined' && window.SVErrorSanitizer && window.SVErrorSanitizer.isSessionExpiredHandled()) {
+        throw window.SVErrorSanitizer.buildSessionExpiredError();
+    }
+    const authInstance = typeof firebase !== 'undefined' && firebase.auth ? firebase.auth() : null;
+    const currentUser = authInstance ? authInstance.currentUser : null;
+    if (!currentUser) {
+        if (typeof window !== 'undefined' && window.SVErrorSanitizer) {
+            window.SVErrorSanitizer.handleExpiredSession({ auth: authInstance });
+            throw window.SVErrorSanitizer.buildSessionExpiredError();
+        }
+        throw new Error('Tu sesión expiró por seguridad. Vuelve a iniciar sesión para continuar.');
+    }
+    try {
+        return await currentUser.getIdToken();
+    } catch (tokenErr) {
+        if (typeof window !== 'undefined' && window.SVErrorSanitizer) {
+            if (window.SVErrorSanitizer.isSessionExpiredError(tokenErr)) {
+                window.SVErrorSanitizer.handleExpiredSession({ error: tokenErr, auth: authInstance });
+                throw window.SVErrorSanitizer.buildSessionExpiredError();
+            }
+            throw new Error(window.SVErrorSanitizer.sanitizeErrorMessage(tokenErr, 'No pudimos validar tu sesión.'));
+        }
+        throw new Error('Tu sesión expiró por seguridad. Vuelve a iniciar sesión para continuar.');
+    }
+}
+
+window.getLoggedRut = function() {
+    return localStorage.getItem('rutCliente') || '';
 };
 
 const GOOGLE_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbz6wInpopMFnEzAhN4QmamGUIxJOR2xJTYqz9OOMHXZiCkGJJU1c1aFLKuiPOAW_qjU/exec";
-const ID_SESION_FICTICIO = "SESION_" + Math.floor(Math.random() * 1000000);
 
 let dashboardDataCache = [];
 let currentDashboardTab = 'pendientes';
+
+function clearClientTenantState() {
+    dashboardDataCache = [];
+    if (typeof currentFileToUpload !== 'undefined') currentFileToUpload = null;
+    if (typeof window !== 'undefined') {
+        window.facturasCliDTE = [];
+        window.clientSessionReady = false;
+    }
+    try { localStorage.removeItem('rutCliente'); } catch (_) {}
+}
+
+if (typeof window !== 'undefined' && window.SVErrorSanitizer) {
+    window.SVErrorSanitizer.registerTenantStateCleaner(clearClientTenantState);
+}
 
 document.addEventListener('DOMContentLoaded', () => {
     // Inicializar Chatbot
@@ -56,11 +107,20 @@ document.addEventListener('DOMContentLoaded', () => {
                 if (targetId === 'view-dashboard') loadDashboardData();
                 if (targetId === 'view-conciliacion') loadDashboardData();
                 if (targetId === 'view-impuestos') loadImpuestos();
+                if (targetId === 'view-honorarios-cliente') loadHonorariosCliente();
                 if (targetId === 'view-ventas') loadVentas();
                 if (targetId === 'view-compras') loadCompras();
                 if (targetId === 'view-contabilidad') loadContabilidad();
-                if (targetId === 'view-remuneraciones') loadRemuneracionesCliente();
+                if (targetId === 'view-remuneraciones') {
+                    loadRemuneracionesCliente();
+                    if (typeof loadMisTrabajadoresCliente === 'function') loadMisTrabajadoresCliente();
+                }
                 if (targetId === 'view-documentos') loadMisDocumentos();
+                if (targetId === 'view-solicitudes' && typeof loadMisSolicitudes === 'function') loadMisSolicitudes();
+                if (targetId === 'view-notificaciones' && typeof loadClientNotifications === 'function') loadClientNotifications();
+                if (targetId === 'view-flujo-caja') loadFlujoCaja();
+                if (targetId === 'view-pagos-proveedores') loadPagosProveedores();
+                if (targetId === 'view-reportes') loadReportes();
             }
 
             // Actualizar título de la barra superior
@@ -239,54 +299,194 @@ document.addEventListener('DOMContentLoaded', () => {
     if(btnLoadWorkers) {
         btnLoadWorkers.addEventListener('click', loadWorkers);
     }
+
+    const activateDashboard = () => {
+        const dashboardLink = document.querySelector('.nav-link[data-view="view-dashboard"]');
+        if (dashboardLink) dashboardLink.click();
+        if (typeof loadClientNotifications === 'function') loadClientNotifications();
+    };
+    document.addEventListener('client-session-ready', () => {
+    if (window.clientRegimenTributario && typeof window.applyClientRegimenVisibility === 'function') {
+        window.applyClientRegimenVisibility(window.clientRegimenTributario);
+    }
+    activateDashboard();
 });
+
+window.applyClientRegimenVisibility = function(regimen) {
+    const vis = window.SVTenantContext
+        ? window.SVTenantContext.getModuleVisibilityForRegimen(regimen)
+        : { regimen: regimen || 'PRO_PYME_GENERAL', clientHiddenViews: [], honorariosEnabled: false };
+
+    ['view-ventas', 'view-compras', 'view-impuestos', 'view-remuneraciones', 'view-pagos-proveedores'].forEach(viewId => {
+        const el = document.querySelector(`.nav-link[data-view="${viewId}"]`);
+        if (!el) return;
+        el.style.display = vis.clientHiddenViews.includes(viewId) ? 'none' : '';
+    });
+
+    const navHon = document.getElementById('nav-client-honorarios');
+    if (navHon) {
+        navHon.style.display = vis.honorariosEnabled ? 'flex' : 'none';
+    }
+};
+
+window.loadHonorariosCliente = async function() {
+    const tbody = document.getElementById('table-client-honorarios-body');
+    const periodoInput = document.getElementById('cli-hon-periodo');
+    if (periodoInput && !periodoInput.value) {
+        periodoInput.value = new Date().toISOString().slice(0, 7);
+    }
+    const periodo = periodoInput ? periodoInput.value : new Date().toISOString().slice(0, 7);
+    const anio = periodo.slice(0, 4);
+    const rutCliente = getLoggedRut();
+
+    if (tbody) tbody.innerHTML = '<tr><td colspan="7" style="text-align:center; padding:20px;">Cargando boletas aprobadas...</td></tr>';
+
+    try {
+        if (!rutCliente) throw new Error('No se pudo identificar tu sesión.');
+        const response = await fetch(`/api/cliente/honorarios?rutCliente=${encodeURIComponent(rutCliente)}&periodo=${encodeURIComponent(periodo)}&anio=${encodeURIComponent(anio)}`);
+        const result = await response.json();
+        if (!response.ok || !result.success) {
+            throw new Error(safeClientError(result.error, 'No se pudieron cargar tus honorarios.', response.status));
+        }
+
+        const m = result.resumen?.mensual || {};
+        const a = result.resumen?.anual || {};
+        const fmt = (n) => `$${Math.round(Number(n) || 0).toLocaleString('es-CL')}`;
+        const setTxt = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
+
+        setTxt('cli-hon-bruto-mes', fmt(m.bruto));
+        setTxt('cli-hon-bruto-anio', `Anual (${anio}): ${fmt(a.bruto)}`);
+        setTxt('cli-hon-ret-mes', fmt(m.retencion));
+        setTxt('cli-hon-ret-anio', `Anual (${anio}): ${fmt(a.retencion)}`);
+        setTxt('cli-hon-liq-mes', fmt(m.liquido));
+        setTxt('cli-hon-liq-anio', `Anual (${anio}): ${fmt(a.liquido)}`);
+        setTxt('cli-hon-pend-mes', fmt(m.pendiente));
+        setTxt('cli-hon-cob-mes', `Cobrado mes: ${fmt(m.cobrado)}`);
+
+        if (!tbody) return;
+        const rows = Array.isArray(result.data) ? result.data : [];
+        if (rows.length === 0) {
+            showClientTableMessage(tbody, 7, 'No hay boletas de honorarios aprobadas para este período.', false);
+            return;
+        }
+
+        tbody.replaceChildren();
+        rows.forEach(b => {
+            const tr = document.createElement('tr');
+            const cFecha = appendClientCell(tr, `${b.fecha || '-'} · Folio ${b.folio || '-'}`);
+            cFecha.style.fontWeight = '600';
+            appendClientCell(tr, `${b.nombreReceptor || 'Sin nombre'} (${b.rutReceptor || '-'})`);
+            const cBruto = appendClientCell(tr, fmt(b.montoBruto));
+            cBruto.style.textAlign = 'right';
+            const cRet = appendClientCell(tr, `${fmt(b.montoRetencion)} (${(Number(b.tasaRetencion || 0) * 100).toFixed(2)}%)`);
+            cRet.style.textAlign = 'right';
+            cRet.style.color = '#fbbf24';
+            const cLiq = appendClientCell(tr, fmt(b.montoLiquido));
+            cLiq.style.textAlign = 'right';
+            cLiq.style.color = '#4ade80';
+            cLiq.style.fontWeight = '700';
+            appendClientCell(tr, b.estado || 'PENDIENTE');
+            appendClientCell(tr, b.comprobanteRef || 'Sin comprobante');
+            tbody.appendChild(tr);
+        });
+    } catch (error) {
+        console.error('Error cargando honorarios cliente:', window.SVErrorSanitizer ? window.SVErrorSanitizer.sanitizeForLog(error) : 'client_hon_error');
+        if (tbody) showClientTableMessage(tbody, 7, safeClientError(error, 'No se pudieron cargar tus honorarios en este momento.'), true);
+    }
+};
+    if (window.clientSessionReady) activateDashboard();
+});
+
+function formatClientCurrency(value) {
+    return new Intl.NumberFormat('es-CL', { style: 'currency', currency: 'CLP', maximumFractionDigits: 0 }).format(Number(value) || 0);
+}
+
+function setClientSummaryValue(id, value) {
+    const element = document.getElementById(id);
+    if (element) element.textContent = value;
+}
+
+async function loadClientSummary() {
+    const summaryIds = [
+        'dash-ventas-neto', 'dash-compras-neto', 'dash-sueldos-liquidos',
+        'dash-liquidaciones', 'dash-f29-count', 'dash-f29-latest',
+        'ventas-total-neto', 'ventas-cantidad', 'compras-total-neto',
+        'compras-iva', 'remuneraciones-liquido', 'remuneraciones-cantidad',
+        'contabilidad-ventas', 'contabilidad-compras', 'contabilidad-remuneraciones'
+    ];
+    summaryIds.forEach(id => setClientSummaryValue(id, 'Cargando...'));
+
+    try {
+        const rutCliente = getLoggedRut();
+        if (!rutCliente) throw new Error('No se pudo identificar la empresa autenticada.');
+
+        const response = await fetch(`/api/cliente/dashboard-metrics?rutCliente=${encodeURIComponent(rutCliente)}`);
+        const result = await response.json();
+        if (!response.ok || !result.success || !result.data) {
+            throw new Error(result.error || `No se pudieron cargar los resúmenes (HTTP ${response.status}).`);
+        }
+
+        const data = result.data;
+        const amount = (count, value) => Number(count) > 0 ? formatClientCurrency(value) : 'Sin datos';
+        const count = value => Number(value) > 0 ? Number(value).toLocaleString('es-CL') : 'Sin datos';
+        const sales = amount(data.cantidadVentas, data.totalVentas);
+        const purchases = amount(data.cantidadCompras, data.totalCompras);
+        const payroll = amount(data.cantidadLiquidaciones, data.totalSueldosLiquidos);
+
+        setClientSummaryValue('dash-ventas-neto', sales);
+        setClientSummaryValue('dash-compras-neto', purchases);
+        setClientSummaryValue('dash-sueldos-liquidos', payroll);
+        setClientSummaryValue('dash-liquidaciones', count(data.cantidadLiquidaciones));
+        setClientSummaryValue('dash-f29-count', count(data.cantidadF29));
+        setClientSummaryValue('dash-f29-latest', data.ultimoPeriodoF29 || 'Sin datos');
+        setClientSummaryValue('ventas-total-neto', sales);
+        setClientSummaryValue('ventas-cantidad', count(data.cantidadVentas));
+        setClientSummaryValue('compras-total-neto', purchases);
+        setClientSummaryValue('compras-iva', amount(data.cantidadCompras, data.totalIvaFavor));
+        setClientSummaryValue('remuneraciones-liquido', payroll);
+        setClientSummaryValue('remuneraciones-cantidad', count(data.cantidadLiquidaciones));
+        setClientSummaryValue('contabilidad-ventas', sales);
+        setClientSummaryValue('contabilidad-compras', purchases);
+        setClientSummaryValue('contabilidad-remuneraciones', payroll);
+    } catch (error) {
+        console.error('Error cargando resúmenes del cliente:', error);
+        summaryIds.forEach(id => setClientSummaryValue(id, 'No disponible'));
+    }
+}
 
 async function loadDashboardData() {
     const tbody = document.getElementById('table-dashboard-pendientes');
     const kpiConciliado = document.getElementById('kpi-conciliado');
     const kpiCargos = document.getElementById('kpi-cargos');
     const kpiAbonos = document.getElementById('kpi-abonos');
-    
-    // NATIVE KPIS - Dashboard Cards
-    try {
-        const kpiRes = await fetch(`/api/cliente/dashboard-metrics?rutCliente=${getLoggedRut()}`);
-        const kpiData = await kpiRes.json();
-        if(kpiData.success) {
-            const data = kpiData.data;
-            const el = id => document.getElementById(id);
-            if(el('dash-ventas-neto')) el('dash-ventas-neto').innerText = `$${Number(data.totalVentas || 0).toLocaleString('es-CL')}`;
-            if(el('dash-compras-neto')) el('dash-compras-neto').innerText = `$${Number(data.totalCompras || 0).toLocaleString('es-CL')}`;
-            if(el('dash-iva-pagar')) el('dash-iva-pagar').innerText = `$${Number((data.totalVentas*0.19) - (data.totalCompras*0.19) || 0).toLocaleString('es-CL')}`;
-            if(el('dash-sueldos-liquidos')) el('dash-sueldos-liquidos').innerText = `$${Number(data.totalSueldosLiquidos || 0).toLocaleString('es-CL')}`;
-            
-            // Get worker count (we need a separate call for this, or just fetch them if not included)
-            const wRes = await fetch(`/api/remuneraciones/lista-liquidaciones`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ clienteId: getLoggedRut() })
-            });
-            const wData = await wRes.json();
-            if(wData.success && el('dash-trabajadores')) {
-                el('dash-trabajadores').innerText = wData.data.length || 0;
-            }
-        }
-    } catch(e) {
-        console.warn('Could not load KPIs', e);
-    }
+
+    await loadClientSummary();
     
     if (!tbody || !kpiConciliado) return;
     
-    tbody.innerHTML = `<tr><td colspan="5" style="text-align:center; padding: 20px; color: var(--color-text-muted);">⏳ Conectando con tu Google Sheets para traer los resultados...</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="5" style="text-align:center; padding: 20px; color: var(--color-text-muted);">Cargando movimientos bancarios...</td></tr>`;
+    setClientSummaryValue('reconciliation-state', 'Consultando movimientos...');
+    setClientSummaryValue('reconciliation-updated', 'No disponible');
     
     try {
         const rutCliente = getLoggedRut();
         if (!rutCliente) throw new Error("No RUT");
         
-        const response = await fetch(`/api/movimientos-cartola?rutCliente=${rutCliente}`);
+        const response = await fetch(`/api/movimientos-cartola?rutCliente=${encodeURIComponent(rutCliente)}`);
         const result = await response.json();
+        if (!response.ok || !result.success) {
+            throw new Error(result.error || `No se pudieron cargar los movimientos (HTTP ${response.status}).`);
+        }
         
-        if (!result.success || !result.movimientos || result.movimientos.length === 0) {
-            tbody.innerHTML = `<tr><td colspan="5" style="text-align:center; padding: 20px; color: #ffc107;">No hay movimientos bancarios. Tu contador aún no ha subido cartolas.</td></tr>`;
+        if (!Array.isArray(result.movimientos) || result.movimientos.length === 0) {
+            dashboardDataCache = [];
+            [kpiConciliado, kpiCargos, kpiAbonos].forEach(element => {
+                if (element) element.textContent = 'Sin datos';
+            });
+            setClientSummaryValue('dash-saldo-conciliado', 'Sin datos');
+            setClientSummaryValue('dash-kpi-mvts-pendientes', 'Sin datos');
+            setClientSummaryValue('reconciliation-state', 'Sin movimientos sincronizados');
+            tbody.innerHTML = `<tr><td colspan="5" style="text-align:center; padding: 20px; color: #ffc107;">No hay movimientos bancarios sincronizados para esta empresa.</td></tr>`;
             return;
         }
         
@@ -343,14 +543,25 @@ async function loadDashboardData() {
         kpiConciliado.innerText = new Intl.NumberFormat('es-CL', { style: 'currency', currency: 'CLP' }).format(sumConciliado);
         kpiCargos.innerText = new Intl.NumberFormat('es-CL', { style: 'currency', currency: 'CLP' }).format(sumCargos);
         kpiAbonos.innerText = new Intl.NumberFormat('es-CL', { style: 'currency', currency: 'CLP' }).format(sumAbonos);
+        setClientSummaryValue('dash-saldo-conciliado', formatClientCurrency(sumConciliado));
+        setClientSummaryValue('reconciliation-state', countPendientes ? 'Pendiente de revisión' : 'Movimientos registrados');
+        setClientSummaryValue('reconciliation-updated', 'No registrada');
         
         const kpiPendientes = document.getElementById('dash-kpi-mvts-pendientes');
-        if (kpiPendientes) kpiPendientes.innerText = countPendientes + ' Mvts';
+        if (kpiPendientes) kpiPendientes.innerText = `${countPendientes} movimientos`;
 
         renderDashboardTable();
         
     } catch (error) {
         console.error("Error cargando cartola:", error);
+        dashboardDataCache = [];
+        [kpiConciliado, kpiCargos, kpiAbonos].forEach(element => {
+            if (element) element.textContent = 'No disponible';
+        });
+        setClientSummaryValue('dash-saldo-conciliado', 'No disponible');
+        setClientSummaryValue('dash-kpi-mvts-pendientes', 'No disponible');
+        setClientSummaryValue('reconciliation-state', 'No disponible');
+        setClientSummaryValue('reconciliation-updated', 'No disponible');
         tbody.innerHTML = `<tr><td colspan="5" style="text-align:center; padding: 20px; color: #ff6b6b;">Error al conectar con el servidor.</td></tr>`;
     }
 }
@@ -514,6 +725,12 @@ function addRow(tbody) {
 }
 
 async function sendToGoogleSheets(tipo, empresa, banco, cuenta) {
+    const sessionId = getLoggedRut();
+    if (!sessionId) {
+        alert("No se pudo identificar la empresa autenticada. Vuelve a iniciar sesión.");
+        return;
+    }
+
     const rows = Array.from(document.querySelectorAll('#table-movimientos tbody tr'));
     const statusMsg = document.getElementById('status-message');
     const btnSend = document.getElementById('btn-send-data');
@@ -545,7 +762,7 @@ async function sendToGoogleSheets(tipo, empresa, banco, cuenta) {
 
         if (fechaVal || descripcion || monto !== 0 || documento || clienteProveedor) {
             const rowData = {
-                id_sesion: ID_SESION_FICTICIO,
+                id_sesion: sessionId,
                 tipo_registro: tipo,
                 rut_empresa: empresa,
                 banco: banco,
@@ -576,13 +793,13 @@ async function sendToGoogleSheets(tipo, empresa, banco, cuenta) {
         const payload = {
             action: "bulk_insert",
             tipo_registro: tipo,
-            id_sesion: ID_SESION_FICTICIO,
+            id_sesion: sessionId,
             rows: data,
             saldo_inicial: null,
             saldo_final: null
         };
 
-        await fetch('http://localhost:3000/api/bulk-insert', {
+        await fetch('/api/bulk-insert', {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json',
@@ -634,7 +851,7 @@ async function processFileWithAI(file, tipoRegistro, empresa, banco, cuenta) {
                               <div style="font-size: 12px; color: #aaa; margin-top: 5px;">Extrayendo movimientos e insertando en Google Sheets</div>`;
 
         // Llamar al Motor de IA (Backend local)
-        const response = await fetch('http://localhost:3000/api/format-cartola', {
+        const response = await fetch('/api/format-cartola', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -781,8 +998,8 @@ async function saveWorker() {
             cargas: cargas
         };
 
-        const token = await auth.currentUser.getIdToken();
-        await fetch('http://localhost:3000/api/cliente/guardar-trabajador', {
+        const token = await getClientAuthToken();
+        await fetch('/api/cliente/guardar-trabajador', {
             method: 'POST',
             headers: { 
                 'Content-Type': 'application/json',
@@ -799,8 +1016,8 @@ async function saveWorker() {
         document.getElementById('rem-sueldo').value = '';
 
     } catch (e) {
-        console.error(e);
-        msg.innerText = "Error al guardar trabajador.";
+        console.error('Error guardando trabajador:', window.SVErrorSanitizer ? window.SVErrorSanitizer.sanitizeForLog(e) : 'save_worker_error');
+        msg.innerText = safeClientError(e, "Error al guardar trabajador.");
         msg.style.color = "#ff6b6b";
     } finally {
         btn.disabled = false;
@@ -818,7 +1035,7 @@ async function loadWorkers() {
         btn.innerText = "Cargando...";
         tbody.innerHTML = `<tr><td colspan="6" style="text-align:center;">Cargando trabajadores...</td></tr>`;
         
-        const response = await fetch('http://localhost:3000/api/get-trabajadores');
+        const response = await fetch('/api/get-trabajadores');
         const result = await response.json();
         
         if (!result.success || !result.data || result.data.length === 0) {
@@ -892,8 +1109,8 @@ async function sendVariables() {
             rows: variablesData
         };
 
-        const token = await auth.currentUser.getIdToken();
-        await fetch('http://localhost:3000/api/cliente/guardar-variables', {
+        const token = await getClientAuthToken();
+        await fetch('/api/cliente/guardar-variables', {
             method: 'POST',
             headers: { 
                 'Content-Type': 'application/json',
@@ -906,8 +1123,8 @@ async function sendVariables() {
         msg.style.color = "#4ade80";
 
     } catch (e) {
-        console.error(e);
-        msg.innerText = "Error al enviar variables.";
+        console.error('Error enviando variables:', window.SVErrorSanitizer ? window.SVErrorSanitizer.sanitizeForLog(e) : 'save_vars_error');
+        msg.innerText = safeClientError(e, "Error al enviar variables.");
         msg.style.color = "#ff6b6b";
     } finally {
         btn.disabled = false;
@@ -923,58 +1140,109 @@ async function sendVariables() {
 document.addEventListener('DOMContentLoaded', () => {
     const modalOnboarding = document.getElementById('modal-onboarding');
     const formOnboarding = document.getElementById('form-onboarding');
-
-    // Revisar si ya hizo onboarding
-    if (!localStorage.getItem('onboarding_tributario_done')) {
-        if (modalOnboarding) modalOnboarding.style.display = 'flex';
-    } else {
-        // Cargar perfil tributario en el dashboard
-        cargarPerfilTributario();
-    }
+    cargarPerfilTributario();
 
     async function cargarPerfilTributario() {
-        try {
-            const rutEmpresa = getLoggedRut();
-            const response = await fetch('/api/get-clientes');
-            const data = await response.json();
-            
-            if (data.success && data.data) {
-                const client = data.data.find(c => c.RUT_EMPRESA === rutEmpresa || c.rut === rutEmpresa);
-                if (client && (client.REGIMEN_TRIBUTARIO || client.perfilTributario)) {
-                    
-                    const regimen = client.perfilTributario ? client.perfilTributario.regimenInferido : client.REGIMEN_TRIBUTARIO;
-                    const ppm = client.perfilTributario ? (client.perfilTributario.regimenInferido === 'Pro Pyme Transparente' ? '1.5%' : '0.25%') : `${client.TASA_PPM * 100}%`;
-                    const iva = client.perfilTributario ? (client.perfilTributario.afectoIva ? 'Sí' : 'No') : client.AFECTO_IVA;
-                    
-                    if (document.getElementById('dash-regimen')) document.getElementById('dash-regimen').innerText = regimen || "No configurado";
-                    if (document.getElementById('dash-ppm')) document.getElementById('dash-ppm').innerText = ppm;
-                    if (document.getElementById('dash-iva')) document.getElementById('dash-iva').innerText = iva;
+        const warning = document.getElementById('dash-profile-warning');
+        const setText = (id, value) => {
+            const element = document.getElementById(id);
+            if (element) element.textContent = value;
+        };
+        const parseBoolean = value => {
+            if (typeof value === 'boolean') return value;
+            const normalized = String(value || '').trim().toLowerCase();
+            if (['sí', 'si', 'true', '1'].includes(normalized)) return true;
+            if (['no', 'false', '0'].includes(normalized)) return false;
+            return undefined;
+        };
+        const yesNo = value => value ? 'Sí' : 'No';
 
+        try {
+            const response = await fetch('/api/cliente/perfil');
+            const data = await response.json();
+            if (!response.ok || !data.success || !data.data) {
+                throw new Error(data.error || `No se pudo cargar el perfil (HTTP ${response.status}).`);
+            }
+
+            const client = data.data;
+            const taxProfile = client.perfilTributario || {};
+            const registeredRegime = client.regimenTributario || client.REGIMEN_TRIBUTARIO;
+            const onboardingRegime = taxProfile.regimenInferido;
+            const regimen = registeredRegime || onboardingRegime || 'No configurado';
+            setText('dash-regimen', regimen);
+
+            const registeredVat = parseBoolean(client.afectoIVA ?? client.AFECTO_IVA);
+            const onboardingVat = parseBoolean(taxProfile.afectoIva);
+            const vatConflict = registeredVat !== undefined && onboardingVat !== undefined && registeredVat !== onboardingVat;
+            const iva = vatConflict
+                ? `Ficha: ${yesNo(registeredVat)} · Onboarding: ${yesNo(onboardingVat)}`
+                : yesNo(registeredVat ?? onboardingVat);
+            setText('dash-iva', registeredVat === undefined && onboardingVat === undefined ? 'No informado' : iva);
+
+            const ppmValue = client.tasaPPM ?? client.TASA_PPM ?? taxProfile.tasaPPM ?? taxProfile.ppm;
+            let ppm = 'No informado';
+            if (ppmValue !== undefined && ppmValue !== null && ppmValue !== '') {
+                const ppmNumber = Number(ppmValue);
+                ppm = Number.isFinite(ppmNumber)
+                    ? `${(ppmNumber * 100).toLocaleString('es-CL')}%`
+                    : String(ppmValue);
+            }
+            setText('dash-ppm', ppm);
+
+            if (warning) {
+                const warnings = [];
+                if (vatConflict) warnings.push('Afecto a IVA no coincide entre los datos de registro y el onboarding. Confirma cuál es correcto antes de usar cálculos tributarios.');
+                warning.textContent = warnings.join(' ');
+                warning.style.display = warnings.length ? 'block' : 'none';
+            }
+
+            const calendarList = document.getElementById('dash-calendario');
+            if (calendarList) {
+                const calendarValue = client.CALENDARIO || client.calendario;
+                let calendarItems = Array.isArray(calendarValue) ? calendarValue : [];
+                if (typeof calendarValue === 'string' && calendarValue.trim()) {
                     try {
-                        let calHtml = '';
-                        if (client.CALENDARIO) {
-                            const cal = JSON.parse(client.CALENDARIO);
-                            calHtml = cal.map(c => `<li style="margin-bottom: 5px;">✅ ${c.obligacion}: <b>${c.vencimiento}</b> (${c.frecuencia})</li>`).join('');
-                        } else {
-                            calHtml = `
-                                <li><span style="color: #ffc107;">12 del Mes</span> - Pago PreviRed</li>
-                                <li><span style="color: #4ade80;">20 del Mes</span> - Declaración F29</li>
-                                <li><span style="color: #aaa;">30 Abril</span> - Operación Renta</li>
-                            `;
-                        }
-                        if (document.getElementById('dash-calendario')) document.getElementById('dash-calendario').innerHTML = calHtml;
-                    } catch(e) {
-                        if (document.getElementById('dash-calendario')) document.getElementById('dash-calendario').innerHTML = `<li>${client.CALENDARIO || 'Calendario Estándar'}</li>`;
+                        const parsed = JSON.parse(calendarValue);
+                        calendarItems = Array.isArray(parsed) ? parsed : [calendarValue];
+                    } catch {
+                        calendarItems = [calendarValue];
                     }
+                }
+                calendarList.replaceChildren();
+                if (calendarItems.length === 0) {
+                    const item = document.createElement('li');
+                    item.textContent = 'Calendario no configurado.';
+                    calendarList.appendChild(item);
                 } else {
-                    if (document.getElementById('dash-regimen')) document.getElementById('dash-regimen').innerText = "No configurado";
-                    if (document.getElementById('dash-calendario')) document.getElementById('dash-calendario').innerHTML = `<li>Completa tu onboarding.</li>`;
-                    // Forzar mostrar el modal si no hay datos en la DB (aunque localStorage diga que sí)
-                    if (modalOnboarding) modalOnboarding.style.display = 'flex';
+                    calendarItems.forEach(entry => {
+                        const item = document.createElement('li');
+                        const text = typeof entry === 'string'
+                            ? entry
+                            : [entry.obligacion, entry.vencimiento, entry.frecuencia].filter(Boolean).join(' — ');
+                        item.textContent = text || 'Obligación sin detalle.';
+                        calendarList.appendChild(item);
+                    });
                 }
             }
-        } catch(e) {
-            console.error("Error al cargar el perfil en el dashboard", e);
+
+            const hasTaxProfile = Boolean(regimen !== 'No configurado' || registeredVat !== undefined || onboardingVat !== undefined);
+            if (modalOnboarding) modalOnboarding.style.display = hasTaxProfile ? 'none' : 'flex';
+        } catch (error) {
+            console.error('Error al cargar el perfil tributario:', error);
+            setText('dash-regimen', 'No disponible');
+            setText('dash-ppm', 'No disponible');
+            setText('dash-iva', 'No disponible');
+            const calendarList = document.getElementById('dash-calendario');
+            if (calendarList) {
+                calendarList.replaceChildren();
+                const item = document.createElement('li');
+                item.textContent = 'No se pudo cargar el calendario.';
+                calendarList.appendChild(item);
+            }
+            if (warning) {
+                warning.textContent = 'No se pudo sincronizar el perfil tributario. Intenta actualizar el portal.';
+                warning.style.display = 'block';
+            }
         }
     }
 
@@ -1010,7 +1278,6 @@ document.addEventListener('DOMContentLoaded', () => {
                 const result = await response.json();
                 
                 if (result.success) {
-                    localStorage.setItem('onboarding_tributario_done', 'true');
                     modalOnboarding.style.display = 'none';
                     alert(`¡Configuración completada!\nTu régimen inferido es: ${result.regimen}\nRevisa tu nuevo calendario tributario.`);
                     cargarPerfilTributario();
@@ -1031,35 +1298,49 @@ document.addEventListener('DOMContentLoaded', () => {
 async function loadImpuestos() {
     const tbody = document.querySelector('#tabla-impuestos tbody');
     if (!tbody) return;
-    tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;">Cargando...</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="8" style="text-align:center;">Cargando...</td></tr>';
     const rut = getLoggedRut();
+    await loadClientSummary();
 
     try {
-        const response = await fetch(`/api/cliente/f29?rutCliente=${rut}`);
+        const response = await fetch(`/api/cliente/f29?rutCliente=${encodeURIComponent(rut)}`);
         const data = await response.json();
+        if (!response.ok || !data.success) {
+            throw new Error(data.error || `No se pudieron cargar los F29 (HTTP ${response.status}).`);
+        }
 
         if (data.success && data.data && data.data.length > 0) {
             tbody.innerHTML = '';
+            const stateColors = {
+                borrador: { bg: 'rgba(255,193,7,0.18)', color: '#ffc107', label: 'Borrador' },
+                revisado: { bg: 'rgba(96,165,250,0.2)', color: '#60a5fa', label: 'Revisado' },
+                declarado: { bg: 'rgba(74,222,128,0.18)', color: '#4ade80', label: 'Declarado SII' },
+                pagado: { bg: 'rgba(34,197,94,0.25)', color: '#4ade80', label: 'Pagado' }
+            };
             data.data.forEach(f29 => {
-                let fechaDisplay = f29.mesAno;
-                
+                const fechaDisplay = f29.mesAno || '-';
+                const ivaAPagar = f29.ivaAPagar ?? Math.max(0, Number(f29.ivaVentas) - Number(f29.ivaCompras));
+                const remanenteSig = Number(f29.remanenteSiguiente) || 0;
+                const st = stateColors[String(f29.estado || 'borrador').toLowerCase()] || stateColors.borrador;
                 const tr = document.createElement('tr');
                 tr.innerHTML = `
                     <td>${fechaDisplay}</td>
-                    <td>$${Number(f29.ventasNetas).toLocaleString('es-CL')}</td>
-                    <td>$${Number(f29.comprasNetas).toLocaleString('es-CL')}</td>
-                    <td>$${Number(f29.ivaVentas - f29.ivaCompras).toLocaleString('es-CL')}</td>
-                    <td>$${Number(f29.ppm).toLocaleString('es-CL')}</td>
-                    <td style="font-weight: bold; color: #ffeb3b;">$${Number(f29.totalPagarF29).toLocaleString('es-CL')}</td>
+                    <td>$${Number(f29.ventasNetas || 0).toLocaleString('es-CL')}</td>
+                    <td>$${Number(f29.comprasNetas || 0).toLocaleString('es-CL')}</td>
+                    <td>$${Number(ivaAPagar || 0).toLocaleString('es-CL')}</td>
+                    <td style="color:#60a5fa;">$${remanenteSig.toLocaleString('es-CL')}</td>
+                    <td>$${Number(f29.ppm || 0).toLocaleString('es-CL')}</td>
+                    <td style="font-weight: bold; color: #ffeb3b;">$${Number(f29.totalPagarF29 || 0).toLocaleString('es-CL')}</td>
+                    <td><span style="background:${st.bg}; color:${st.color}; padding:3px 9px; border-radius:6px; font-size:12px; font-weight:600;">${st.label}</span></td>
                 `;
                 tbody.appendChild(tr);
             });
         } else {
-            tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;">No hay F29 registrados</td></tr>';
+            tbody.innerHTML = '<tr><td colspan="8" style="text-align:center;">No hay F29 registrados</td></tr>';
         }
     } catch (error) {
-        console.warn("Error cargando impuestos:", error);
-        tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;">Error al cargar datos</td></tr>';
+        console.error("Error cargando impuestos:", error);
+        tbody.innerHTML = '<tr><td colspan="8" style="text-align:center; color:#ff6b6b;">No se pudieron cargar los datos tributarios.</td></tr>';
     }
 }
 
@@ -1169,9 +1450,9 @@ function renderCliDteTable() {
 
 async function sendCliDteToBackend() {
     const mes = document.getElementById('cli-dte-mes').value;
-    // Harcoded for demo purposes (real system uses session)
-    const activeClientRut = "76.123.456-7"; 
+    const activeClientRut = getLoggedRut();
 
+    if (!activeClientRut) return alert("No se pudo identificar la empresa autenticada. Vuelve a iniciar sesión.");
     if(!mes) return alert("Debe seleccionar Mes/Ao");
     if(window.facturasCliDTE.length === 0) return alert("No hay facturas para enviar.");
 
@@ -1188,7 +1469,7 @@ async function sendCliDteToBackend() {
             facturas: window.facturasCliDTE
         };
 
-        const response = await fetch('http://localhost:3000/api/upload-facturas-pendientes', {
+        const response = await fetch('/api/upload-facturas-pendientes', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(payload)
@@ -1201,11 +1482,11 @@ async function sendCliDteToBackend() {
             window.facturasCliDTE = [];
             renderCliDteTable();
         } else {
-            alert("Error del servidor: " + (result.msg || result.error));
+            alert(safeClientError(result.msg || result.error, "No se pudieron enviar las facturas.", response.status));
         }
     } catch (error) {
-        console.error(error);
-        alert("Error de conexión al enviar las facturas.");
+        console.error('Error enviando facturas:', window.SVErrorSanitizer ? window.SVErrorSanitizer.sanitizeForLog(error) : 'send_dte_error');
+        alert(safeClientError(error, "Error de conexión al enviar las facturas."));
     } finally {
         btn.disabled = false;
         btn.innerText = "Enviar al Contador";
@@ -1218,10 +1499,14 @@ window.loadVentas = async function() {
     if (!tbody) return;
     
     tbody.innerHTML = '<tr><td colspan="4" style="text-align:center;">Cargando ventas...</td></tr>';
+    await loadClientSummary();
     
     try {
-        const response = await fetch(`/api/cliente/dte?rutCliente=${getLoggedRut()}`);
+        const response = await fetch(`/api/cliente/dte?rutCliente=${encodeURIComponent(getLoggedRut())}`);
         const result = await response.json();
+        if (!response.ok || !result.success) {
+            throw new Error(result.error || `No se pudieron cargar las ventas (HTTP ${response.status}).`);
+        }
         if (result.success && result.data && result.data.length > 0) {
             const ventas = result.data.filter(f => (f.TIPO || '').toUpperCase() === 'VENTA');
             if (ventas.length === 0) {
@@ -1244,6 +1529,7 @@ window.loadVentas = async function() {
             tbody.innerHTML = '<tr><td colspan="4" style="text-align:center;">No hay ventas registradas</td></tr>';
         }
     } catch(e) {
+        console.error('Error al cargar ventas:', e);
         tbody.innerHTML = '<tr><td colspan="4" style="text-align:center; color:#ff6b6b;">Error de conexión</td></tr>';
     }
 };
@@ -1253,10 +1539,14 @@ window.loadCompras = async function() {
     if (!tbody) return;
     
     tbody.innerHTML = '<tr><td colspan="4" style="text-align:center;">Cargando compras...</td></tr>';
+    await loadClientSummary();
     
     try {
-        const response = await fetch(`/api/cliente/dte?rutCliente=${getLoggedRut()}`);
+        const response = await fetch(`/api/cliente/dte?rutCliente=${encodeURIComponent(getLoggedRut())}`);
         const result = await response.json();
+        if (!response.ok || !result.success) {
+            throw new Error(result.error || `No se pudieron cargar las compras (HTTP ${response.status}).`);
+        }
         if (result.success && result.data && result.data.length > 0) {
             const compras = result.data.filter(f => (f.TIPO || '').toUpperCase() === 'COMPRA');
             if (compras.length === 0) {
@@ -1279,65 +1569,263 @@ window.loadCompras = async function() {
             tbody.innerHTML = '<tr><td colspan="4" style="text-align:center;">No hay compras registradas</td></tr>';
         }
     } catch(e) {
+        console.error('Error al cargar compras:', e);
         tbody.innerHTML = '<tr><td colspan="4" style="text-align:center; color:#ff6b6b;">Error de conexión</td></tr>';
     }
 };
 
-window.loadContabilidad = function() {
+function getClientPeriodValue(inputId) {
+    const input = document.getElementById(inputId);
+    if (!input) return '';
+    if (!input.value) {
+        const now = new Date();
+        input.value = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+    }
+    return input.value;
+}
+
+function getClientRecordPeriod(value) {
+    const text = String(value || '').trim();
+    const yearFirst = text.match(/^(\d{4})[-/](\d{1,2})/);
+    if (yearFirst) return `${yearFirst[1]}-${String(yearFirst[2]).padStart(2, '0')}`;
+    const monthFirst = text.match(/^(\d{1,2})[-/](\d{4})/);
+    if (monthFirst) return `${monthFirst[2]}-${String(monthFirst[1]).padStart(2, '0')}`;
+    return '';
+}
+
+function getClientBankAmount(movement) {
+    const amount = Number(movement.monto) || 0;
+    const direction = String(movement.cargoAbono || movement.cargosAbonos || movement.tipo || '').toUpperCase();
+    if (direction.includes('CARGO')) return -Math.abs(amount);
+    if (direction.includes('ABONO')) return Math.abs(amount);
+    return amount;
+}
+
+function appendClientCell(row, value) {
+    const cell = document.createElement('td');
+    cell.textContent = value == null ? '-' : String(value);
+    row.appendChild(cell);
+    return cell;
+}
+
+function showClientTableMessage(tbody, colspan, message, isError = false) {
+    const row = document.createElement('tr');
+    const cell = document.createElement('td');
+    cell.colSpan = colspan;
+    cell.style.textAlign = 'center';
+    if (isError) cell.style.color = '#ff6b6b';
+    cell.textContent = isError
+        ? safeClientError(message, 'No se pudo cargar la información. Intenta nuevamente.')
+        : message;
+    row.appendChild(cell);
+    tbody.replaceChildren(row);
+}
+
+window.loadFlujoCaja = async function() {
+    const tbody = document.getElementById('table-flujo-caja-body');
+    if (!tbody) return;
+    const periodo = getClientPeriodValue('flujo-caja-periodo');
+    const rutCliente = getLoggedRut();
+    tbody.innerHTML = '<tr><td colspan="4" style="text-align:center;">Cargando movimientos...</td></tr>';
+
+    try {
+        if (!rutCliente) throw new Error('No se pudo identificar la empresa autenticada.');
+        const response = await fetch(`/api/movimientos-cartola?rutCliente=${encodeURIComponent(rutCliente)}`);
+        const result = await response.json();
+        if (!response.ok || !result.success || !Array.isArray(result.movimientos)) {
+            throw new Error(result.error || `No se pudieron cargar los movimientos (HTTP ${response.status}).`);
+        }
+
+        const movimientos = result.movimientos.filter(movement =>
+            getClientRecordPeriod(movement.fecha) === periodo
+        );
+        const entradas = movimientos.reduce((total, movement) => total + Math.max(0, getClientBankAmount(movement)), 0);
+        const salidas = movimientos.reduce((total, movement) => total + Math.max(0, -getClientBankAmount(movement)), 0);
+        document.getElementById('flujo-caja-entradas').textContent = formatClientCurrency(entradas);
+        document.getElementById('flujo-caja-salidas').textContent = formatClientCurrency(salidas);
+        document.getElementById('flujo-caja-neto').textContent = formatClientCurrency(entradas - salidas);
+
+        tbody.replaceChildren();
+        if (movimientos.length === 0) {
+            tbody.innerHTML = '<tr><td colspan="4" style="text-align:center;">No hay movimientos bancarios para este período.</td></tr>';
+            return;
+        }
+        movimientos.forEach(movement => {
+            const row = document.createElement('tr');
+            const amount = getClientBankAmount(movement);
+            appendClientCell(row, movement.fecha || '-');
+            appendClientCell(row, movement.glosaBanco || movement.descripcion || movement.glosa || '-');
+            const amountCell = appendClientCell(row, formatClientCurrency(amount));
+            amountCell.style.color = amount < 0 ? '#ff6b6b' : '#4ade80';
+            appendClientCell(row, movement.conciliado ? 'Conciliado' : 'Pendiente');
+            tbody.appendChild(row);
+        });
+    } catch (error) {
+        console.error('Error cargando flujo de caja:', window.SVErrorSanitizer ? window.SVErrorSanitizer.sanitizeForLog(error) : 'flujo_caja_error');
+        showClientTableMessage(tbody, 4, safeClientError(error, 'No se pudo cargar el flujo de caja. Intenta nuevamente.'), true);
+    }
+};
+
+window.loadPagosProveedores = async function() {
+    const tbody = document.getElementById('table-pagos-proveedores-body');
+    if (!tbody) return;
+    const periodo = getClientPeriodValue('pagos-proveedores-periodo');
+    const rutCliente = getLoggedRut();
+    tbody.innerHTML = '<tr><td colspan="5" style="text-align:center;">Cargando compras...</td></tr>';
+
+    try {
+        if (!rutCliente) throw new Error('No se pudo identificar la empresa autenticada.');
+        const response = await fetch(`/api/cliente/dte?rutCliente=${encodeURIComponent(rutCliente)}`);
+        const result = await response.json();
+        if (!response.ok || !result.success || !Array.isArray(result.data)) {
+            throw new Error(result.error || `No se pudieron cargar las compras (HTTP ${response.status}).`);
+        }
+
+        const compras = result.data.filter(invoice =>
+            String(invoice.TIPO || '').toUpperCase() === 'COMPRA' &&
+            getClientRecordPeriod(invoice['MES_AÑO'] || invoice.periodo || invoice.FECHA) === periodo
+        );
+        const pendientes = compras.filter(invoice => {
+            const estado = String(invoice.estado || '').toUpperCase();
+            return estado !== 'CONCILIADO' && estado !== 'PAGADO' && invoice.origen !== 'BANCO';
+        });
+        document.getElementById('pagos-proveedores-cantidad').textContent = String(pendientes.length);
+        document.getElementById('pagos-proveedores-saldo').textContent = formatClientCurrency(
+            pendientes.reduce((total, invoice) => total + (Number(invoice.TOTAL) || 0), 0)
+        );
+
+        tbody.replaceChildren();
+        if (compras.length === 0) {
+            tbody.innerHTML = '<tr><td colspan="5" style="text-align:center;">No hay compras para este período.</td></tr>';
+            return;
+        }
+        compras.forEach(invoice => {
+            const row = document.createElement('tr');
+            const estado = String(invoice.estado || '').toUpperCase();
+            const pagada = estado === 'CONCILIADO' || estado === 'PAGADO' || invoice.origen === 'BANCO';
+            appendClientCell(row, invoice.FECHA_EMISION || invoice.FECHA || '-');
+            appendClientCell(row, invoice.RAZON_SOCIAL_EMISOR || invoice.RUT_EMISOR || '-');
+            appendClientCell(row, invoice.FOLIO || '-');
+            appendClientCell(row, formatClientCurrency(invoice.TOTAL));
+            appendClientCell(row, pagada ? 'Pagada / conciliada' : 'Pendiente de pago');
+            tbody.appendChild(row);
+        });
+    } catch (error) {
+        console.error('Error cargando pagos a proveedores:', window.SVErrorSanitizer ? window.SVErrorSanitizer.sanitizeForLog(error) : 'pagos_proveedores_error');
+        showClientTableMessage(tbody, 5, safeClientError(error, 'No se pudieron cargar los pagos a proveedores. Intenta nuevamente.'), true);
+    }
+};
+
+window.loadReportes = function() {
+    getClientPeriodValue('reporte-contable-periodo');
+};
+
+window.downloadClientReportPdf = async function() {
+    const status = document.getElementById('reporte-contable-estado');
+    const periodo = getClientPeriodValue('reporte-contable-periodo');
+    const rutCliente = getLoggedRut();
+    if (!rutCliente) {
+        if (status) status.textContent = 'No se pudo identificar la empresa autenticada.';
+        return;
+    }
+
+    if (status) status.textContent = 'Generando reporte...';
+    try {
+        const response = await fetch(
+            `/api/cliente/reporte-pdf?rutCliente=${encodeURIComponent(rutCliente)}&periodo=${encodeURIComponent(periodo)}`
+        );
+        if (!response.ok) {
+            let message = `No se pudo generar el reporte (HTTP ${response.status}).`;
+            try {
+                const result = await response.json();
+                message = result.error || message;
+            } catch (error) {
+                console.error('Error leyendo respuesta del reporte:', error);
+            }
+            throw new Error(message);
+        }
+        const blob = await response.blob();
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = `reporte_contable_${periodo}.pdf`;
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        if (status) status.textContent = 'Reporte PDF descargado.';
+    } catch (error) {
+        console.error('Error descargando reporte contable:', window.SVErrorSanitizer ? window.SVErrorSanitizer.sanitizeForLog(error) : 'reporte_error');
+        if (status) status.textContent = safeClientError(error, 'No se pudo generar el reporte en este momento.');
+    }
+};
+
+window.loadContabilidad = async function() {
     const tbody = document.getElementById('contabilidad-movimientos-body');
     if (!tbody) return;
-    
-    const mockContabilidad = [
-        { fecha: "12 jun", desc: "Venta a cliente Pérez", monto: 180000, tipo: "ingreso" },
-        { fecha: "10 jun", desc: "Pago arriendo local", monto: -320000, tipo: "gasto" },
-        { fecha: "05 jun", desc: "Sueldo trabajador", monto: -450000, tipo: "gasto" }
-    ];
-    
-    let html = '';
-    mockContabilidad.forEach(m => {
-        let color = m.tipo === 'ingreso' ? '#4ade80' : 'white';
-        let signo = m.monto > 0 ? '+' : '';
-        html += `
-            <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                <td style="color: #bbb; width: 100px; padding: 15px 10px; font-weight: 500;">${m.fecha}</td>
-                <td style="padding: 15px 10px; color: white;">${m.desc}</td>
-                <td style="text-align: right; color: ${color}; font-weight: 600; padding: 15px 10px;">${signo}$${Math.abs(m.monto).toLocaleString('es-CL')}</td>
-            </tr>
-        `;
-    });
-    tbody.innerHTML = html;
+    await loadClientSummary();
+    tbody.innerHTML = '<tr><td colspan="5" style="text-align:center; padding:20px;">Cargando asientos contables...</td></tr>';
+
+    try {
+        const rutCliente = getLoggedRut();
+        const response = await fetch(`/api/asientos?rutCliente=${encodeURIComponent(rutCliente)}`);
+        const result = await response.json();
+        if (!response.ok || !result.success) {
+            throw new Error(result.error || `No se pudieron cargar los asientos (HTTP ${response.status}).`);
+        }
+
+        if (!Array.isArray(result.data) || result.data.length === 0) {
+            tbody.innerHTML = '<tr><td colspan="5" style="text-align:center; padding:20px;">No hay asientos contables registrados.</td></tr>';
+            return;
+        }
+
+        tbody.replaceChildren();
+        result.data.forEach(asiento => {
+            const row = document.createElement('tr');
+            const dateCell = document.createElement('td');
+            const periodCell = document.createElement('td');
+            const detailCell = document.createElement('td');
+            const debitCell = document.createElement('td');
+            const creditCell = document.createElement('td');
+            const movements = Array.isArray(asiento.movimientos) ? asiento.movimientos : [];
+            const debit = Number(asiento.totalDebe) || movements.reduce((sum, movement) => sum + (Number(movement.debe) || 0), 0);
+            const credit = Number(asiento.totalHaber) || movements.reduce((sum, movement) => sum + (Number(movement.haber) || 0), 0);
+
+            dateCell.textContent = asiento.fecha || '—';
+            periodCell.textContent = asiento.periodo?.id || '—';
+            detailCell.textContent = asiento.glosa || 'Asiento contable';
+            debitCell.textContent = formatClientCurrency(debit);
+            creditCell.textContent = formatClientCurrency(credit);
+            debitCell.style.textAlign = 'right';
+            creditCell.style.textAlign = 'right';
+            row.append(dateCell, periodCell, detailCell, debitCell, creditCell);
+            tbody.appendChild(row);
+        });
+    } catch (error) {
+        console.error('Error al cargar asientos contables:', error);
+        tbody.innerHTML = '<tr><td colspan="5" style="text-align:center; padding:20px; color:#ff6b6b;">No se pudieron cargar los asientos contables.</td></tr>';
+    }
 };
 
 window.loadRemuneracionesCliente = function() {
     loadLiquidaciones();
 };
 
-// Update dashboard profile
-document.addEventListener('DOMContentLoaded', () => {
-    const dashRegimen = document.getElementById('dash-regimen');
-    const dashPpm = document.getElementById('dash-ppm');
-    const dashIva = document.getElementById('dash-iva');
-    const dashCalendario = document.getElementById('dash-calendario');
-    
-    if (dashRegimen) dashRegimen.innerText = "Pro Pyme Transparente";
-    if (dashPpm) dashPpm.innerText = "1.5%";
-    if (dashIva) dashIva.innerText = "Sí";
-    
-    if (dashCalendario) {
-        dashCalendario.innerHTML = `
-            <li><span style="color: #ffc107;">12 Jun</span> - Pago PreviRed</li>
-            <li><span style="color: #4ade80;">20 Jun</span> - Declaración F29</li>
-            <li><span style="color: #aaa;">30 Jun</span> - Cierre Mes Contable</li>
-        `;
-    }
-});
-
+function downloadPayrollPdfBase64(base64, filename) {
+    const binary = window.atob(base64);
+    const bytes = Uint8Array.from(binary, char => char.charCodeAt(0));
+    const url = URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = filename || 'liquidacion.pdf';
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
 
 async function loadLiquidaciones() {
     const tbody = document.getElementById('table-rem-body');
     if(!tbody) return;
 
     tbody.innerHTML = '<tr><td colspan="4" style="text-align:center; padding: 20px;">Cargando liquidaciones...</td></tr>';
+    await loadClientSummary();
     const rut = getLoggedRut();
 
     try {
@@ -1347,9 +1835,12 @@ async function loadLiquidaciones() {
             body: JSON.stringify({ clienteId: rut })
         });
         const result = await response.json();
+        if (!response.ok || !result.success) {
+            throw new Error(result.error || `No se pudieron cargar las liquidaciones (HTTP ${response.status}).`);
+        }
 
-        if (result.success && result.data && result.data.length > 0) {
-            tbody.innerHTML = '';
+        if (Array.isArray(result.data) && result.data.length > 0) {
+            tbody.replaceChildren();
             
             // Fix table header if needed
             const thead = tbody.parentElement.querySelector('thead tr');
@@ -1360,24 +1851,50 @@ async function loadLiquidaciones() {
             }
 
             result.data.forEach(row => {
+                const liquidacion = row.liquidacion || row;
                 const tr = document.createElement('tr');
-                tr.innerHTML = `
-                    <td>
-                        <div style="font-weight: 500;">${row.NOMBRE_TRABAJADOR || '-'}</div>
-                        <div style="font-size: 11px; color: #888;">Periodo: ${row.periodo || row.MES_AO || '-'}</div>
-                    </td>
-                    <td style="font-weight: 500;">$${Number(row.LIQUIDO_A_PAGAR || 0).toLocaleString('es-CL')}</td>
-                    <td><span class="badge badge-success">Generada</span></td>
-                    <td>
-                        <button class="btn-primary" style="padding: 5px 10px; font-size: 12px; background: transparent; border: 1px solid #02ba9c; color: #02ba9c;" onclick="descargarPDF('${row.urlPDF}')">
-                            <i class="fas fa-download"></i> Descargar
-                        </button>
-                    </td>
-                `;
+                const workerCell = document.createElement('td');
+                const name = document.createElement('div');
+                name.style.fontWeight = '500';
+                name.textContent = row.trabajadorNombre || row.NOMBRE_TRABAJADOR || row.trabajadorId || '-';
+                const period = document.createElement('div');
+                period.style.cssText = 'font-size: 11px; color: #888;';
+                period.textContent = `Periodo: ${row.periodo || row.MES_AO || '-'}`;
+                workerCell.append(name, period);
+
+                const netCell = document.createElement('td');
+                netCell.style.fontWeight = '500';
+                netCell.textContent = formatClientCurrency(liquidacion.liquido_pago ?? row.LIQUIDO_A_PAGAR);
+
+                const statusCell = document.createElement('td');
+                const status = document.createElement('span');
+                status.className = 'badge badge-success';
+                status.textContent = 'Generada';
+                statusCell.appendChild(status);
+
+                const actionCell = document.createElement('td');
+                if (row.urlPDF || row.pdfBase64) {
+                    const button = document.createElement('button');
+                    button.className = 'btn-primary';
+                    button.style.cssText = 'padding: 5px 10px; font-size: 12px; background: transparent; border: 1px solid #02ba9c; color: #02ba9c;';
+                    button.innerHTML = '<i class="fas fa-download"></i> Descargar';
+                    button.addEventListener('click', () => {
+                        if (row.urlPDF) {
+                            window.descargarPDF(row.urlPDF);
+                        } else {
+                            downloadPayrollPdfBase64(row.pdfBase64, `liquidacion_${row.periodo || 'periodo'}_${row.trabajadorId || 'trabajador'}.pdf`);
+                        }
+                    });
+                    actionCell.appendChild(button);
+                } else {
+                    actionCell.textContent = 'PDF no disponible';
+                }
+
+                tr.append(workerCell, netCell, statusCell, actionCell);
                 tbody.appendChild(tr);
             });
         } else {
-            tbody.innerHTML = '<tr><td colspan="4" style="text-align:center; padding: 20px;">No hay liquidaciones generadas para este período.</td></tr>';
+            tbody.innerHTML = '<tr><td colspan="4" style="text-align:center; padding: 20px;">No hay liquidaciones registradas para esta empresa.</td></tr>';
         }
     } catch (error) {
         console.error("Error al cargar liquidaciones:", error);
@@ -1396,18 +1913,20 @@ window.descargarPDF = async function(filePath) {
         const response = await fetch('/api/remuneraciones/descargar-pdf', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ filePath })
+            body: JSON.stringify({ filePath, clienteId: getLoggedRut() })
         });
         
         const result = await response.json();
         
         if (result.success && result.url) {
             window.open(result.url, '_blank');
+        } else if (result.success && result.pdfBase64) {
+            downloadPayrollPdfBase64(result.pdfBase64, result.filename || 'liquidacion.pdf');
         } else {
-            alert("Error al obtener el enlace de descarga: " + (result.error || "Desconocido"));
+            alert(safeClientError(result.error, "No se pudo obtener el enlace de descarga.", response.status));
         }
     } catch (e) {
-        alert("Error de conexión al servidor.");
+        alert(safeClientError(e, "Error de conexión al servidor."));
     }
 }
 
@@ -1421,8 +1940,26 @@ window.handleFileSelect = function(event) {
     const btn = document.getElementById('btn-upload-doc');
     
     if (file) {
+        if (file.size === 0) {
+            alert("El archivo seleccionado está vacío.");
+            event.target.value = '';
+            currentFileToUpload = null;
+            display.innerText = "Ningún archivo seleccionado (Max 10MB)";
+            btn.style.display = 'none';
+            return;
+        }
         if (file.size > 10 * 1024 * 1024) {
             alert("El archivo excede el límite de 10MB");
+            event.target.value = '';
+            currentFileToUpload = null;
+            display.innerText = "Ningún archivo seleccionado (Max 10MB)";
+            btn.style.display = 'none';
+            return;
+        }
+        const nameParts = String(file.name || '').toLowerCase().split('.').filter(Boolean);
+        const suspiciousIntermediateExts = new Set(['exe', 'bat', 'cmd', 'js', 'mjs', 'php', 'sh', 'ps1', 'html', 'htm', 'svg', 'vbs', 'dll', 'msi', 'scr']);
+        if (nameParts.length > 2 && nameParts.slice(1, -1).some(ext => suspiciousIntermediateExts.has(ext))) {
+            alert("Nombre de archivo rechazado por doble extensión sospechosa.");
             event.target.value = '';
             currentFileToUpload = null;
             display.innerText = "Ningún archivo seleccionado (Max 10MB)";
@@ -1439,85 +1976,145 @@ window.handleFileSelect = function(event) {
     }
 }
 
+let isClientDocumentUploadInFlight = false;
+let pendingClientUploadAttemptKey = null;
+let pendingClientUploadFingerprint = '';
+
+function createClientUploadIdempotencyKey() {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+        return `cli-${crypto.randomUUID()}`;
+    }
+    return `cli-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function readClientFileAsDataUrl(file) {
+    return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = () => reject(new Error('No se pudo leer el archivo seleccionado.'));
+        reader.onabort = () => reject(new Error('La lectura del archivo fue cancelada.'));
+        reader.readAsDataURL(file);
+    });
+}
+
+function formatClientDocumentError(data, httpStatus, fallback) {
+    const code = data && typeof data.code === 'string' ? data.code : '';
+    const serverMsg = data && typeof data.error === 'string' ? data.error : '';
+    if (httpStatus === 413 || code === 'FILE_TOO_LARGE') {
+        return safeClientError(serverMsg || 'El archivo excede el tamaño máximo permitido (10 MB).', 'El archivo excede el tamaño máximo permitido (10 MB).', 413);
+    }
+    if (code === 'SUSPICIOUS_DOUBLE_EXTENSION') {
+        return safeClientError(serverMsg || 'Nombre de archivo rechazado por doble extensión sospechosa.', 'Nombre de archivo rechazado por doble extensión sospechosa.', 415);
+    }
+    if (code === 'INVALID_FILE_SIGNATURE') {
+        return safeClientError(serverMsg || 'El contenido real del archivo está dañado o no corresponde al formato declarado.', 'El contenido real del archivo está dañado o no corresponde al formato declarado.', 415);
+    }
+    if (httpStatus === 415 || code === 'UNSUPPORTED_FILE_TYPE' || code === 'INVALID_MIME_TYPE') {
+        return safeClientError(serverMsg || 'Tipo de archivo no permitido. Verifica los formatos habilitados (PDF por defecto).', 'Tipo de archivo no permitido. Verifica los formatos habilitados (PDF por defecto).', 415);
+    }
+    if (httpStatus === 403 || code === 'ACCESS_DENIED') {
+        return safeClientError(serverMsg || 'No tienes permiso para acceder a este documento.', 'No tienes permiso para acceder a este documento.', 403);
+    }
+    if (httpStatus === 404 || code === 'DOCUMENT_NOT_FOUND') {
+        return safeClientError(serverMsg || 'El documento solicitado no está disponible.', 'El documento solicitado no está disponible.', 404);
+    }
+    if (httpStatus === 409 || code === 'UPLOAD_IN_PROGRESS') {
+        return safeClientError(serverMsg || 'Ya hay una subida en curso para este documento. Espera unos segundos.', 'Ya hay una subida en curso para este documento. Espera unos segundos.', 409);
+    }
+    return safeClientError(serverMsg, fallback || 'No se pudo completar la operación documental.', httpStatus);
+}
+
 window.uploadClientDocument = async function() {
-    if (!currentFileToUpload) return;
-    
+    if (!currentFileToUpload || isClientDocumentUploadInFlight) return;
+
     const btn = document.getElementById('btn-upload-doc');
     const display = document.getElementById('file-name-display');
     const fileInput = document.getElementById('client-doc-upload');
-    
+    const categoriaEl = document.getElementById('client-doc-categoria');
+    const categoria = categoriaEl ? String(categoriaEl.value || 'documentos').trim() : 'documentos';
+
+    const fingerprint = `${categoria}::${currentFileToUpload.name}::${currentFileToUpload.size}::${currentFileToUpload.lastModified}`;
+    if (!pendingClientUploadAttemptKey || pendingClientUploadFingerprint !== fingerprint) {
+        pendingClientUploadAttemptKey = createClientUploadIdempotencyKey();
+        pendingClientUploadFingerprint = fingerprint;
+    }
+
+    isClientDocumentUploadInFlight = true;
     btn.disabled = true;
     btn.innerText = "Subiendo...";
-    
+
     try {
-        // Convert file to Base64
-        const reader = new FileReader();
-        reader.readAsDataURL(currentFileToUpload);
-        
-        reader.onload = async function() {
-            const base64 = reader.result;
-            
-            const payload = {
+        const base64 = await readClientFileAsDataUrl(currentFileToUpload);
+        const token = await getClientAuthToken();
+        const response = await fetch('/api/documentos/upload', {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'Authorization': `Bearer ${token}`,
+                'X-Idempotency-Key': pendingClientUploadAttemptKey
+            },
+            body: JSON.stringify({
                 fileBase64: base64,
                 filename: currentFileToUpload.name,
-                mimeType: currentFileToUpload.type
-            };
-            
-            const token = await auth.currentUser.getIdToken();
-            const response = await fetch('http://localhost:3000/api/documentos/upload', {
-                method: 'POST',
-                headers: { 
-                    'Content-Type': 'application/json',
-                    'Authorization': `Bearer ${token}`
-                },
-                body: JSON.stringify(payload)
-            });
-            
-            const result = await response.json();
-            if (result.success) {
-                alert("✅ Documento subido con éxito y enviado al contador.");
-                // Reset form
-                currentFileToUpload = null;
-                fileInput.value = '';
-                display.innerText = "Ningún archivo seleccionado (Max 10MB)";
-                btn.style.display = 'none';
-                btn.disabled = false;
-                btn.innerText = "Subir Archivo";
-                
-                // Recargar tabla de documentos
-                if (typeof loadMisDocumentos === 'function') {
-                    loadMisDocumentos();
-                }
-            } else {
-                alert("Error al subir documento: " + (result.error || "Desconocido"));
-                btn.disabled = false;
-                btn.innerText = "Subir Archivo";
+                mimeType: currentFileToUpload.type,
+                categoria,
+                idempotencyKey: pendingClientUploadAttemptKey
+            })
+        });
+
+        const result = await response.json().catch(() => ({}));
+        if (response.ok && result.success) {
+            pendingClientUploadAttemptKey = null;
+            pendingClientUploadFingerprint = '';
+            alert(result.posibleDuplicado
+                ? "⚠️ Documento subido. Detectamos un archivo similar cargado previamente; el contador lo revisará evitando duplicidades."
+                : "✅ Documento subido con éxito y enviado al contador.");
+            currentFileToUpload = null;
+            fileInput.value = '';
+            if (categoriaEl) categoriaEl.value = 'documentos';
+            display.innerText = "Ningún archivo seleccionado (Max 10MB)";
+            btn.style.display = 'none';
+
+            if (typeof loadMisDocumentos === 'function') {
+                loadMisDocumentos();
             }
-        };
-        
-        reader.onerror = function() {
-            alert("Error al leer el archivo localmente.");
-            btn.disabled = false;
-            btn.innerText = "Subir Archivo";
-        };
-        
-    } catch (e) {
-        console.error(e);
-        alert("Error de conexión al subir.");
+            return;
+        }
+
+        if (result.estadoConciliacion === 'pendiente_conciliacion') {
+            pendingClientUploadAttemptKey = null;
+            pendingClientUploadFingerprint = '';
+            const incidentRef = result.incidentId ? ` (Ref: ${result.incidentId})` : '';
+            alert(
+                safeClientError(
+                    result.error,
+                    'El archivo fue cargado pero quedó pendiente de conciliación.',
+                    response.status
+                ) + incidentRef
+            );
+            return;
+        }
+
+        alert(formatClientDocumentError(result, response.status, 'No se pudo subir el documento.'));
+    } catch (uploadErr) {
+        console.error('Error al subir documento:', window.SVErrorSanitizer ? window.SVErrorSanitizer.sanitizeForLog(uploadErr) : 'upload_error');
+        alert(safeClientError(uploadErr, "No se pudo subir el documento."));
+    } finally {
+        isClientDocumentUploadInFlight = false;
         btn.disabled = false;
         btn.innerText = "Subir Archivo";
     }
-}
+};
 
 window.loadMisDocumentos = async function() {
     const tbody = document.getElementById('mis-documentos-body');
     if (!tbody) return;
     
-    tbody.innerHTML = '<tr><td colspan="5" style="text-align:center; padding: 20px;">Cargando tus documentos...</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="6" style="text-align:center; padding: 20px;">Cargando tus documentos...</td></tr>';
     
     try {
-        const token = await auth.currentUser.getIdToken();
-        const response = await fetch('http://localhost:3000/api/mis-documentos', {
+        const token = await getClientAuthToken();
+        const response = await fetch('/api/mis-documentos', {
             headers: { 'Authorization': `Bearer ${token}` }
         });
         const result = await response.json();
@@ -1525,48 +2122,88 @@ window.loadMisDocumentos = async function() {
         if (result.success) {
             tbody.innerHTML = '';
             if (result.data.length === 0) {
-                tbody.innerHTML = '<tr><td colspan="5" style="text-align:center; padding: 20px;">No hay documentos subidos aún.</td></tr>';
+                tbody.innerHTML = '<tr><td colspan="6" style="text-align:center; padding: 20px;">No hay documentos subidos aún.</td></tr>';
                 return;
             }
             
+            const statusMap = {
+                sin_clasificar: { bg: 'rgba(255,193,7,0.18)', color: '#ffc107', label: 'Pendiente de revisión' },
+                registrado: { bg: 'rgba(74,222,128,0.18)', color: '#4ade80', label: 'Registrado' },
+                clasificado: { bg: 'rgba(96,165,250,0.18)', color: '#60a5fa', label: 'Clasificado' },
+                duplicado: { bg: 'rgba(245,158,11,0.22)', color: '#fbbf24', label: 'Duplicado' },
+                observado: { bg: 'rgba(248,113,113,0.22)', color: '#f87171', label: 'Con observación' }
+            };
+
             result.data.forEach(doc => {
                 const tr = document.createElement('tr');
                 tr.style.borderBottom = '1px solid rgba(255,255,255,0.05)';
                 
                 const f = doc.fechaSubida ? new Date(doc.fechaSubida).toLocaleDateString() : '-';
-                const subidoPor = doc.subidoPor === 'contador' ? '<span style="color:#4ade80; font-weight:600;"><i class="fas fa-user-tie"></i> Contador</span>' : '<span style="color:#aaa;"><i class="fas fa-user"></i> Tú</span>';
-                
-                tr.innerHTML = `
-                    <td style="padding: 15px;">
-                        <div style="display:flex; align-items:center; gap:10px;">
-                            <i class="fas fa-file-pdf" style="color: #e74c3c; font-size: 20px;"></i>
-                            <div>
-                                <div style="font-weight: 500;">${doc.nombre || 'Documento'}</div>
-                                <div style="font-size: 11px; color: #888;">ID: ${doc.id.substring(0,6)}</div>
-                            </div>
-                        </div>
-                    </td>
-                    <td style="padding: 15px;">${subidoPor}</td>
-                    <td style="padding: 15px; color: #bbb;">${f}</td>
-                    <td style="padding: 15px;">
-                        <span style="background: rgba(255,255,255,0.1); padding: 4px 8px; border-radius: 4px; font-size: 12px; color: #fff;">
-                            ${doc.estado || 'Recibido'}
-                        </span>
-                    </td>
-                    <td style="padding: 15px;">
-                        <button onclick="viewClientDocument('${doc.id}')" style="background: var(--color-primary); color: white; border: none; padding: 6px 12px; border-radius: 6px; cursor: pointer;">
-                            <i class="fas fa-eye"></i> Ver
-                        </button>
-                    </td>
-                `;
+                const fileName = doc.nombreArchivo || doc.nombre || 'Documento';
+                const estadoKey = String(doc.estado || 'sin_clasificar').toLowerCase();
+                const statusInfo = statusMap[estadoKey] || { bg: 'rgba(255,255,255,0.1)', color: '#fff', label: doc.estado || 'Recibido' };
+                const statusLabel = estadoKey === 'registrado' && doc.duplicado
+                    ? 'Registrado (sin duplicar)'
+                    : statusInfo.label;
+
+                const tdDoc = document.createElement('td');
+                tdDoc.style.padding = '15px';
+                const docWrap = document.createElement('div');
+                docWrap.style.cssText = 'display:flex; align-items:center; gap:10px;';
+                const icon = document.createElement('i');
+                icon.className = fileName.toLowerCase().match(/\.(jpg|jpeg|png)$/) ? 'fas fa-image' : 'fas fa-file-pdf';
+                icon.style.cssText = `color: ${fileName.toLowerCase().match(/\.(jpg|jpeg|png)$/) ? '#4ade80' : '#e74c3c'}; font-size: 20px;`;
+                const docInfo = document.createElement('div');
+                const docTitle = document.createElement('div');
+                docTitle.style.fontWeight = '500';
+                docTitle.textContent = fileName;
+                const docSub = document.createElement('div');
+                docSub.style.cssText = 'font-size: 11px; color: #888;';
+                docSub.textContent = doc.clasificacion
+                    ? `${String(doc.clasificacion).replace(/_/g, ' ')} · ID: ${String(doc.id || '').substring(0, 6)}`
+                    : `ID: ${String(doc.id || '').substring(0, 6)}`;
+                docInfo.append(docTitle, docSub);
+                docWrap.append(icon, docInfo);
+                tdDoc.appendChild(docWrap);
+
+                const tdUploader = document.createElement('td');
+                tdUploader.style.padding = '15px';
+                tdUploader.innerHTML = doc.subidoPor === 'contador'
+                    ? '<span style="color:#4ade80; font-weight:600;"><i class="fas fa-user-tie"></i> Contador</span>'
+                    : '<span style="color:#aaa;"><i class="fas fa-user"></i> Tú</span>';
+
+                const tdFecha = document.createElement('td');
+                tdFecha.style.cssText = 'padding: 15px; color: #bbb;';
+                tdFecha.textContent = f;
+
+                const tdEstado = document.createElement('td');
+                tdEstado.style.padding = '15px';
+                const badge = document.createElement('span');
+                badge.style.cssText = `background: ${statusInfo.bg}; color: ${statusInfo.color}; padding: 4px 10px; border-radius: 6px; font-size: 12px; font-weight: 600; display: inline-block;`;
+                badge.textContent = statusLabel;
+                tdEstado.appendChild(badge);
+
+                const tdObs = document.createElement('td');
+                tdObs.style.cssText = 'padding: 15px; color: #cbd5e1; font-size: 13px; max-width: 260px;';
+                tdObs.textContent = doc.observacion ? doc.observacion : 'Sin observaciones';
+
+                const tdAccion = document.createElement('td');
+                tdAccion.style.padding = '15px';
+                const btnVer = document.createElement('button');
+                btnVer.style.cssText = 'background: var(--color-primary); color: white; border: none; padding: 6px 12px; border-radius: 6px; cursor: pointer;';
+                btnVer.innerHTML = '<i class="fas fa-eye"></i> Ver';
+                btnVer.addEventListener('click', () => viewClientDocument(doc.id));
+                tdAccion.appendChild(btnVer);
+
+                tr.append(tdDoc, tdUploader, tdFecha, tdEstado, tdObs, tdAccion);
                 tbody.appendChild(tr);
             });
         } else {
-            tbody.innerHTML = `<tr><td colspan="5" style="text-align:center; padding: 20px; color: #ff6b6b;">Error: ${result.error}</td></tr>`;
+            showClientTableMessage(tbody, 6, safeClientError(result.error, 'No se pudieron cargar tus documentos.', response.status), true);
         }
     } catch (e) {
-        console.error("Error al cargar documentos:", e);
-        tbody.innerHTML = '<tr><td colspan="5" style="text-align:center; padding: 20px; color: #ff6b6b;">Error de conexión.</td></tr>';
+        console.error("Error al cargar documentos:", window.SVErrorSanitizer ? window.SVErrorSanitizer.sanitizeForLog(e) : 'load_docs_error');
+        showClientTableMessage(tbody, 6, safeClientError(e, 'No se pudieron cargar tus documentos.'), true);
     }
 };
 
@@ -1577,10 +2214,10 @@ window.viewClientDocument = async function(documentoId) {
     }
     
     try {
-        const token = await auth.currentUser.getIdToken();
+        const token = await getClientAuthToken();
         // Mostrar un pequeño indicador de carga si se desea (opcional)
         
-        const response = await fetch(`http://localhost:3000/api/documentos/ver/${documentoId}`, {
+        const response = await fetch(`/api/documentos/ver/${encodeURIComponent(documentoId)}`, {
             method: 'GET',
             headers: { 
                 'Authorization': `Bearer ${token}` 
@@ -1588,12 +2225,8 @@ window.viewClientDocument = async function(documentoId) {
         });
         
         if (!response.ok) {
-            let errorMsg = "Error al abrir documento";
-            try {
-                const errData = await response.json();
-                errorMsg = errData.error || errorMsg;
-            } catch (e) {}
-            alert("Error: " + errorMsg);
+            const errData = await response.json().catch(() => ({}));
+            alert(formatClientDocumentError(errData, response.status, 'No se pudo abrir el documento.'));
             return;
         }
         
@@ -1609,7 +2242,480 @@ window.viewClientDocument = async function(documentoId) {
         // Nota: El blobUrl permanece en memoria. Idealmente, la nueva pestaña lo libera al cerrarse, 
         // o podríamos usar URL.revokeObjectURL(blobUrl) después de un tiempo si fuera descarga directa.
     } catch (e) {
-        console.error("Error al solicitar el documento:", e);
-        alert("Error de conexión al intentar ver el documento.");
+        console.error("Error al solicitar el documento:", window.SVErrorSanitizer ? window.SVErrorSanitizer.sanitizeForLog(e) : 'view_doc_error');
+        alert(safeClientError(e, "Error de conexión al intentar ver el documento."));
+    }
+};
+
+// ==========================================
+// SOLICITUDES TRANSVERSALES Y REMUNERACIONES HÍBRIDAS (CLIENTE)
+// ==========================================
+
+window.loadMisTrabajadoresCliente = async function() {
+    const tbody = document.getElementById('client-trabajadores-body');
+    const selectTrab = document.getElementById('cli-var-trabajador');
+    const periodoInput = document.getElementById('cli-var-periodo');
+    if (periodoInput && !periodoInput.value) {
+        periodoInput.value = new Date().toISOString().slice(0, 7);
+    }
+    if (!tbody) return;
+
+    tbody.innerHTML = '<tr><td colspan="5" style="text-align:center; padding: 16px;">Cargando equipo...</td></tr>';
+    try {
+        const response = await fetch('/api/cliente/trabajadores');
+        const result = await response.json();
+        if (!response.ok || !result.success) {
+            showClientTableMessage(tbody, 5, safeClientError(result.error, 'No se pudo cargar tu equipo.', response.status), true);
+            return;
+        }
+
+        const trabajadores = result.data || [];
+        if (selectTrab) {
+            selectTrab.innerHTML = '<option value="">Selecciona trabajador...</option>';
+            trabajadores.forEach(t => {
+                const opt = document.createElement('option');
+                opt.value = t.rut || t.id;
+                const fullName = `${t.NOMBRES || ''} ${t.APELLIDO_PATERNO || ''}`.trim() || t.nombres || t.id;
+                opt.textContent = `${fullName} (${t.rut || t.id})`;
+                selectTrab.appendChild(opt);
+            });
+        }
+
+        if (trabajadores.length === 0) {
+            tbody.innerHTML = '<tr><td colspan="5" style="text-align:center; padding: 16px; color:#888;">Aún no tienes trabajadores cargados. Usa el formulario superior para solicitar el alta al contador.</td></tr>';
+            return;
+        }
+
+        tbody.innerHTML = '';
+        const statusStyles = {
+            aprobado: { bg: 'rgba(74,222,128,0.18)', color: '#4ade80', label: 'Activo en nómina' },
+            pendiente_validacion: { bg: 'rgba(255,193,7,0.18)', color: '#ffc107', label: 'Pendiente validación contador' },
+            observado: { bg: 'rgba(248,113,113,0.2)', color: '#f87171', label: 'Observado por contador' }
+        };
+
+        trabajadores.forEach(t => {
+            const tr = document.createElement('tr');
+            const fullName = `${t.NOMBRES || ''} ${t.APELLIDO_PATERNO || ''}`.trim() || t.nombres || '-';
+            const sueldo = Number(t.SUELDO_BASE || t.sueldo_base || 0);
+            const estadoKey = t.estadoValidacion || (t.ACTIVO === false ? 'pendiente_validacion' : 'aprobado');
+            const st = statusStyles[estadoKey] || statusStyles.pendiente_validacion;
+
+            const tdRut = document.createElement('td');
+            tdRut.textContent = t.rut || t.id || '-';
+
+            const tdNombre = document.createElement('td');
+            tdNombre.style.fontWeight = '600';
+            tdNombre.textContent = fullName;
+
+            const tdSueldo = document.createElement('td');
+            tdSueldo.textContent = sueldo > 0 ? `$${sueldo.toLocaleString('es-CL')}` : '-';
+
+            const tdPrev = document.createElement('td');
+            tdPrev.textContent = `${t.AFP || t.afp || '-'} / ${t.SALUD || t.salud || '-'}`;
+
+            const tdEstado = document.createElement('td');
+            const badge = document.createElement('span');
+            badge.style.cssText = `background:${st.bg}; color:${st.color}; padding:4px 10px; border-radius:6px; font-size:12px; font-weight:600; display:inline-block;`;
+            badge.textContent = st.label;
+            tdEstado.appendChild(badge);
+            if (t.observacionContador && estadoKey === 'observado') {
+                const note = document.createElement('div');
+                note.style.cssText = 'font-size:11px; color:#fca5a5; margin-top:4px;';
+                note.textContent = t.observacionContador;
+                tdEstado.appendChild(note);
+            }
+
+            tr.append(tdRut, tdNombre, tdSueldo, tdPrev, tdEstado);
+            tbody.appendChild(tr);
+        });
+    } catch (e) {
+        console.error('Error cargando trabajadores del cliente:', e);
+        tbody.innerHTML = '<tr><td colspan="5" style="text-align:center; padding: 16px; color:#ff6b6b;">Error de conexión.</td></tr>';
+    }
+};
+
+window.enviarSolicitudTrabajador = async function() {
+    const btn = document.getElementById('btn-cli-enviar-trabajador');
+    const payload = {
+        rut_trabajador: document.getElementById('cli-trab-rut')?.value.trim(),
+        nombre: document.getElementById('cli-trab-nombre')?.value.trim(),
+        fecha_contrato: document.getElementById('cli-trab-fecha')?.value,
+        tipo_contrato: document.getElementById('cli-trab-tipo')?.value,
+        sueldo_base: Number(document.getElementById('cli-trab-sueldo')?.value) || 0,
+        afp: document.getElementById('cli-trab-afp')?.value,
+        salud: document.getElementById('cli-trab-salud')?.value,
+        plan_uf: Number(document.getElementById('cli-trab-plan')?.value) || 0,
+        cargas: Number(document.getElementById('cli-trab-cargas')?.value) || 0
+    };
+
+    if (!payload.rut_trabajador || !payload.nombre || payload.sueldo_base <= 0) {
+        alert('Completa al menos RUT, Nombre Completo y Sueldo Base mayor a cero.');
+        return;
+    }
+
+    if (btn) btn.disabled = true;
+    try {
+        const res = await fetch('/api/cliente/guardar-trabajador', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+        });
+        const result = await res.json();
+        if (res.ok && result.success) {
+            alert(result.message || 'Solicitud enviada al contador para validación.');
+            document.getElementById('cli-trab-rut').value = '';
+            document.getElementById('cli-trab-nombre').value = '';
+            document.getElementById('cli-trab-sueldo').value = '';
+            await loadMisTrabajadoresCliente();
+        } else {
+            alert(safeClientError(result.error, 'No se pudo enviar la solicitud de trabajador.', res.status));
+        }
+    } catch (e) {
+        console.error('Error enviando trabajador:', window.SVErrorSanitizer ? window.SVErrorSanitizer.sanitizeForLog(e) : 'worker_req_error');
+        alert(safeClientError(e, 'Error de conexión al enviar la solicitud de trabajador.'));
+    } finally {
+        if (btn) btn.disabled = false;
+    }
+};
+
+window.enviarVariablesMesCliente = async function() {
+    const btn = document.getElementById('btn-cli-enviar-vars');
+    const mes_ano = document.getElementById('cli-var-periodo')?.value;
+    const rut_trabajador = document.getElementById('cli-var-trabajador')?.value;
+    if (!mes_ano || !rut_trabajador) {
+        alert('Selecciona el período y el trabajador.');
+        return;
+    }
+
+    const row = {
+        rut_trabajador,
+        ausencias: Number(document.getElementById('cli-var-ausencias')?.value) || 0,
+        horas_extras: Number(document.getElementById('cli-var-he')?.value) || 0,
+        bonos: Number(document.getElementById('cli-var-bonos')?.value) || 0,
+        anticipos: Number(document.getElementById('cli-var-anticipos')?.value) || 0,
+        observaciones: document.getElementById('cli-var-obs')?.value.trim() || ''
+    };
+
+    if (btn) btn.disabled = true;
+    try {
+        const res = await fetch('/api/cliente/guardar-variables', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ mes_ano, rows: [row] })
+        });
+        const result = await res.json();
+        if (res.ok && result.success) {
+            alert(result.message || 'Variables del mes enviadas al contador.');
+            document.getElementById('cli-var-ausencias').value = '0';
+            document.getElementById('cli-var-he').value = '0';
+            document.getElementById('cli-var-bonos').value = '0';
+            document.getElementById('cli-var-anticipos').value = '0';
+            document.getElementById('cli-var-obs').value = '';
+        } else {
+            alert(safeClientError(result.error, 'No se pudieron enviar las variables del mes.', res.status));
+        }
+    } catch (e) {
+        console.error('Error enviando variables:', window.SVErrorSanitizer ? window.SVErrorSanitizer.sanitizeForLog(e) : 'vars_req_error');
+        alert(safeClientError(e, 'Error de conexión al enviar las variables del mes.'));
+    } finally {
+        if (btn) btn.disabled = false;
+    }
+};
+
+window.loadMisSolicitudes = async function() {
+    const tbody = document.getElementById('mis-solicitudes-body');
+    if (!tbody) return;
+    tbody.innerHTML = '<tr><td colspan="5" style="text-align:center; padding: 20px;">Cargando tus solicitudes...</td></tr>';
+
+    try {
+        const res = await fetch('/api/cliente/solicitudes');
+        const result = await res.json();
+        if (!res.ok || !result.success) {
+            showClientTableMessage(tbody, 5, safeClientError(result.error, 'No se pudieron cargar las solicitudes.', res.status), true);
+            return;
+        }
+
+        const list = result.data || [];
+        if (list.length === 0) {
+            tbody.innerHTML = '<tr><td colspan="5" style="text-align:center; padding: 20px; color:#888;">Aún no has enviado solicitudes al contador.</td></tr>';
+            return;
+        }
+
+        const estadoMap = {
+            pendiente: { bg: 'rgba(255,193,7,0.18)', color: '#ffc107', label: 'Pendiente' },
+            en_proceso: { bg: 'rgba(96,165,250,0.2)', color: '#60a5fa', label: 'En proceso' },
+            resuelta: { bg: 'rgba(74,222,128,0.18)', color: '#4ade80', label: 'Resuelta' }
+        };
+        const catMap = {
+            reportes: 'Reporte / Certificado',
+            facturas: 'Facturas (DTE)',
+            impuestos: 'Impuestos / F29',
+            tesoreria: 'Tesorería',
+            remuneraciones: 'Remuneraciones',
+            documentos: 'Documentos',
+            solicitud: 'Consulta general'
+        };
+
+        tbody.innerHTML = '';
+        list.forEach(item => {
+            const tr = document.createElement('tr');
+            tr.style.borderBottom = '1px solid rgba(255,255,255,0.05)';
+
+            const tdFecha = document.createElement('td');
+            tdFecha.style.cssText = 'padding:14px; color:#bbb; font-size:13px;';
+            tdFecha.textContent = item.creadaEn ? new Date(item.creadaEn).toLocaleDateString('es-CL') : '-';
+
+            const tdCat = document.createElement('td');
+            tdCat.style.cssText = 'padding:14px; color:#e2e8f0; font-size:13px;';
+            tdCat.textContent = catMap[item.categoria] || item.categoria || '-';
+
+            const tdInfo = document.createElement('td');
+            tdInfo.style.cssText = 'padding:14px; max-width:300px;';
+            const title = document.createElement('div');
+            title.style.cssText = 'font-weight:600; color:white;';
+            title.textContent = item.asunto || '-';
+            const detail = document.createElement('div');
+            detail.style.cssText = 'font-size:12px; color:#9ca3af; margin-top:3px;';
+            detail.textContent = item.detalle || '';
+            tdInfo.append(title, detail);
+
+            const tdEstado = document.createElement('td');
+            tdEstado.style.padding = '14px';
+            const st = estadoMap[item.estado] || estadoMap.pendiente;
+            const badge = document.createElement('span');
+            badge.style.cssText = `background:${st.bg}; color:${st.color}; padding:4px 10px; border-radius:6px; font-size:12px; font-weight:600;`;
+            badge.textContent = st.label;
+            tdEstado.appendChild(badge);
+
+            const tdReply = document.createElement('td');
+            tdReply.style.cssText = 'padding:14px; color:#cbd5e1; font-size:13px; max-width:280px;';
+            const replyText = document.createElement('div');
+            replyText.textContent = item.respuestaContador ? item.respuestaContador : 'En espera de respuesta';
+            tdReply.appendChild(replyText);
+
+            if (item.documentoRespuestaId) {
+                const btnFile = document.createElement('button');
+                btnFile.type = 'button';
+                btnFile.style.cssText = 'margin-top:8px; background: var(--color-primary); color: white; border: none; padding: 5px 10px; border-radius: 6px; font-size: 12px; cursor: pointer; display: inline-flex; align-items: center; gap: 6px;';
+                const icon = document.createElement('i');
+                icon.className = 'fas fa-file-download';
+                const label = document.createElement('span');
+                label.textContent = item.documentoRespuestaNombre || 'Ver adjunto';
+                btnFile.append(icon, label);
+                btnFile.addEventListener('click', () => viewClientDocument(item.documentoRespuestaId));
+                tdReply.appendChild(btnFile);
+            }
+
+            tr.append(tdFecha, tdCat, tdInfo, tdEstado, tdReply);
+            tbody.appendChild(tr);
+        });
+    } catch (e) {
+        console.error('Error cargando solicitudes:', e);
+        tbody.innerHTML = '<tr><td colspan="5" style="text-align:center; padding: 20px; color:#ff6b6b;">Error de conexión.</td></tr>';
+    }
+};
+
+window.enviarSolicitudCliente = async function() {
+    const btn = document.getElementById('btn-enviar-solicitud');
+    const payload = {
+        categoria: document.getElementById('sol-categoria')?.value,
+        prioridad: document.getElementById('sol-prioridad')?.value,
+        periodo: document.getElementById('sol-periodo')?.value || null,
+        asunto: document.getElementById('sol-asunto')?.value.trim(),
+        detalle: document.getElementById('sol-detalle')?.value.trim()
+    };
+
+    if (!payload.asunto || payload.asunto.length < 3 || !payload.detalle || payload.detalle.length < 5) {
+        alert('Completa el asunto y el detalle de tu solicitud.');
+        return;
+    }
+
+    if (btn) btn.disabled = true;
+    try {
+        const res = await fetch('/api/cliente/solicitudes', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+        });
+        const result = await res.json();
+        if (res.ok && result.success) {
+            alert(result.message || 'Solicitud enviada al contador.');
+            document.getElementById('sol-asunto').value = '';
+            document.getElementById('sol-detalle').value = '';
+            await loadMisSolicitudes();
+        } else {
+            alert(safeClientError(result.error, 'No se pudo enviar tu solicitud.', res.status));
+        }
+    } catch (e) {
+        console.error('Error enviando solicitud:', window.SVErrorSanitizer ? window.SVErrorSanitizer.sanitizeForLog(e) : 'solicitud_error');
+        alert(safeClientError(e, 'Error de conexión al enviar la solicitud.'));
+    } finally {
+        if (btn) btn.disabled = false;
+    }
+};
+
+// ==========================================
+// NOTIFICACIONES DEL PORTAL CLIENTE
+// ==========================================
+
+window.openClientNotificationsView = function() {
+    const link = document.querySelector('.nav-link[data-view="view-notificaciones"]');
+    if (link) {
+        link.click();
+    } else {
+        document.querySelectorAll('.module-view').forEach(v => { v.style.display = 'none'; v.classList.remove('active'); });
+        const view = document.getElementById('view-notificaciones');
+        if (view) { view.style.display = 'block'; view.classList.add('active'); }
+        const title = document.querySelector('.topbar-title');
+        if (title) title.innerText = 'Mis Notificaciones';
+        loadClientNotifications();
+    }
+};
+
+window.navigateClientView = function(viewId) {
+    const link = document.querySelector(`.nav-link[data-view="${viewId}"]`);
+    if (link) link.click();
+};
+
+window.markClientNotificationRead = async function(notificacionId) {
+    try {
+        await fetch(`/api/cliente/notificaciones/${encodeURIComponent(notificacionId)}/leer`, { method: 'POST' });
+        await loadClientNotifications();
+    } catch (e) {
+        console.error('Error marcando notificación como leída:', e);
+    }
+};
+
+window.markAllClientNotificationsRead = async function() {
+    try {
+        await fetch('/api/cliente/notificaciones/leer-todas', { method: 'POST' });
+        await loadClientNotifications();
+    } catch (e) {
+        console.error('Error marcando todas las notificaciones:', e);
+    }
+};
+
+window.loadClientNotifications = async function() {
+    const badge = document.getElementById('client-alerts-badge');
+    const countEl = document.getElementById('client-alerts-count');
+    const list = document.getElementById('client-alerts-list');
+
+    try {
+        const res = await fetch('/api/cliente/notificaciones');
+        const result = await res.json();
+        if (!res.ok || !result.success) {
+            if (list) {
+                list.replaceChildren();
+                const errCard = document.createElement('div');
+                errCard.className = 'module-card';
+                errCard.style.color = '#ff6b6b';
+                errCard.textContent = safeClientError(result.error, 'No se pudieron cargar tus notificaciones.', res.status);
+                list.appendChild(errCard);
+            }
+            return;
+        }
+
+        const items = result.data || [];
+        const noLeidas = Number(result.noLeidas) || 0;
+
+        if (badge) {
+            badge.textContent = String(noLeidas);
+            badge.style.display = noLeidas > 0 ? 'flex' : 'none';
+        }
+        if (countEl) {
+            countEl.textContent = noLeidas > 0
+                ? `${noLeidas} notificación(es) sin leer`
+                : 'Todo al día · Sin avisos nuevos';
+        }
+
+        if (!list) return;
+        list.replaceChildren();
+
+        if (items.length === 0) {
+            const empty = document.createElement('div');
+            empty.className = 'module-card';
+            empty.style.color = '#9ca3af';
+            empty.textContent = 'No tienes notificaciones aún. Cuando el contador responda una solicitud, suba un documento o valide un trabajador aparecerá aquí.';
+            list.appendChild(empty);
+            return;
+        }
+
+        const typeMeta = {
+            documentos: { label: 'Documentos', color: '#38bdf8' },
+            remuneraciones: { label: 'Remuneraciones', color: '#c084fc' },
+            impuestos: { label: 'Impuestos / Facturas', color: '#fbbf24' },
+            tesoreria: { label: 'Tesorería', color: '#4ade80' },
+            reportes: { label: 'Reportes', color: '#60a5fa' },
+            solicitud: { label: 'Solicitud', color: '#f472b6' }
+        };
+
+        items.forEach(item => {
+            const meta = typeMeta[item.tipo] || { label: 'Aviso', color: '#c084fc' };
+            const card = document.createElement('div');
+            card.className = 'module-card';
+            card.style.cssText = `margin:0; border-left: 4px solid ${item.severidad === 'alta' ? '#f87171' : meta.color}; opacity: ${item.leida ? '0.68' : '1'}; display:flex; flex-direction:column; gap:10px;`;
+
+            const top = document.createElement('div');
+            top.style.cssText = 'display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;';
+            const tag = document.createElement('span');
+            tag.style.cssText = `background:rgba(255,255,255,0.08); color:${meta.color}; padding:3px 9px; border-radius:12px; font-size:11px; font-weight:600;`;
+            tag.textContent = item.leida ? `${meta.label} · Leída` : `${meta.label} · Nueva`;
+            const date = document.createElement('span');
+            date.style.cssText = 'font-size:11px; color:#888;';
+            date.textContent = item.creadaEn ? new Date(item.creadaEn).toLocaleString('es-CL') : '';
+            top.append(tag, date);
+
+            const title = document.createElement('div');
+            title.style.cssText = 'font-weight:700; color:white; font-size:15px;';
+            title.textContent = item.titulo || 'Notificación del contador';
+
+            const msg = document.createElement('div');
+            msg.style.cssText = 'font-size:13px; color:#cbd5e1; line-height:1.45;';
+            msg.textContent = item.mensaje || '';
+
+            const actions = document.createElement('div');
+            actions.style.cssText = 'display:flex; gap:8px; flex-wrap:wrap; margin-top:4px;';
+
+            if (item.destinoVista) {
+                const btnGo = document.createElement('button');
+                btnGo.type = 'button';
+                btnGo.className = 'btn-secondary';
+                btnGo.style.cssText = 'padding:5px 10px; font-size:12px; border-radius:6px;';
+                btnGo.textContent = 'Ver en módulo';
+                btnGo.addEventListener('click', () => {
+                    if (!item.leida && !item.esVencimiento) markClientNotificationRead(item.id);
+                    navigateClientView(item.destinoVista);
+                });
+                actions.appendChild(btnGo);
+            }
+
+            if (item.documentoId) {
+                const btnDoc = document.createElement('button');
+                btnDoc.type = 'button';
+                btnDoc.className = 'btn-primary';
+                btnDoc.style.cssText = 'padding:5px 10px; font-size:12px; border-radius:6px;';
+                btnDoc.textContent = item.documentoNombre ? `Abrir ${item.documentoNombre}` : 'Abrir documento';
+                btnDoc.addEventListener('click', () => {
+                    if (!item.leida && !item.esVencimiento) markClientNotificationRead(item.id);
+                    viewClientDocument(item.documentoId);
+                });
+                actions.appendChild(btnDoc);
+            }
+
+            if (!item.leida && !item.esVencimiento) {
+                const btnRead = document.createElement('button');
+                btnRead.type = 'button';
+                btnRead.className = 'btn-secondary';
+                btnRead.style.cssText = 'padding:5px 10px; font-size:12px; border-radius:6px;';
+                btnRead.textContent = 'Marcar leída';
+                btnRead.addEventListener('click', () => markClientNotificationRead(item.id));
+                actions.appendChild(btnRead);
+            }
+
+            card.append(top, title, msg, actions);
+            list.appendChild(card);
+        });
+    } catch (e) {
+        console.error('Error cargando notificaciones cliente:', e);
     }
 };
