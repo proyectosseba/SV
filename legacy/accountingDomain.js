@@ -1,6 +1,31 @@
+/**
+ * @module accountingDomain
+ * @description Motor de dominio contable de SV Contabilidades (partida doble, normalización de DTEs y saldos a favor).
+ *
+ * Responsabilidades:
+ * - Normalizar DTEs chilenos (33, 34, 39, 43, 56, 61, BH) y claves estables de deduplicación (`invoiceKey`).
+ * - Construir asientos balanceados (`totalDebe === totalHaber`) para ventas, compras, conciliaciones y cobros.
+ *
+ * Reglas contables/tributarias críticas:
+ * 1. Notas de Crédito (TIPO_DTE = '61'): invierten el asiento original.
+ *    - NC Compra: Debe Proveedores (total) / Haber Costo o Gasto (neto) + Haber IVA Crédito Fiscal 1105 (IVA).
+ *      Si la factura referenciada (`facturaReferenciaFolio`) ya estaba pagada, genera un registro en `saldosFavor`
+ *      para no ocultar el crédito en cuenta corriente del proveedor.
+ *    - NC Venta: Debe Ventas (neto) + Debe IVA Débito Fiscal 2103 (IVA) / Haber Clientes por cobrar (total).
+ * 2. Tratamiento IVA RCV (`tratamientoIva`):
+ *    - `credito_fiscal`: imputa el IVA a cuenta 1105.
+ *    - `iva_no_recuperable`: suma el IVA al costo/gasto sin alterar el monto total por pagar al proveedor ni el banco.
+ *    - `uso_comun`: prorratea el IVA según `factorUsoComunPeriodo` (parte no recuperable va a costo/gasto).
+ *    - `no_incluir`: se excluye del RCV y del F29 preservando trazabilidad bancaria.
+ *
+ * Efectos secundarios: Ninguno (módulo puro; persistencia en Firestore ocurre en `server.js`).
+ */
+const crypto = require('crypto');
+
 const ACCOUNTING_SCHEMA_VERSION = 'sv.accounting.v1';
 
 const ACCOUNT_TYPES = ['Activo', 'Pasivo', 'Patrimonio', 'Ingreso', 'Gasto', 'Costo'];
+const VAT_TREATMENTS = ['credito_fiscal', 'iva_no_recuperable', 'uso_comun', 'no_incluir'];
 const PERIOD_STATES = {
     OPEN: 'ABIERTO',
     CLOSED: 'CERRADO',
@@ -8,13 +33,15 @@ const PERIOD_STATES = {
 };
 
 const DEFAULT_ACCOUNTS = {
-    banco: { id: 'default-banco', codigo: '1101', nombre: 'Banco', tipo: 'Activo', imputable: true, activa: true },
-    clientes: { id: 'default-clientes', codigo: '1104', nombre: 'Clientes por cobrar', tipo: 'Activo', imputable: true, activa: true },
+    banco: { id: 'default-banco', codigo: '1102', nombre: 'Banco', tipo: 'Activo', imputable: true, activa: true },
+    clientes: { id: 'default-clientes', codigo: '1103', nombre: 'Clientes por cobrar', tipo: 'Activo', imputable: true, activa: true },
     ivaCredito: { id: 'default-iva-credito', codigo: '1105', nombre: 'IVA credito fiscal', tipo: 'Activo', imputable: true, activa: true },
+    activoFijo: { id: 'default-activo-fijo', codigo: '1201', nombre: 'Activo Fijo', tipo: 'Activo', imputable: true, activa: true },
     proveedores: { id: 'default-proveedores', codigo: '2101', nombre: 'Proveedores por pagar', tipo: 'Pasivo', imputable: true, activa: true },
-    ivaDebito: { id: 'default-iva-debito', codigo: '2102', nombre: 'IVA debito fiscal', tipo: 'Pasivo', imputable: true, activa: true },
+    ivaDebito: { id: 'default-iva-debito', codigo: '2103', nombre: 'IVA debito fiscal', tipo: 'Pasivo', imputable: true, activa: true },
     ventas: { id: 'default-ventas', codigo: '4101', nombre: 'Ventas', tipo: 'Ingreso', imputable: true, activa: true },
-    compras: { id: 'default-compras', codigo: '5101', nombre: 'Compras y gastos generales', tipo: 'Gasto', imputable: true, activa: true }
+    compras: { id: 'default-compras', codigo: '5101', nombre: 'Costo de Ventas', tipo: 'Gasto', imputable: true, activa: true },
+    gastosGenerales: { id: 'default-gastos-generales', codigo: '5103', nombre: 'Gastos Generales', tipo: 'Gasto', imputable: true, activa: true }
 };
 
 function ok(value) {
@@ -29,8 +56,123 @@ function roundMoney(value) {
     return Math.round((Number(value) || 0) * 100) / 100;
 }
 
+function firstPresent(...values) {
+    return values.find(value => value !== undefined && value !== null && value !== '');
+}
+
+function normalizeVatTreatment(value) {
+    const raw = String(value || 'credito_fiscal').trim().toLowerCase().replace(/\s+/g, '_');
+    if (VAT_TREATMENTS.includes(raw)) return raw;
+    if (raw === 'improcedente' || raw === 'no_recuperable') return 'iva_no_recuperable';
+    if (raw === 'proporcional') return 'uso_comun';
+    if (raw === 'excluir' || raw === 'excluido') return 'no_incluir';
+    return 'credito_fiscal';
+}
+
+function clampFactor(value, fallback = 1) {
+    if (value === undefined || value === null || value === '') return fallback;
+    const num = Number(value);
+    if (!Number.isFinite(num)) return fallback;
+    if (num > 1 && num <= 100) return Math.min(1, Math.max(0, num / 100));
+    return Math.min(1, Math.max(0, num));
+}
+
+function normalizeDte(factura = {}, periodoFallback) {
+    const tipo = String(firstPresent(
+        factura.TIPO,
+        factura.tipo,
+        factura.tipoRegistro,
+        factura.tipoReg,
+        factura.TIPO_REG,
+        factura.tipo_registro,
+        ''
+    )).trim().toUpperCase();
+    const fecha = firstPresent(factura.FECHA_EMISION, factura.FECHA, factura.fecha, factura.fechaEmision, '');
+    const periodo = firstPresent(factura['MES_AÑO'], factura.MES_AO, factura.mesAno, factura.periodo, periodoFallback, '');
+    const neto = roundMoney(firstPresent(factura.NETO, factura.neto, 0));
+    const iva = roundMoney(firstPresent(factura.IVA, factura.iva, 0));
+    const total = roundMoney(firstPresent(factura.TOTAL, factura.total, factura.MONTO_TOTAL, factura.montoTotal, neto + iva));
+    const rutContraparte = firstPresent(factura.RUT_CLI_PROV, factura.RUT, factura.rut, '');
+    const razonContraparte = firstPresent(factura.RAZON_SOCIAL, factura.RAZON, factura.razon, factura.razonSocial, '');
+    const tratamientoIva = normalizeVatTreatment(firstPresent(factura.tratamientoIva, factura.TRATAMIENTO_IVA, 'credito_fiscal'));
+    const facturaReferenciaFolio = String(firstPresent(
+        factura.facturaReferenciaFolio,
+        factura.folioReferencia,
+        factura.FOLIO_REF,
+        ''
+    )).trim();
+    const montoPagado = roundMoney(firstPresent(factura.montoPagado, 0));
+    const saldoPendiente = factura.saldoPendiente !== undefined && factura.saldoPendiente !== null && factura.saldoPendiente !== ''
+        ? roundMoney(factura.saldoPendiente)
+        : Math.max(0, roundMoney(total - montoPagado));
+
+    const normalized = {
+        ...factura,
+        TIPO: tipo,
+        TIPO_DTE: String(firstPresent(factura.TIPO_DTE, factura.TIPO_DOC, factura.tipoDoc, '')).trim(),
+        FECHA: fecha,
+        FECHA_EMISION: fecha,
+        'MES_AÑO': periodo,
+        FOLIO: firstPresent(factura.FOLIO, factura.folio, factura.nDocumento, factura.numero, ''),
+        NETO: neto,
+        IVA: iva,
+        TOTAL: total,
+        tratamientoIva,
+        facturaReferenciaFolio,
+        montoPagado,
+        saldoPendiente
+    };
+
+    if (tipo === 'VENTA') {
+        normalized.RUT_RECEPTOR = firstPresent(factura.RUT_RECEPTOR, rutContraparte);
+        normalized.RAZON_SOCIAL_RECEPTOR = firstPresent(factura.RAZON_SOCIAL_RECEPTOR, razonContraparte);
+    } else if (tipo === 'COMPRA') {
+        normalized.RUT_EMISOR = firstPresent(factura.RUT_EMISOR, rutContraparte);
+        normalized.RAZON_SOCIAL_EMISOR = firstPresent(factura.RAZON_SOCIAL_EMISOR, razonContraparte);
+    }
+
+    return normalized;
+}
+
 function normalizeRut(rut) {
     return String(rut || '').replace(/\./g, '').replace(/\s/g, '').toUpperCase();
+}
+
+function invoiceKey(facturaInput = {}, periodoFallback) {
+    const factura = normalizeDte(facturaInput, periodoFallback);
+    const tipo = factura.TIPO;
+    const periodo = normalizePeriodo(
+        factura['MES_AÑO'] || periodoFromDate(factura.FECHA, periodoFallback)
+    );
+    const folio = String(factura.FOLIO || '').trim();
+    const rutContraparte = tipo === 'VENTA' ? factura.RUT_RECEPTOR : factura.RUT_EMISOR;
+    const rut = normalizeRut(rutContraparte);
+
+    if (!['VENTA', 'COMPRA'].includes(tipo) || !periodo || !folio || !rut) return null;
+    const baseKey = [tipo, periodo, folio, rut].join('|');
+    const tipoDoc = String(factura.TIPO_DTE || '').trim().toUpperCase();
+    if (tipoDoc === '61' || tipoDoc === '56') {
+        return `${baseKey}|DTE:${tipoDoc}`;
+    }
+    return baseKey;
+}
+
+function dteDocumentId(key) {
+    return `dte-${crypto.createHash('sha256').update(String(key)).digest('hex')}`;
+}
+
+function findInvoiceByKey(invoices, facturaInput, periodoFallback) {
+    const key = invoiceKey(facturaInput, periodoFallback);
+    if (!key) return null;
+    return invoices.find(invoice => invoiceKey(invoice, periodoFallback) === key) || null;
+}
+
+function findInvoiceAsiento(asientos, invoiceId, key) {
+    return asientos.find(asiento => {
+        if (asiento.origen !== 'DTE') return false;
+        const referencia = asiento.referencia || {};
+        return referencia.facturaKey === key || referencia.firestoreId === invoiceId;
+    }) || null;
 }
 
 function normalizePeriodo(periodo) {
@@ -172,31 +314,81 @@ function baseAsiento({ clienteId, cliente, periodo, fecha, origen, referencia, g
     return ok(validation.value);
 }
 
-function buildInvoiceAsiento({ clienteId, cliente, factura, periodo, accounts }) {
-    const tipo = String(factura.TIPO || factura.tipo || factura.tipoRegistro || '').toUpperCase();
-    const neto = roundMoney(factura.NETO || factura.neto);
-    const iva = roundMoney(factura.IVA || factura.iva);
-    const total = roundMoney(factura.TOTAL || factura.total || factura.MONTO_TOTAL || neto + iva);
-    const folio = factura.FOLIO || factura.folio || factura.nDocumento || factura.numero || 's/f';
-    const fecha = factura.FECHA || factura.fecha || new Date().toISOString().slice(0, 10);
-    const glosa = `${tipo === 'VENTA' ? 'Venta' : 'Compra'} DTE folio ${folio}`;
+function buildInvoiceAsiento({ clienteId, cliente, factura: facturaInput, periodo, accounts = [], factorUsoComunPeriodo = 1 }) {
+    const factura = normalizeDte(facturaInput, periodo);
+    const tipo = factura.TIPO;
+    const tipoDoc = String(factura.TIPO_DTE || '').trim().toUpperCase();
+    const isCreditNote = tipoDoc === '61';
+    const neto = Math.abs(factura.NETO);
+    const iva = Math.abs(factura.IVA);
+    const total = Math.abs(factura.TOTAL);
+    const folio = factura.FOLIO || 's/f';
+    const refFolio = factura.facturaReferenciaFolio || '';
+    const fecha = factura.FECHA || new Date().toISOString().slice(0, 10);
+    const tratamientoIva = normalizeVatTreatment(factura.tratamientoIva);
+    const glosa = isCreditNote
+        ? `Nota de Crédito ${tipo === 'VENTA' ? 'Venta' : 'Compra'} DTE folio ${folio}${refFolio ? ` (ref. folio ${refFolio})` : ''}`
+        : `${tipo === 'VENTA' ? 'Venta' : 'Compra'} DTE folio ${folio}`;
 
     if (!['VENTA', 'COMPRA'].includes(tipo)) {
         return fail('La factura debe indicar si es VENTA o COMPRA.');
     }
     if (total <= 0) return fail('La factura debe tener un total mayor a cero.');
 
-    const movimientos = tipo === 'VENTA'
-        ? [
-            { cuenta: accountByCode(accounts, '1104', 'clientes'), debe: total, haber: 0, glosa },
-            { cuenta: accountByCode(accounts, '4101', 'ventas'), debe: 0, haber: neto || total, glosa },
-            ...(iva > 0 ? [{ cuenta: accountByCode(accounts, '2102', 'ivaDebito'), debe: 0, haber: iva, glosa }] : [])
-        ]
-        : [
-            { cuenta: accountByCode(accounts, '5101', 'compras'), debe: neto || total, haber: 0, glosa },
-            ...(iva > 0 ? [{ cuenta: accountByCode(accounts, '1105', 'ivaCredito'), debe: iva, haber: 0, glosa }] : []),
-            { cuenta: accountByCode(accounts, '2101', 'proveedores'), debe: 0, haber: total, glosa }
-        ];
+    const categoria = String(factura.categoria || '').trim().toUpperCase().replace(/[_-]+/g, ' ');
+    const cuentaCompra = categoria === 'ACTIVO FIJO'
+        ? accountByCode(accounts, '1201', 'activoFijo')
+        : categoria === 'GASTO OPERACIONAL'
+            ? accountByCode(accounts, '5103', 'gastosGenerales')
+            : accountByCode(accounts, '5101', 'compras');
+
+    let compraBase = neto || total;
+    let compraIvaCredito = iva;
+    if (tipo === 'COMPRA') {
+        if (tratamientoIva === 'iva_no_recuperable' || tratamientoIva === 'no_incluir') {
+            // El IVA no recuperable / excluido de RCV se integra al costo o gasto; no carga 1105 IVA Crédito Fiscal
+            compraBase = roundMoney((neto || 0) + iva) || total;
+            compraIvaCredito = 0;
+        } else if (tratamientoIva === 'uso_comun') {
+            const factor = clampFactor(factura.factorUsoComun ?? factura.factorProporcionalidad, clampFactor(factorUsoComunPeriodo, 1));
+            compraIvaCredito = roundMoney(iva * factor);
+            const ivaNoRec = roundMoney(iva - compraIvaCredito);
+            compraBase = roundMoney((neto || 0) + ivaNoRec);
+        }
+    }
+
+    let movimientos;
+    if (tipo === 'VENTA') {
+        if (isCreditNote) {
+            // NC Venta invierte el asiento de venta: Debe Ventas + Debe IVA Débito / Haber Clientes por cobrar
+            movimientos = [
+                { cuenta: accountByCode(accounts, '4101', 'ventas'), debe: neto || total, haber: 0, glosa },
+                ...(iva > 0 ? [{ cuenta: accountByCode(accounts, '2103', 'ivaDebito'), debe: iva, haber: 0, glosa }] : []),
+                { cuenta: accountByCode(accounts, '1103', 'clientes'), debe: 0, haber: total, glosa }
+            ];
+        } else {
+            movimientos = [
+                { cuenta: accountByCode(accounts, '1103', 'clientes'), debe: total, haber: 0, glosa },
+                { cuenta: accountByCode(accounts, '4101', 'ventas'), debe: 0, haber: neto || total, glosa },
+                ...(iva > 0 ? [{ cuenta: accountByCode(accounts, '2103', 'ivaDebito'), debe: 0, haber: iva, glosa }] : [])
+            ];
+        }
+    } else {
+        if (isCreditNote) {
+            // NC Compra invierte el asiento de compra: Debe Proveedores / Haber Costo-Gasto + Haber IVA Crédito Fiscal
+            movimientos = [
+                { cuenta: accountByCode(accounts, '2101', 'proveedores'), debe: total, haber: 0, glosa },
+                { cuenta: cuentaCompra, debe: 0, haber: compraBase, glosa },
+                ...(compraIvaCredito > 0 ? [{ cuenta: accountByCode(accounts, '1105', 'ivaCredito'), debe: 0, haber: compraIvaCredito, glosa }] : [])
+            ];
+        } else {
+            movimientos = [
+                { cuenta: cuentaCompra, debe: compraBase, haber: 0, glosa },
+                ...(compraIvaCredito > 0 ? [{ cuenta: accountByCode(accounts, '1105', 'ivaCredito'), debe: compraIvaCredito, haber: 0, glosa }] : []),
+                { cuenta: accountByCode(accounts, '2101', 'proveedores'), debe: 0, haber: total, glosa }
+            ];
+        }
+    }
 
     return baseAsiento({
         clienteId,
@@ -204,10 +396,58 @@ function buildInvoiceAsiento({ clienteId, cliente, factura, periodo, accounts })
         periodo,
         fecha,
         origen: 'DTE',
-        referencia: { tipo: 'factura', folio, firestoreId: factura._firestoreId || null },
+        referencia: {
+            tipo: isCreditNote ? 'nota_credito' : 'factura',
+            tipoDte: tipoDoc || '33',
+            folio,
+            facturaReferenciaFolio: refFolio || null,
+            tratamientoIva: tipo === 'COMPRA' ? tratamientoIva : null,
+            firestoreId: factura._firestoreId || null,
+            facturaKey: invoiceKey(factura, periodo)
+        },
         glosa,
         movimientos
     });
+}
+
+function computeCreditNoteBalanceAdjustment({ creditNoteInput, referencedInvoice = null }) {
+    const nc = normalizeDte(creditNoteInput);
+    const tipo = nc.TIPO;
+    const montoNc = Math.abs(roundMoney(nc.TOTAL));
+    if (String(nc.TIPO_DTE || '').trim() !== '61' || montoNc <= 0) {
+        return null;
+    }
+
+    const rutContraparte = normalizeRut(tipo === 'VENTA' ? nc.RUT_RECEPTOR : nc.RUT_EMISOR);
+    const razonSocial = (tipo === 'VENTA' ? nc.RAZON_SOCIAL_RECEPTOR : nc.RAZON_SOCIAL_EMISOR) || '';
+    const refFolio = nc.facturaReferenciaFolio || (referencedInvoice ? String(referencedInvoice.FOLIO || referencedInvoice.folio || '') : '');
+
+    let saldoPendienteActual = 0;
+    let facturaYaPagada = false;
+    if (referencedInvoice) {
+        const refNorm = normalizeDte(referencedInvoice);
+        const est = String(referencedInvoice.estado || referencedInvoice.ESTADO || '').toUpperCase();
+        facturaYaPagada = est === 'CONCILIADO' || est === 'PAGADA' || (refNorm.montoPagado >= refNorm.TOTAL && refNorm.TOTAL > 0);
+        saldoPendienteActual = facturaYaPagada ? 0 : Math.max(0, roundMoney(refNorm.saldoPendiente));
+    }
+
+    const aplicadoASaldoPendiente = Math.min(montoNc, saldoPendienteActual);
+    const saldoAFavorGenerado = roundMoney(montoNc - aplicadoASaldoPendiente);
+    const nuevoSaldoPendienteFactura = Math.max(0, roundMoney(saldoPendienteActual - aplicadoASaldoPendiente));
+
+    return {
+        tipoContraparte: tipo === 'COMPRA' ? 'PROVEEDOR' : 'CLIENTE',
+        rutContraparte,
+        razonSocial,
+        folioNotaCredito: String(nc.FOLIO || ''),
+        facturaReferenciaId: referencedInvoice ? (referencedInvoice.id || null) : null,
+        facturaReferenciaFolio: refFolio || null,
+        facturaYaPagada,
+        montoNc,
+        aplicadoASaldoPendiente,
+        saldoAFavorGenerado,
+        nuevoSaldoPendienteFactura
+    };
 }
 
 function buildManualBankAsiento({ clienteId, cliente, movimiento, cuenta, periodo }) {
@@ -251,7 +491,7 @@ function buildManualBankAsiento({ clienteId, cliente, movimiento, cuenta, period
 
 function buildInvoicePaymentAsiento({ clienteId, cliente, movimiento, factura, periodo }) {
     const monto = Math.abs(roundMoney(movimiento.monto));
-    const tipo = String(factura.TIPO || factura.tipo || factura.tipoRegistro || '').toUpperCase();
+    const tipo = normalizeDte(factura).TIPO;
     const flag = String(movimiento.cargoAbono || movimiento.cargosAbonos || '').toUpperCase();
     const esCargo = roundMoney(movimiento.monto) < 0 || flag === 'CARGO' || tipo === 'COMPRA';
     const contraparte = tipo === 'VENTA' ? DEFAULT_ACCOUNTS.clientes : DEFAULT_ACCOUNTS.proveedores;
@@ -300,9 +540,17 @@ function addAsientoToBatch(db, batch, clienteId, asientoResult) {
 module.exports = {
     ACCOUNTING_SCHEMA_VERSION,
     ACCOUNT_TYPES,
+    VAT_TREATMENTS,
     PERIOD_STATES,
     DEFAULT_ACCOUNTS,
+    normalizeVatTreatment,
+    clampFactor,
+    normalizeDte,
     normalizeRut,
+    invoiceKey,
+    dteDocumentId,
+    findInvoiceByKey,
+    findInvoiceAsiento,
     normalizePeriodo,
     periodoFromDate,
     validateCuenta,
@@ -312,6 +560,7 @@ module.exports = {
     validateAsiento,
     makeEmpresa,
     buildInvoiceAsiento,
+    computeCreditNoteBalanceAdjustment,
     buildManualBankAsiento,
     buildInvoicePaymentAsiento,
     loadAccounts,

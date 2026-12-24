@@ -1,10 +1,154 @@
+// ============================================================================
+// SV Contabilidades — Reglas de Seguridad de Firestore (Producción)
+// Invariantes de seguridad:
+// 1. Aislamiento estricto por tenant: un cliente solo lee documentos de su propio
+//    `clientes/{clienteId}` (validado por `authUid == request.auth.uid`) y nunca
+//    escribe directamente en colecciones contables/tributarias críticas.
+// 2. Separación Back-office / Front-office:
+//    - `impuestos/{docId}` (F29): el cliente solo lee estados `revisado`, `declarado` o `pagado`.
+//    - `honorarios/{docId}` (2ª Categoría): el cliente solo lee boletas con `aprobada == true`.
+// 3. Candado de período (`isPeriodClosed`): bloquea escrituras en `facturas`, `asientos`,
+//    `impuestos` y `honorarios` cuando `clientes/{clienteId}/periodos/{YYYY-MM}.estado == "CERRADO"`.
+// 4. Denegación por defecto (`allow read, write: if false`) para cualquier ruta no declarada.
+// ============================================================================
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    // Modo de prueba: Requiere estar autenticado, pero aún no valida roles estrictamente.
-    // Esto te permitirá probar la UI sin que todo esté bloqueado.
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isContador() {
+      return isSignedIn() && (
+        request.auth.token.role == "contador" ||
+        request.auth.token.admin == true
+      );
+    }
+
+    function isClienteOwner(clienteId) {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/clientes/$(clienteId)) &&
+        get(/databases/$(database)/documents/clientes/$(clienteId)).data.authUid == request.auth.uid;
+    }
+
+    function isPeriodClosed(clienteId, periodo) {
+      return periodo is string &&
+        exists(/databases/$(database)/documents/clientes/$(clienteId)/periodos/$(periodo)) &&
+        get(/databases/$(database)/documents/clientes/$(clienteId)/periodos/$(periodo)).data.estado == "CERRADO";
+    }
+
+    // 1. Colecciones Globales (exclusivas del contador / backend Admin SDK)
+    match /alertas/{docId} { allow read, write: if isContador(); }
+    match /documentosGlobales/{docId} { allow read, write: if isContador(); }
+    match /solicitudesGlobales/{docId} { allow read, write: if isContador(); }
+    match /vencimientosGlobales/{docId} { allow read, write: if isContador(); }
+    match /maestroCuentas/{docId} { allow read: if isSignedIn(); allow write: if isContador(); }
+    match /parametrosLegales/{docId} { allow read: if isSignedIn(); allow write: if isContador(); }
+    match /indicadoresEconomicos/{docId} { allow read: if isSignedIn(); allow write: if isContador(); }
+
+    // 2. Aislamiento estricto por tenant (clientes/{clienteId})
+    match /clientes/{clienteId} {
+      // El cliente solo puede leer su propio perfil; toda escritura pasa por contador/backend
+      allow read: if isContador() || isClienteOwner(clienteId);
+      allow write: if isContador();
+
+      // Colecciones contables/tributarias críticas: cliente solo lectura (nunca escritura directa)
+      match /facturas/{docId} {
+        allow read: if isContador() || isClienteOwner(clienteId);
+        allow write: if isContador() && !isPeriodClosed(clienteId, request.resource.data.periodo);
+      }
+
+      match /asientos/{docId} {
+        allow read: if isContador() || isClienteOwner(clienteId);
+        allow write: if isContador() && !isPeriodClosed(clienteId, request.resource.data.periodo.id);
+      }
+
+      match /movimientos/{docId} {
+        allow read: if isContador() || isClienteOwner(clienteId);
+        allow write: if isContador();
+      }
+
+      match /cartolas/{docId} {
+        allow read: if isContador() || isClienteOwner(clienteId);
+        allow write: if isContador();
+      }
+
+      match /saldosFavor/{docId} {
+        allow read: if isContador() || isClienteOwner(clienteId);
+        allow write: if isContador();
+      }
+
+      // F29 / Impuestos: el cliente solo puede leer declaraciones ya revisadas/declaradas/pagadas (nunca borradores)
+      match /impuestos/{docId} {
+        allow read: if isContador() || (
+          isClienteOwner(clienteId) &&
+          resource.data.estado in ["revisado", "declarado", "pagado"]
+        );
+        allow write: if isContador() && !isPeriodClosed(clienteId, docId);
+      }
+
+      // Honorarios (2ª Categoría): el cliente solo lee boletas aprobadas de su propio tenant; escrituras bloqueadas si el período está CERRADO
+      match /honorarios/{docId} {
+        allow read: if isContador() || (
+          isClienteOwner(clienteId) &&
+          resource.data.aprobada == true
+        );
+        allow create, update: if isContador() && !isPeriodClosed(clienteId, request.resource.data.periodo);
+        allow delete: if isContador() && !isPeriodClosed(clienteId, resource.data.periodo);
+      }
+
+      // Cierre formal de períodos y auditoría de reaperturas (solo contador/backend)
+      match /periodos/{periodoId} {
+        allow read: if isContador() || isClienteOwner(clienteId);
+        allow write: if isContador();
+      }
+
+      match /auditoriaPeriodos/{docId} {
+        allow read, write: if isContador();
+      }
+
+      // Nómina y vencimientos: escritura exclusiva por backend/contador
+      match /trabajadores/{docId} {
+        allow read: if isContador() || isClienteOwner(clienteId);
+        allow write: if isContador();
+      }
+
+      match /variables/{docId} {
+        allow read: if isContador() || isClienteOwner(clienteId);
+        allow write: if isContador();
+      }
+
+      match /liquidaciones/{docId} {
+        allow read: if isContador() || isClienteOwner(clienteId);
+        allow write: if isContador();
+      }
+
+      match /vencimientos/{docId} {
+        allow read: if isContador() || isClienteOwner(clienteId);
+        allow write: if isContador();
+      }
+
+      // Documentos, solicitudes y notificaciones del cliente (escrituras controladas por backend)
+      match /documentos/{docId} {
+        allow read: if isContador() || isClienteOwner(clienteId);
+        allow write: if isContador();
+      }
+
+      match /solicitudes/{docId} {
+        allow read: if isContador() || isClienteOwner(clienteId);
+        allow write: if isContador();
+      }
+
+      match /notificaciones/{docId} {
+        allow read: if isContador() || isClienteOwner(clienteId);
+        allow write: if isContador();
+      }
+    }
+
+    // Bloqueo por defecto (deny-all) para cualquier otra ruta
     match /{document=**} {
-      allow read, write: if request.auth != null;
+      allow read, write: if false;
     }
   }
 }

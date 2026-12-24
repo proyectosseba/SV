@@ -1,0 +1,206 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const accounting = require('./accountingDomain');
+
+const accounts = [
+    { id: 'cash', codigo: '1101', nombre: 'Caja', tipo: 'Activo' },
+    { id: 'bank', codigo: '1102', nombre: 'Banco', tipo: 'Activo' },
+    { id: 'receivable', codigo: '1103', nombre: 'Clientes por Cobrar', tipo: 'Activo' },
+    { id: 'inventory', codigo: '1104', nombre: 'Existencias', tipo: 'Activo' },
+    { id: 'vat-credit', codigo: '1105', nombre: 'IVA Crédito Fiscal', tipo: 'Activo' },
+    { id: 'fixed-assets', codigo: '1201', nombre: 'Activo Fijo', tipo: 'Activo' },
+    { id: 'payable', codigo: '2101', nombre: 'Proveedores por Pagar', tipo: 'Pasivo' },
+    { id: 'loan', codigo: '2102', nombre: 'Préstamos Bancarios', tipo: 'Pasivo' },
+    { id: 'vat-debit', codigo: '2103', nombre: 'IVA Débito Fiscal', tipo: 'Pasivo' },
+    { id: 'sales', codigo: '4101', nombre: 'Ingresos por Ventas', tipo: 'Ingreso' },
+    { id: 'cost', codigo: '5101', nombre: 'Costo de Ventas', tipo: 'Gasto' },
+    { id: 'expense', codigo: '5103', nombre: 'Gastos Generales', tipo: 'Gasto' }
+].map(account => ({ ...account, imputable: true, activa: true }));
+
+const context = {
+    clienteId: 'demo-tenant',
+    cliente: { rut: '76.123.456-7', razonSocial: 'Empresa Demo' },
+    periodo: '2026-11',
+    accounts
+};
+
+test('registra una venta contra clientes por cobrar e IVA débito', () => {
+    const result = accounting.buildInvoiceAsiento({
+        ...context,
+        factura: { TIPO: 'VENTA', NETO: 1000000, IVA: 190000, TOTAL: 1190000, FOLIO: 1, FECHA: '2026-11-15' }
+    });
+
+    test('mantiene cuentas por defecto alineadas con el plan cuando no hay maestro disponible', () => {
+        const result = accounting.buildInvoiceAsiento({
+            ...context,
+            accounts: [],
+            factura: { TIPO: 'VENTA', NETO: 1000000, IVA: 190000, TOTAL: 1190000, FOLIO: 4, FECHA: '2026-11-15' }
+        });
+
+        assert.equal(result.success, true);
+        assert.deepEqual(result.value.movimientos.map(m => m.cuenta.codigo), ['1103', '4101', '2103']);
+    });
+
+    assert.equal(result.success, true);
+    assert.equal(result.value.totalDebe, 1190000);
+    assert.equal(result.value.totalHaber, 1190000);
+    assert.deepEqual(result.value.movimientos.map(m => m.cuenta.codigo), ['1103', '4101', '2103']);
+});
+
+test('normaliza el DTE recibido desde el portal del contador', () => {
+    const factura = {
+        tipoReg: 'VENTA',
+        fecha: '2026-11-15',
+        tipoDoc: '33',
+        folio: 7,
+        rut: '76.000.000-0',
+        razon: 'Cliente de prueba',
+        neto: 100000,
+        iva: 19000,
+        total: 119000
+    };
+    const normalized = accounting.normalizeDte(factura, '2026-11');
+    const asiento = accounting.buildInvoiceAsiento({
+        ...context,
+        factura,
+        periodo: '2026-11'
+    });
+
+    assert.equal(normalized.TIPO, 'VENTA');
+    assert.equal(normalized.NETO, 100000);
+    assert.equal(normalized.IVA, 19000);
+    assert.equal(normalized.TOTAL, 119000);
+    assert.equal(normalized.RUT_RECEPTOR, factura.rut);
+    assert.equal(normalized.RAZON_SOCIAL_RECEPTOR, factura.razon);
+    assert.equal(asiento.success, true);
+    assert.equal(asiento.value.totalDebe, 119000);
+    assert.equal(asiento.value.totalHaber, 119000);
+});
+
+test('registra una compra con IVA crédito y proveedores por pagar', () => {
+    const result = accounting.buildInvoiceAsiento({
+        ...context,
+        factura: { TIPO: 'COMPRA', NETO: 300000, IVA: 57000, TOTAL: 357000, FOLIO: 2, FECHA: '2026-11-15' }
+    });
+
+    assert.equal(result.success, true);
+    assert.deepEqual(result.value.movimientos.map(m => m.cuenta.codigo), ['5101', '1105', '2101']);
+    assert.equal(result.value.totalDebe, result.value.totalHaber);
+});
+
+test('clasifica compras operacionales y activos fijos en sus cuentas contables', () => {
+    const gasto = accounting.buildInvoiceAsiento({
+        ...context,
+        factura: {
+            TIPO: 'COMPRA',
+            categoria: 'Gasto Operacional',
+            NETO: 200000,
+            IVA: 38000,
+            TOTAL: 238000,
+            FOLIO: 8,
+            FECHA: '2026-11-15'
+        }
+    });
+    const equipo = accounting.buildInvoiceAsiento({
+        ...context,
+        factura: {
+            TIPO: 'COMPRA',
+            categoria: 'Activo Fijo',
+            NETO: 500000,
+            IVA: 95000,
+            TOTAL: 595000,
+            FOLIO: 9,
+            FECHA: '2026-11-15'
+        }
+    });
+
+    assert.equal(gasto.success, true);
+    assert.equal(gasto.value.movimientos[0].cuenta.codigo, '5103');
+    assert.equal(gasto.value.totalDebe, gasto.value.totalHaber);
+    assert.equal(equipo.success, true);
+    assert.equal(equipo.value.movimientos[0].cuenta.codigo, '1201');
+    assert.equal(equipo.value.totalDebe, equipo.value.totalHaber);
+});
+
+test('usa la cuenta Banco para una conciliación y un cobro', () => {
+    const bankResult = accounting.buildManualBankAsiento({
+        ...context,
+        movimiento: { id: 'bank-1', monto: -5000, cargoAbono: 'CARGO', fecha: '2026-11-15', glosa: 'Pago demo' },
+        cuenta: accounts.find(account => account.codigo === '5103')
+    });
+    const paymentResult = accounting.buildInvoicePaymentAsiento({
+        ...context,
+        movimiento: { id: 'bank-2', monto: 1190000, cargoAbono: 'ABONO', fecha: '2026-11-15' },
+        factura: { TIPO: 'VENTA', FOLIO: 1 }
+    });
+
+    assert.equal(bankResult.success, true);
+    assert.equal(bankResult.value.movimientos.find(m => m.cuenta.nombre === 'Banco').cuenta.codigo, '1102');
+    assert.equal(paymentResult.success, true);
+    assert.deepEqual(paymentResult.value.movimientos.map(m => m.cuenta.codigo), ['1102', '1103']);
+});
+
+test('rechaza DTE con total distinto a neto más IVA', () => {
+    const result = accounting.buildInvoiceAsiento({
+        ...context,
+        factura: { TIPO: 'VENTA', NETO: 100, IVA: 19, TOTAL: 120, FOLIO: 3, FECHA: '2026-11-15' }
+    });
+
+    assert.equal(result.success, false);
+    assert.match(result.error, /descuadrado/i);
+});
+
+test('mantiene balanceado el cálculo contable bajo carga sintética', () => {
+    for (let index = 1; index <= 1000; index++) {
+        const neto = index * 100;
+        const iva = Math.round(neto * 0.19);
+        const result = accounting.buildInvoiceAsiento({
+            ...context,
+            factura: {
+                TIPO: index % 2 ? 'VENTA' : 'COMPRA',
+                NETO: neto,
+                IVA: iva,
+                TOTAL: neto + iva,
+                FOLIO: index,
+                FECHA: '2026-11-15'
+            }
+        });
+
+        assert.equal(result.success, true, `asiento ${index}: ${result.error || ''}`);
+        assert.equal(result.value.totalDebe, result.value.totalHaber, `asiento ${index}`);
+    }
+});
+
+test('identifica DTE repetidos de forma estable entre formatos', () => {
+    const incoming = {
+        tipoRegistro: 'venta',
+        fecha: '2026-12-22',
+        periodo: '12/2026',
+        folio: '142',
+        rut: '77.111.111-1'
+    };
+    const existing = {
+        id: 'legacy-invoice',
+        TIPO: 'VENTA',
+        FECHA: '2026-12-22',
+        'MES_AÑO': '2026-12',
+        FOLIO: 142,
+        RUT_RECEPTOR: '77111111-1'
+    };
+    const key = accounting.invoiceKey(incoming);
+
+    assert.equal(key, 'VENTA|2026-12|142|77111111-1');
+    assert.equal(accounting.findInvoiceByKey([existing], incoming).id, 'legacy-invoice');
+    assert.equal(accounting.invoiceKey({ ...incoming, periodo: '2026-11' }) === key, false);
+    assert.equal(accounting.dteDocumentId(key), accounting.dteDocumentId(key));
+});
+
+test('enlaza el asiento DTE por clave o por ID histórico de factura', () => {
+    const asiento = {
+        origen: 'DTE',
+        referencia: { firestoreId: 'legacy-invoice' }
+    };
+
+    assert.equal(accounting.findInvoiceAsiento([asiento], 'legacy-invoice', 'key'), asiento);
+    assert.equal(accounting.findInvoiceAsiento([asiento], 'another-invoice', 'key'), null);
+});

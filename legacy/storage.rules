@@ -1,0 +1,146 @@
+// ============================================================================
+// SV Contabilidades — Reglas de Seguridad de Firebase Storage (Producción)
+// Proyecto: gen-lang-client-0478287028
+// Estado actual: Plan Spark sin bucket de Firebase Storage activo en nube.
+//   -> Deploy (`firebase deploy --only storage:rules`) PENDIENTE hasta activar
+//      plan Blaze o conectar un adaptador externo (ej. Google Drive).
+//   -> Este archivo se conserva listo como respaldo para activación futura.
+//
+// Invariantes de seguridad (coherentes con legacy/firestore.rules):
+// 1. Denegación por defecto (`match /{allPaths=**} { allow read, write: if false; }`).
+// 2. Aislamiento estricto por tenant y período bajo:
+//      clientes/{clienteId}/{periodo}/{modulo}/{archivo}
+//    Validando autenticación, pertenencia al tenant (`authUid == request.auth.uid` en Firestore)
+//    o rol contador/admin vía custom claims (`role == "contador"` || `admin == true`).
+// 3. Restricción de tipos MIME, extensiones permitidas (.pdf, .png, .jpg, .jpeg, .csv, .xlsx)
+//    y tamaño máximo (10 MB) en toda escritura.
+// 4. Bloqueo de escrituras/eliminaciones en períodos CERRADO (`isPeriodClosed`).
+// 5. Protección inmutable de respaldos/cierres (`respaldos/`, `cierres/`): ningún cliente
+//    puede leer, sobrescribir ni borrar respaldos cerrados generados por periodBackupExporter.js.
+// ============================================================================
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isContador() {
+      return isSignedIn() && (
+        request.auth.token.role == "contador" ||
+        request.auth.token.admin == true
+      );
+    }
+
+    function isClienteOwner(clienteId) {
+      return isSignedIn() &&
+        firestore.exists(/databases/(default)/documents/clientes/$(clienteId)) &&
+        firestore.get(/databases/(default)/documents/clientes/$(clienteId)).data.authUid == request.auth.uid;
+    }
+
+    function isValidPeriodo(periodo) {
+      return periodo is string && periodo.matches('^\\d{4}-(0[1-9]|1[0-2])$');
+    }
+
+    function isPeriodClosed(clienteId, periodo) {
+      return isValidPeriodo(periodo) &&
+        firestore.exists(/databases/(default)/documents/clientes/$(clienteId)/periodos/$(periodo)) &&
+        firestore.get(/databases/(default)/documents/clientes/$(clienteId)/periodos/$(periodo)).data.estado == "CERRADO";
+    }
+
+    function isAllowedSize() {
+      return request.resource != null &&
+        request.resource.size > 0 &&
+        request.resource.size <= 10 * 1024 * 1024;
+    }
+
+    function isAllowedExtension(archivo) {
+      return archivo is string &&
+        archivo.matches('(?i)^[^/\\\\]+\\.(pdf|png|jpg|jpeg|csv|xlsx)$');
+    }
+
+    function isAllowedContentType() {
+      return request.resource != null &&
+        request.resource.contentType != null && (
+          request.resource.contentType == 'application/pdf' ||
+          request.resource.contentType == 'image/png' ||
+          request.resource.contentType == 'image/jpeg' ||
+          request.resource.contentType == 'text/csv' ||
+          request.resource.contentType == 'text/plain' ||
+          request.resource.contentType == 'application/vnd.ms-excel' ||
+          request.resource.contentType == 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+        );
+    }
+
+    function isValidUploadedFile(archivo) {
+      return isAllowedSize() && isAllowedExtension(archivo) && isAllowedContentType();
+    }
+
+    // 1. Respaldos y paquetes de cierre (periodBackupExporter.js): inmutables y exclusivos del contador
+    match /respaldos/{clienteId}/{periodo}/{archivo} {
+      allow read: if isContador();
+      allow create: if isContador() && isValidPeriodo(periodo) && isAllowedSize();
+      allow update, delete: if false;
+    }
+
+    match /clientes/{clienteId}/respaldos/{allFiles=**} {
+      allow read: if isContador();
+      allow create: if isContador() && isAllowedSize();
+      allow update, delete: if false;
+    }
+
+    match /clientes/{clienteId}/cierres/{allFiles=**} {
+      allow read: if isContador();
+      allow create: if isContador() && isAllowedSize();
+      allow update, delete: if false;
+    }
+
+    // 2. Liquidaciones PDF generadas por el backend (`clientes/{clienteId}/liquidaciones/{periodo}_{trabajadorId}.pdf`)
+    match /clientes/{clienteId}/liquidaciones/{archivo} {
+      allow read: if isContador() || isClienteOwner(clienteId);
+      allow create, update: if isContador() &&
+        isAllowedSize() &&
+        archivo.matches('(?i)^[^/\\\\]+\\.pdf$') &&
+        request.resource.contentType == 'application/pdf';
+      allow delete: if isContador();
+    }
+
+    // 3. Ruta canónica aislada por tenant, período y módulo:
+    //    clientes/{clienteId}/{periodo}/{modulo}/{archivo}
+    //    - Cliente solo lee módulos visibles (nunca `interno` ni `borradores`).
+    //    - Cliente solo puede crear (no sobrescribir ni borrar) en `documentos`, `solicitudes` o `comprobantes`
+    //      siempre que el período no esté CERRADO.
+    //    - Contador puede leer/crear/actualizar/borrar mientras el período no esté CERRADO.
+    match /clientes/{clienteId}/{periodo}/{modulo}/{archivo} {
+      allow read: if isContador() || (
+        isClienteOwner(clienteId) &&
+        modulo in ["documentos", "solicitudes", "comprobantes", "liquidaciones", "honorarios"]
+      );
+
+      allow create: if isValidPeriodo(periodo) &&
+        isValidUploadedFile(archivo) &&
+        !isPeriodClosed(clienteId, periodo) && (
+          isContador() || (
+            isClienteOwner(clienteId) &&
+            modulo in ["documentos", "solicitudes", "comprobantes"]
+          )
+        );
+
+      allow update: if isContador() &&
+        isValidPeriodo(periodo) &&
+        isValidUploadedFile(archivo) &&
+        !isPeriodClosed(clienteId, periodo);
+
+      allow delete: if isContador() &&
+        isValidPeriodo(periodo) &&
+        !isPeriodClosed(clienteId, periodo);
+    }
+
+    // 4. Denegación por defecto (deny-all) para cualquier otra ruta
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

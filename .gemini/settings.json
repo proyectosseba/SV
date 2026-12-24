@@ -1,0 +1,14 @@
+{
+  "mcp": {
+    "allowed": ["sv-local-qa"]
+  },
+  "mcpServers": {
+    "sv-local-qa": {
+      "command": "node",
+      "args": ["services\\qa-mcp\\server.mjs"],
+      "cwd": ".",
+      "timeout": 120000,
+      "trust": false
+    }
+  }
+}

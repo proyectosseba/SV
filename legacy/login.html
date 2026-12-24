@@ -105,6 +105,59 @@
             background: #555;
             cursor: not-allowed;
         }
+
+        .btn-google {
+            width: 100%;
+            padding: 14px;
+            background: #ffffff;
+            color: #202124;
+            border: none;
+            border-radius: 8px;
+            font-size: 15px;
+            font-weight: 600;
+            cursor: pointer;
+        }
+
+        .btn-google:disabled {
+            opacity: 0.6;
+            cursor: wait;
+        }
+
+        .access-label {
+            color: var(--color-text-muted);
+            font-size: 13px;
+            margin: 0 0 10px;
+        }
+
+        .separator {
+            color: var(--color-text-muted);
+            font-size: 13px;
+            margin: 24px 0;
+        }
+
+        .registration-toggle,
+        .registration-back {
+            background: none;
+            border: 0;
+            color: #c56bd5;
+            cursor: pointer;
+            font: inherit;
+            margin-top: 16px;
+            text-decoration: underline;
+        }
+
+        .registration-panel[hidden],
+        .registration-toggle[hidden],
+        .registration-config-error[hidden] {
+            display: none;
+        }
+
+        .registration-note {
+            color: var(--color-text-muted);
+            font-size: 12px;
+            line-height: 1.5;
+            margin: 0 0 20px;
+        }
         
         .error-message {
             color: #ff4d4f;
@@ -122,7 +175,11 @@
             <h1>SV<span>Contabilidades</span></h1>
         </div>
         
-        <form id="login-form">
+        <p class="access-label">Acceso de administrador</p>
+        <button type="button" id="google-login" class="btn-google">Continuar con Google</button>
+
+        <div class="separator" id="client-login-separator">Acceso de clientes</div>
+        <form id="client-login-form">
             <div class="input-group">
                 <label>Correo Electrónico</label>
                 <input type="email" id="login-email" placeholder="tu@correo.cl" required>
@@ -133,94 +190,286 @@
                 <input type="password" id="login-password" placeholder="••••••••" required>
             </div>
 
-            <div id="login-error" class="error-message"></div>
-
             <button type="submit" id="login-btn" class="btn-login">Ingresar</button>
         </form>
+        <button type="button" class="registration-toggle" id="registration-toggle" hidden>
+            ¿Eres nuevo? Registra tu empresa
+        </button>
+        <p class="registration-note registration-config-error" id="registration-config-error" hidden></p>
+
+        <section class="registration-panel" id="registration-panel" hidden>
+            <div class="separator">Crear cuenta de cliente</div>
+            <p class="registration-note">Tu cuenta quedará pendiente de revisión y podrás completar el onboarding tributario al ingresar.</p>
+            <form id="client-registration-form">
+                <div class="input-group">
+                    <label for="register-rut">RUT de la empresa</label>
+                    <input id="register-rut" autocomplete="organization" required>
+                </div>
+                <div class="input-group">
+                    <label for="register-company">Razón social</label>
+                    <input id="register-company" autocomplete="organization" maxlength="120" required>
+                </div>
+                <div class="input-group">
+                    <label for="register-contact">Nombre de contacto</label>
+                    <input id="register-contact" autocomplete="name" maxlength="100" required>
+                </div>
+                <div class="input-group">
+                    <label for="register-email">Correo electrónico</label>
+                    <input id="register-email" type="email" autocomplete="email" maxlength="254" required>
+                </div>
+                <div class="input-group">
+                    <label for="register-phone">Teléfono (opcional)</label>
+                    <input id="register-phone" type="tel" autocomplete="tel" maxlength="32">
+                </div>
+                <div class="input-group">
+                    <label for="register-address">Dirección (opcional)</label>
+                    <input id="register-address" autocomplete="street-address" maxlength="200">
+                </div>
+                <div class="input-group">
+                    <label for="register-password">Contraseña (mínimo 12 caracteres)</label>
+                    <input id="register-password" type="password" autocomplete="new-password" minlength="12" maxlength="128" required>
+                </div>
+                <div class="input-group">
+                    <label for="register-password-confirm">Confirmar contraseña</label>
+                    <input id="register-password-confirm" type="password" autocomplete="new-password" minlength="12" maxlength="128" required>
+                </div>
+                <button type="submit" class="btn-login" id="register-submit">Crear cuenta y continuar</button>
+            </form>
+            <button type="button" class="registration-back" id="registration-back">Volver a iniciar sesión</button>
+            <div id="registration-error" class="error-message" role="alert" aria-live="polite"></div>
+        </section>
+        <div id="login-error" class="error-message" role="alert"></div>
     </div>
 
-    <!-- Firebase SDK Compat -->
+    <!-- Error sanitizer & Firebase SDK Compat -->
+    <script src="./js/errorSanitizer.js"></script>
     <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-app-compat.js"></script>
     <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-auth-compat.js"></script>
     <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-firestore-compat.js"></script>
     <script src="./js/firebase-config.js"></script>
 
     <script>
-        const loginForm = document.getElementById('login-form');
-        const emailInput = document.getElementById('login-email');
-        const passInput = document.getElementById('login-password');
-        const btnLogin = document.getElementById('login-btn');
+        (() => {
+        const auth = firebase.auth();
+        const googleButton = document.getElementById('google-login');
+        const loginForm = document.getElementById('client-login-form');
+        const loginButton = document.getElementById('login-btn');
         const errorDiv = document.getElementById('login-error');
-        const ADMIN_EMAIL = 'admin@svcontabilidades.cl';
-        const ADMIN_PASSWORD = 'adminpassword123';
-        const ADMIN_SESSION_KEY = 'sv_admin_session';
+        const registrationToggle = document.getElementById('registration-toggle');
+        const registrationPanel = document.getElementById('registration-panel');
+        const registrationForm = document.getElementById('client-registration-form');
+        const registrationError = document.getElementById('registration-error');
+        const registrationConfigError = document.getElementById('registration-config-error');
+        const loginSeparator = document.getElementById('client-login-separator');
+        const googleProvider = new firebase.auth.GoogleAuthProvider();
+        let authAction = null;
+        let routing = false;
 
-        function setAdminSession(email) {
-            localStorage.setItem(ADMIN_SESSION_KEY, '1');
-            localStorage.setItem('sv_admin_email', email);
+        googleProvider.setCustomParameters({ prompt: 'select_account' });
+        localStorage.removeItem('sv_admin_session');
+        localStorage.removeItem('sv_admin_email');
+
+        function sanitizeLoginError(err, fallback) {
+            if (window.SVErrorSanitizer) {
+                return window.SVErrorSanitizer.sanitizeErrorMessage(err, fallback || 'No se pudo iniciar sesión. Intenta nuevamente.');
+            }
+            return fallback || 'No se pudo iniciar sesión. Intenta nuevamente.';
         }
 
-        function clearAdminSession() {
-            localStorage.removeItem(ADMIN_SESSION_KEY);
-            localStorage.removeItem('sv_admin_email');
+        function showError(err, fallback) {
+            errorDiv.textContent = sanitizeLoginError(err, fallback);
+            errorDiv.style.display = 'block';
         }
 
-        // Si ya hay sesión iniciada, redirigir
-        firebase.auth().onAuthStateChanged((user) => {
-            if (user) {
-                redirectUser(user.uid);
+        function setRegistrationView(showRegistration) {
+            registrationPanel.hidden = !showRegistration;
+            loginForm.hidden = showRegistration;
+            googleButton.hidden = showRegistration;
+            loginSeparator.hidden = showRegistration;
+            registrationToggle.hidden = showRegistration || registrationToggle.dataset.enabled !== 'true';
+            registrationError.textContent = '';
+            registrationError.style.display = 'none';
+            errorDiv.textContent = '';
+            errorDiv.style.display = 'none';
+        }
+
+        async function loadRegistrationSettings() {
+            try {
+                const response = await fetch('/api/registration-settings');
+                const settings = await response.json();
+                if (!response.ok) throw new Error(settings.error || 'No se pudo consultar el registro.');
+                registrationToggle.dataset.enabled = settings.clientSelfRegistrationEnabled ? 'true' : 'false';
+                registrationToggle.hidden = !settings.clientSelfRegistrationEnabled;
+            } catch (error) {
+                console.error('No se pudo consultar la configuración de autorregistro:', error);
+                registrationConfigError.textContent = 'No se pudo comprobar si el registro está disponible. Intenta recargar la página.';
+                registrationConfigError.hidden = false;
+            }
+        }
+
+        async function getSession(user) {
+            let idToken;
+            try {
+                idToken = await user.getIdToken();
+            } catch (tokenErr) {
+                throw new Error(sanitizeLoginError(tokenErr, 'Tu sesión expiró por seguridad. Vuelve a iniciar sesión.'));
+            }
+            const response = await fetch('/api/auth/session', {
+                headers: { Authorization: `Bearer ${idToken}` }
+            });
+            const session = await response.json().catch(() => ({}));
+            if (!response.ok) throw new Error(sanitizeLoginError(session.error, 'No se pudo validar el acceso.'));
+            return session;
+        }
+
+        function openPortal(session) {
+            if (session.role === 'admin') {
+                window.location.replace(`admin.html${window.useFirebaseEmulator ? '?firebaseEmulator=1' : ''}`);
+                return true;
+            }
+            if (session.role === 'client') {
+                localStorage.setItem('rutCliente', session.rut || session.clientId);
+                const emulatorQuery = window.useFirebaseEmulator ? '&firebaseEmulator=1' : '';
+                window.location.replace(`cliente.html?id=${encodeURIComponent(session.clientId)}${emulatorQuery}`);
+                return true;
+            }
+            return false;
+        }
+
+        async function resolveExistingSession(user) {
+            if (routing) return;
+            routing = true;
+            try {
+                const session = await getSession(user);
+                if (!openPortal(session)) {
+                    await auth.signOut();
+                    showError('Esta cuenta no tiene acceso al portal.');
+                }
+            } catch (error) {
+                await auth.signOut().catch(() => {});
+                showError(error, 'Tu sesión expiró. Inicia sesión nuevamente.');
+            } finally {
+                routing = false;
+            }
+        }
+
+        auth.onAuthStateChanged((user) => {
+            if (user && !authAction) resolveExistingSession(user);
+        });
+
+        registrationToggle.addEventListener('click', () => setRegistrationView(true));
+        document.getElementById('registration-back').addEventListener('click', () => setRegistrationView(false));
+        loadRegistrationSettings();
+
+        googleButton.addEventListener('click', async () => {
+            authAction = 'google';
+            googleButton.disabled = true;
+            errorDiv.style.display = 'none';
+            try {
+                const result = await auth.signInWithPopup(googleProvider);
+                const session = await getSession(result.user);
+                if (session.role !== 'admin') {
+                    await auth.signOut();
+                    throw new Error('Esta cuenta de Google no está autorizada como administradora.');
+                }
+                openPortal(session);
+            } catch (error) {
+                await auth.signOut().catch(() => {});
+                if (error && error.code === 'auth/operation-not-allowed') {
+                    showError('El acceso con Google no está habilitado en este momento.');
+                } else if (error && error.code === 'auth/account-exists-with-different-credential') {
+                    showError('Este correo ya existe con otro método de acceso. Contacta al administrador.');
+                } else {
+                    showError(error, 'No se pudo iniciar sesión con Google.');
+                }
+            } finally {
+                authAction = null;
+                googleButton.disabled = false;
             }
         });
 
         loginForm.addEventListener('submit', async (e) => {
             e.preventDefault();
-            const email = emailInput.value.trim();
-            const pass = passInput.value;
-
-            btnLogin.disabled = true;
-            btnLogin.innerText = "Verificando...";
+            authAction = 'password';
+            loginButton.disabled = true;
+            loginButton.innerText = 'Verificando...';
             errorDiv.style.display = 'none';
-
-            if (email === ADMIN_EMAIL && pass === ADMIN_PASSWORD) {
-                setAdminSession(email);
-                window.location.href = 'admin.html';
-                return;
-            }
-
             try {
-                const userCredential = await firebase.auth().signInWithEmailAndPassword(email, pass);
-                clearAdminSession();
-                // El onAuthStateChanged atrapará esto y llamará a redirectUser, pero por seguridad lo llamamos también aquí
-                redirectUser(userCredential.user.uid);
-            } catch (err) {
-                console.error(err);
-                errorDiv.innerText = "Correo o contraseña incorrectos.";
-                errorDiv.style.display = 'block';
-                btnLogin.disabled = false;
-                btnLogin.innerText = "Ingresar";
+                const result = await auth.signInWithEmailAndPassword(
+                    document.getElementById('login-email').value.trim(),
+                    document.getElementById('login-password').value
+                );
+                const session = await getSession(result.user);
+                if (session.role !== 'client') {
+                    await auth.signOut();
+                    throw new Error('El acceso de administrador debe realizarse con Google.');
+                }
+                openPortal(session);
+            } catch (error) {
+                showError(error, 'Correo o contraseña incorrectos.');
+            } finally {
+                authAction = null;
+                loginButton.disabled = false;
+                loginButton.innerText = 'Ingresar';
             }
         });
 
-        async function redirectUser(uid) {
-            try {
-                // Consultar a Firestore si este UID pertenece a un cliente
-                const snapshot = await db.collection('clientes').where('authUid', '==', uid).get();
-                if (!snapshot.empty) {
-                    // Es un cliente
-                    const doc = snapshot.docs[0];
-                    window.location.href = `cliente.html?id=${doc.id}`;
-                } else {
-                    // No está en clientes, asumimos que es Admin/Contador
-                    window.location.href = `admin.html`;
-                }
-            } catch (err) {
-                console.error("Error validando rol:", err);
-                errorDiv.innerText = "Error validando perfil. Avisa a soporte.";
-                errorDiv.style.display = 'block';
-                btnLogin.disabled = false;
-                btnLogin.innerText = "Ingresar";
+        registrationForm.addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const email = document.getElementById('register-email').value.trim().toLowerCase();
+            const password = document.getElementById('register-password').value;
+            const passwordConfirmation = document.getElementById('register-password-confirm').value;
+            if (password !== passwordConfirmation) {
+                registrationError.textContent = 'Las contraseñas no coinciden.';
+                registrationError.style.display = 'block';
+                return;
             }
-        }
+
+            const submitButton = document.getElementById('register-submit');
+            submitButton.disabled = true;
+            submitButton.innerText = 'Creando cuenta...';
+            registrationError.textContent = '';
+            registrationError.style.display = 'none';
+            authAction = 'register';
+
+            let accountCreated = false;
+            try {
+                const response = await fetch('/api/register-client', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        rut: document.getElementById('register-rut').value,
+                        razonSocial: document.getElementById('register-company').value,
+                        contacto: document.getElementById('register-contact').value,
+                        email,
+                        password,
+                        telefono: document.getElementById('register-phone').value,
+                        direccion: document.getElementById('register-address').value
+                    })
+                });
+                const result = await response.json().catch(() => ({}));
+                if (!response.ok || !result.success) {
+                    throw new Error(result.error || `No se pudo registrar la empresa (HTTP ${response.status}).`);
+                }
+                accountCreated = true;
+
+                const credential = await auth.signInWithEmailAndPassword(email, password);
+                const session = await getSession(credential.user);
+                if (session.role !== 'client' || !openPortal(session)) {
+                    throw new Error('La cuenta se creó, pero no se pudo abrir el portal cliente.');
+                }
+            } catch (error) {
+                registrationError.textContent = accountCreated
+                    ? 'La cuenta quedó creada. Inicia sesión con el correo y contraseña registrados.'
+                    : sanitizeLoginError(error, 'No se pudo completar el registro.');
+                registrationError.style.display = 'block';
+            } finally {
+                authAction = null;
+                submitButton.disabled = false;
+                submitButton.innerText = 'Crear cuenta y continuar';
+            }
+        });
+        })();
     </script>
 </body>
 </html>

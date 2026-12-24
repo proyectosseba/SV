@@ -1,21 +1,42 @@
 const admin = require('firebase-admin');
 const { FieldValue } = require('firebase-admin/firestore');
 
-/**
- * Calcula la diferencia en días entre una fecha y hoy.
- */
-function getDiasAntiguedad(fechaISO) {
-    const hoy = new Date('2026-06-22T00:00:00Z'); // Forzamos fecha base para entorno de test 2026
+function getDiasAntiguedad(fechaISO, asOfDate = new Date()) {
     const fechaDoc = new Date(fechaISO);
-    const diffTime = Math.abs(hoy - fechaDoc);
-    return Math.floor(diffTime / (1000 * 60 * 60 * 24));
+    const fechaReferencia = new Date(asOfDate);
+    if (!Number.isFinite(fechaDoc.getTime()) || !Number.isFinite(fechaReferencia.getTime())) return null;
+
+    const diaDoc = Date.UTC(fechaDoc.getUTCFullYear(), fechaDoc.getUTCMonth(), fechaDoc.getUTCDate());
+    const diaReferencia = Date.UTC(fechaReferencia.getUTCFullYear(), fechaReferencia.getUTCMonth(), fechaReferencia.getUTCDate());
+    return Math.floor((diaReferencia - diaDoc) / (1000 * 60 * 60 * 24));
+}
+
+function periodoActual(fecha = new Date()) {
+    const referencia = new Date(fecha);
+    if (!Number.isFinite(referencia.getTime())) throw new Error('La fecha de referencia no es válida.');
+    return `${referencia.getUTCFullYear()}-${String(referencia.getUTCMonth() + 1).padStart(2, '0')}`;
+}
+
+function fechaVencimientoDelMes(fecha, dia) {
+    const referencia = new Date(fecha);
+    if (!Number.isFinite(referencia.getTime())) throw new Error('La fecha de referencia no es válida.');
+    return new Date(Date.UTC(
+        referencia.getUTCFullYear(),
+        referencia.getUTCMonth(),
+        dia,
+        23,
+        59,
+        59
+    )).toISOString();
 }
 
 /**
  * Función pura que recalcula el resumen de alertas para un cliente específico.
  * Simula el comportamiento de una Cloud Function onWrite.
  */
-async function recalcularResumen(db, clienteId) {
+async function recalcularResumen(db, clienteId, asOfDate = new Date()) {
+    const fechaReferencia = new Date(asOfDate);
+    if (!Number.isFinite(fechaReferencia.getTime())) throw new Error('La fecha de referencia no es válida.');
     let alertas = {
         tesoreria: 0,
         impuestos: 0,
@@ -24,17 +45,16 @@ async function recalcularResumen(db, clienteId) {
         honorarios: 0
     };
 
-    const hoy = new Date('2026-06-22T00:00:00Z'); // Fecha base de test
     let hasMovementsThisMonth = false;
 
     // 1. Tesorería: movimientos sin conciliar con >= 5 días
     const movsSnapshot = await db.collection(`clientes/${clienteId}/movimientos`).get();
     movsSnapshot.forEach(doc => {
         const mov = doc.data();
-        const dias = getDiasAntiguedad(mov.fecha);
-        if (dias <= 30) hasMovementsThisMonth = true;
+        const dias = getDiasAntiguedad(mov.fecha, fechaReferencia);
+        if (dias !== null && dias >= 0 && dias <= 30) hasMovementsThisMonth = true;
 
-        if (mov.conciliado === false && dias >= 5) {
+        if (mov.conciliado === false && dias !== null && dias >= 5) {
             alertas.tesoreria++;
         }
     });
@@ -44,7 +64,7 @@ async function recalcularResumen(db, clienteId) {
     f29Snapshot.forEach(doc => {
         const f29 = doc.data();
         const vencimiento = new Date(f29.fechaVencimiento);
-        if (f29.estado === 'pendiente' && vencimiento < hoy) {
+        if (f29.estado === 'pendiente' && Number.isFinite(vencimiento.getTime()) && vencimiento < fechaReferencia) {
             alertas.impuestos++;
         }
     });
@@ -62,8 +82,8 @@ async function recalcularResumen(db, clienteId) {
     const docsSnapshot = await db.collection(`clientes/${clienteId}/documentos`).get();
     docsSnapshot.forEach(doc => {
         const d = doc.data();
-        const dias = getDiasAntiguedad(d.fechaSubida);
-        if (d.estado === 'sin_clasificar' && dias >= 3) {
+        const dias = getDiasAntiguedad(d.fechaSubida, fechaReferencia);
+        if (d.estado === 'sin_clasificar' && dias !== null && dias >= 3) {
             alertas.documentos++;
         }
     });
@@ -142,16 +162,18 @@ async function recalcularResumen(db, clienteId) {
     return resumenAlertas;
 }
 
-async function generarVencimientos(db, clienteId, clienteData) {
-    const periodoActual = "2026-06";
+async function generarVencimientos(db, clienteId, clienteData, asOfDate = new Date()) {
+    const referencia = new Date(asOfDate);
+    if (!Number.isFinite(referencia.getTime())) throw new Error('La fecha de referencia no es válida.');
+    const periodo = periodoActual(referencia);
     const batch = db.batch();
     
     // F29: día 12
     const clienteNombreRaw = clienteData.razonSocial || clienteData.razon_social || clienteData.nombre || clienteData.NOMBRE_EMPRESA || clienteData.nombre_empresa;
     const cName = clienteNombreRaw ? clienteNombreRaw : `Empresa Desconocida (RUT: ${clienteId})`;
-    const f29Id = `${periodoActual}_f29`;
+    const f29Id = `${periodo}_f29`;
     const f29Ref = db.collection(`clientes/${clienteId}/vencimientos`).doc(f29Id);
-    const f29Data = { tipo: "f29", fecha: "2026-06-12T23:59:59Z", estado: "pendiente", periodo: periodoActual };
+    const f29Data = { tipo: "f29", fecha: fechaVencimientoDelMes(referencia, 12), estado: "pendiente", periodo };
     batch.set(f29Ref, f29Data, { merge: true });
     batch.set(db.collection('vencimientosGlobales').doc(`${clienteId}_${f29Id}`), {
         clienteId, clienteNombre: cName, ...f29Data
@@ -159,9 +181,9 @@ async function generarVencimientos(db, clienteId, clienteData) {
 
     // Cotizaciones: día 13 (si tiene trabajadores)
     if (clienteData.trabajadores === "Sí" || clienteData.trabajadores === true) {
-        const cotizId = `${periodoActual}_cotiz`;
+        const cotizId = `${periodo}_cotiz`;
         const cotizRef = db.collection(`clientes/${clienteId}/vencimientos`).doc(cotizId);
-        const cotizData = { tipo: "cotizaciones", fecha: "2026-06-13T23:59:59Z", estado: "pendiente", periodo: periodoActual };
+        const cotizData = { tipo: "cotizaciones", fecha: fechaVencimientoDelMes(referencia, 13), estado: "pendiente", periodo };
         batch.set(cotizRef, cotizData, { merge: true });
         batch.set(db.collection('vencimientosGlobales').doc(`${clienteId}_${cotizId}`), {
             clienteId, clienteNombre: cName, ...cotizData
@@ -213,7 +235,7 @@ async function fetchAndStoreIndicadores(db) {
 /**
  * Función que simula un Cronjob Diario (Pub/Sub)
  */
-async function runDailyRollups(db) {
+async function runDailyRollups(db, asOfDate = new Date()) {
     console.log("[Cronjob] Iniciando recalculo masivo de rollups y generación de vencimientos...");
     
     // Ejecutar obtención de UF y UTM al inicio del día
@@ -224,156 +246,17 @@ async function runDailyRollups(db) {
     clientesSnapshot.forEach(doc => {
         const clienteData = doc.data();
         promises.push(
-            generarVencimientos(db, doc.id, clienteData).then(() => recalcularResumen(db, doc.id))
+            generarVencimientos(db, doc.id, clienteData, asOfDate).then(() => recalcularResumen(db, doc.id, asOfDate))
         );
     });
     await Promise.all(promises);
     console.log("[Cronjob] Recalculo masivo y vencimientos finalizados.");
 }
 
-/**
- * Script interno para wipear la BD y cargar el Mock Data estructurado.
- */
-async function resetAndSeedMockData(db) {
-    console.log("[Seed] Limpiando colecciones base...");
-    
-    // Función auxiliar muy básica para limpiar colecciones raíz
-    async function cleanCol(name) {
-        const snapshot = await db.collection(name).get();
-        const batch = db.batch();
-        snapshot.forEach(doc => batch.delete(doc.ref));
-        await batch.commit();
-    }
-    
-    await cleanCol('clientes');
-    await cleanCol('documentosGlobales');
-    await cleanCol('vencimientosGlobales');
-    await cleanCol('alertas');
-    
-    console.log("[Seed] Insertando clientes y subcolecciones mock...");
-
-    const clienteTech = {
-        rut: "76.123.456-7",
-        razonSocial: "TechSolutions SpA",
-        giro: "Desarrollo de Software",
-        regimenTributario: "Pro Pyme General",
-        afectoIVA: true,
-        trabajadores: "Sí",
-        plan: { nombre: "Full", monto: 100000, modulosIncluidos: ["Tesoreria", "Impuestos", "Remuneraciones"] },
-        resumenAlertas: {
-            tesoreria: 0, impuestos: 0, remuneraciones: 0, documentos: 0, honorarios: 0,
-            estadoGeneral: "sin_movimientos",
-            ultimaActualizacion: FieldValue.serverTimestamp()
-        }
-    };
-
-    const c1Ref = db.collection('clientes').doc('cliente1');
-    await c1Ref.set(clienteTech);
-
-    // Movimientos (Tesoreria)
-    // 1. Reciente (no dispara alerta, dias < 5) - fecha: 2026-06-20
-    await c1Ref.collection('movimientos').add({
-        fecha: "2026-06-20T10:00:00Z",
-        monto: -50000,
-        glosaBanco: "Suscripcion AWS",
-        conciliado: false,
-        posibleMatch: { tipo: "sin_match" }
-    });
-    // 2. Antiguo (SI dispara alerta, dias >= 5) - fecha: 2026-06-10
-    await c1Ref.collection('movimientos').add({
-        fecha: "2026-06-10T10:00:00Z",
-        monto: -150000,
-        glosaBanco: "Honorarios Asesoría",
-        conciliado: false,
-        posibleMatch: { tipo: "sin_match" }
-    });
-
-    const clienteInnova = {
-        rut: "77.888.999-3",
-        razonSocial: "Constructora Innova Ltda",
-        giro: "Construcción",
-        regimenTributario: "Pro Pyme General",
-        afectoIVA: true,
-        trabajadores: "Sí",
-        resumenAlertas: {
-            tesoreria: 0, impuestos: 0, remuneraciones: 0, documentos: 0, honorarios: 0,
-            estadoGeneral: "sin_movimientos",
-            ultimaActualizacion: FieldValue.serverTimestamp()
-        }
-    };
-    const c2Ref = db.collection('clientes').doc('cliente2');
-    await c2Ref.set(clienteInnova);
-
-    // F29 (Impuestos) - Vencido (SI dispara alerta)
-    await c2Ref.collection('f29').add({
-        periodo: "2026-05",
-        estado: "pendiente",
-        fechaVencimiento: "2026-06-12T23:59:59Z", // Ya venció respecto a 2026-06-22
-        totalAPagar: 450000
-    });
-
-    // Remuneraciones - Pendiente (SI dispara alerta)
-    await c2Ref.collection('liquidaciones').add({
-        periodo: "2026-05",
-        trabajadorId: "trabajador_xyz",
-        estado: "pendiente",
-        sueldoLiquido: 500000
-    });
-
-    const clienteSilva = {
-        rut: "78.456.789-0",
-        razonSocial: "Estudio Jurídico Silva",
-        giro: "Servicios Legales",
-        regimenTributario: "Pro Pyme Transparente",
-        afectoIVA: false,
-        trabajadores: "No",
-        resumenAlertas: {
-            tesoreria: 0, impuestos: 0, remuneraciones: 0, documentos: 0, honorarios: 0,
-            estadoGeneral: "sin_movimientos",
-            ultimaActualizacion: FieldValue.serverTimestamp()
-        }
-    };
-    const c3Ref = db.collection('clientes').doc('cliente3');
-    await c3Ref.set(clienteSilva);
-
-    // Movimiento conciliado - No dispara alerta
-    await c3Ref.collection('movimientos').add({
-        fecha: "2026-06-05T10:00:00Z",
-        monto: 500000,
-        glosaBanco: "Pago cliente honorarios",
-        conciliado: true,
-        posibleMatch: { tipo: "exacto" }
-    });
-
-    // Documentos Transversales
-    const docData = {
-        nombreArchivo: "factura_proveedor.pdf",
-        subidoPor: "cliente",
-        fechaSubida: "2026-06-18T10:00:00Z", // 4 días atrás -> dispara alerta
-        estado: "sin_clasificar"
-    };
-    const doc1 = await c3Ref.collection('documentos').add(docData);
-    await db.collection('documentosGlobales').doc(doc1.id).set({
-        clienteId: 'cliente3',
-        clienteNombre: clienteSilva.razonSocial,
-        ...docData
-    });
-
-    // Actividad en tiempo real (Feed)
-    await c3Ref.collection('eventos').add({
-        tipo: "documento_subido",
-        autor: "cliente",
-        mensaje: "El cliente subió factura_proveedor.pdf",
-        fecha: FieldValue.serverTimestamp()
-    });
-
-    // Correr rollups iniciales
-    await runDailyRollups(db);
-    console.log("[Seed] Proceso completado exitosamente.");
-}
-
 module.exports = {
+    getDiasAntiguedad,
+    periodoActual,
+    fechaVencimientoDelMes,
     recalcularResumen,
-    runDailyRollups,
-    resetAndSeedMockData
+    runDailyRollups
 };

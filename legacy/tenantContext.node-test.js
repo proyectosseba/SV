@@ -1,0 +1,114 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const tenantContext = require('./js/tenantContext.js');
+
+function createMemoryStorage() {
+    const map = new Map();
+    return {
+        getItem(k) { return map.has(k) ? map.get(k) : null; },
+        setItem(k, v) { map.set(k, String(v)); },
+        removeItem(k) { map.delete(k); },
+        dump() { return Object.fromEntries(map.entries()); }
+    };
+}
+
+const EPHEMERAL_CLIENTS = [
+    { id: '11.111.111-1', rut: '11.111.111-1', razonSocial: 'Pyme Uno SpA', regimenTributario: 'PRO_PYME_GENERAL' },
+    { id: '22.222.222-2', rut: '22.222.222-2', razonSocial: 'Profesional Dos', regimenTributario: 'SEGUNDA_CATEGORIA_HONORARIOS' }
+];
+
+test('Cambio de contexto global persiste en sessionStorage por pestaña y limpia estado entre tenants', () => {
+    const storage = createMemoryStorage();
+    const mgr = tenantContext.createTenantContextManager({ storage });
+
+    let tenantCache = { rows: ['residuo-tenant-anterior'], filtros: { mes: '2026-11' } };
+    let clearCalls = 0;
+
+    mgr.onClearState(() => {
+        clearCalls += 1;
+        tenantCache = { rows: [], filtros: {} };
+    });
+
+    mgr.setClients(EPHEMERAL_CLIENTS);
+
+    // Sin selección inicial fija en BD
+    assert.equal(mgr.getState().activeClientId, '');
+    assert.equal(mgr.requireActiveTenant().allowed, false);
+
+    // Activar tenant 1 (Pro Pyme)
+    const sw1 = mgr.switchTenant('11.111.111-1');
+    assert.equal(sw1.switched, true);
+    assert.equal(sw1.activeClientId, '11.111.111-1');
+    assert.equal(sw1.activeClient.regimenTributario, 'PRO_PYME_GENERAL');
+    assert.equal(storage.getItem(tenantContext.STORAGE_KEY), '11.111.111-1');
+    assert.equal(clearCalls, 1);
+    assert.deepEqual(tenantCache.rows, []);
+
+    // Cargar datos en caché del tenant 1 y cambiar a tenant 2 (Honorarios)
+    tenantCache.rows = ['factura-tenant-1'];
+    const sw2 = mgr.switchTenant('22.222.222-2');
+    assert.equal(sw2.switched, true);
+    assert.equal(sw2.activeClientId, '22.222.222-2');
+    assert.equal(sw2.activeClient.regimenTributario, 'SEGUNDA_CATEGORIA_HONORARIOS');
+    assert.equal(storage.getItem(tenantContext.STORAGE_KEY), '22.222.222-2');
+    assert.equal(clearCalls, 2);
+    assert.deepEqual(tenantCache.rows, [], 'Debe limpiar completamente caché y filtros del tenant anterior');
+});
+
+test('Pide confirmación antes de cambiar de cliente si hay cambios sin guardar', () => {
+    const storage = createMemoryStorage();
+    const mgr = tenantContext.createTenantContextManager({ storage });
+    mgr.setClients(EPHEMERAL_CLIENTS);
+    mgr.switchTenant('11.111.111-1');
+    mgr.markDirty('f29-borrador');
+
+    let confirmCount = 0;
+    const declined = mgr.switchTenant('22.222.222-2', {
+        confirmFn: () => { confirmCount += 1; return false; }
+    });
+    assert.equal(confirmCount, 1);
+    assert.equal(declined.switched, false);
+    assert.equal(declined.reason, 'cancelled_unsaved');
+    assert.equal(mgr.getState().activeClientId, '11.111.111-1');
+    assert.equal(mgr.hasUnsavedChanges(), true);
+
+    const accepted = mgr.switchTenant('22.222.222-2', {
+        confirmFn: () => { confirmCount += 1; return true; }
+    });
+    assert.equal(confirmCount, 2);
+    assert.equal(accepted.switched, true);
+    assert.equal(mgr.getState().activeClientId, '22.222.222-2');
+    assert.equal(mgr.hasUnsavedChanges(), false);
+});
+
+test('Bloquea acciones de escritura sin cliente válido y oculta módulos no aplicables en 2ª Categoría', () => {
+    const storage = createMemoryStorage();
+    const mgr = tenantContext.createTenantContextManager({ storage });
+    mgr.setClients(EPHEMERAL_CLIENTS);
+
+    // Bloqueo sin cliente seleccionado o cliente inexistente
+    assert.equal(mgr.requireActiveTenant().allowed, false);
+    assert.equal(mgr.requireActiveTenant('99.999.999-9').allowed, false);
+
+    // Vistas consolidadas permanecen de cartera
+    assert.equal(tenantContext.isConsolidatedView('view-gestion-central'), true);
+    assert.equal(tenantContext.isConsolidatedView('view-alertas'), true);
+    assert.equal(tenantContext.isConsolidatedView('view-calendario'), true);
+    assert.equal(tenantContext.isOperationalView('view-honorarios'), true);
+
+    // Visibilidad de módulos para SEGUNDA_CATEGORIA_HONORARIOS
+    const visHon = tenantContext.getModuleVisibilityForRegimen('SEGUNDA_CATEGORIA_HONORARIOS');
+    assert.equal(visHon.honorariosEnabled, true);
+    assert.ok(visHon.adminHiddenViews.includes('view-rcv-global'));
+    assert.ok(visHon.adminHiddenViews.includes('view-impuestos'));
+    assert.ok(visHon.adminHiddenViews.includes('view-remuneraciones'));
+    assert.ok(visHon.clientHiddenViews.includes('view-ventas'));
+    assert.ok(visHon.clientHiddenViews.includes('view-compras'));
+    assert.ok(visHon.clientHiddenViews.includes('view-impuestos'));
+    assert.ok(visHon.clientHiddenViews.includes('view-remuneraciones'));
+
+    // Visibilidad de módulos para PRO_PYME_GENERAL
+    const visPyme = tenantContext.getModuleVisibilityForRegimen('PRO_PYME_GENERAL');
+    assert.equal(visPyme.adminHiddenViews.length, 0);
+    assert.ok(visPyme.clientHiddenViews.includes('view-honorarios-cliente'));
+});
