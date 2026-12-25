@@ -48,8 +48,10 @@ const fileSecurity = require('./fileSecurity.js');
 const driveStorageAdapter = require('./driveStorageAdapter.js');
 const documentUploadTransaction = require('./documentUploadTransaction.js');
 const documentAccessControl = require('./documentAccessControl.js');
+const documentDeletion = require('./documentDeletion.js');
 const opsHealth = require('./opsHealth.js');
 const errorSanitizer = require('./js/errorSanitizer.js');
+const clientDirectory = require('./js/clientDirectory.js');
 const { formatRut, validateClientRegistration } = require('./clientRegistration.js');
 
 const documentUploadCoordinator = documentUploadTransaction.createDocumentUploadCoordinator();
@@ -1977,6 +1979,51 @@ app.get('/api/cliente/perfil', (req, res) => {
             regimenTributario: honorariosDomain.normalizeRegimenTributario(profile.regimenTributario)
         }
     });
+});
+
+// PATCH /api/admin/clientes/:clienteId — actualiza perfil, contacto, régimen tributario y estado operativo del cliente
+app.patch('/api/admin/clientes/:clienteId', async (req, res) => {
+    try {
+        if (!req.isAdmin) {
+            return res.status(403).json({ success: false, code: 'ACCESS_DENIED', error: 'Solo el contador puede editar datos de clientes.' });
+        }
+        if (!db) {
+            return res.status(503).json({ success: false, code: 'SERVICE_UNAVAILABLE', error: 'El servicio de datos no está disponible temporalmente.' });
+        }
+
+        const client = await findClientByIdentifier(req.params.clienteId);
+        if (!client) {
+            return res.status(404).json({ success: false, code: 'CLIENT_NOT_FOUND', error: 'Cliente no encontrado.' });
+        }
+
+        const validated = clientDirectory.validateClientUpdatePayload(req.body);
+        if (!validated.valid) {
+            return res.status(validated.status || 422).json({
+                success: false,
+                code: 'INVALID_CLIENT_UPDATE',
+                error: validated.error
+            });
+        }
+
+        await db.collection('clientes').doc(client.id).set(validated.value, { merge: true });
+        const updatedSnap = await db.collection('clientes').doc(client.id).get();
+        const updatedData = updatedSnap.exists ? updatedSnap.data() : { ...client.data, ...validated.value };
+
+        return res.json({
+            success: true,
+            clienteId: client.id,
+            data: {
+                ...updatedData,
+                id: client.id,
+                rut: updatedData.rut || client.id,
+                regimenTributario: honorariosDomain.normalizeRegimenTributario(updatedData.regimenTributario)
+            },
+            message: 'Datos del cliente actualizados correctamente.'
+        });
+    } catch (error) {
+        console.error('Error actualizando datos de cliente:', errorSanitizer.sanitizeForLog(error));
+        return res.status(500).json({ success: false, error: 'No se pudo actualizar el cliente en este momento.' });
+    }
 });
 
 // PATCH /api/admin/clientes/:clienteId/regimen — actualiza régimen tributario del cliente (PRO_PYME_GENERAL | SEGUNDA_CATEGORIA_HONORARIOS)
@@ -5106,42 +5153,57 @@ app.post('/api/admin/documentos/:documentoId/clasificar', async (req, res) => {
     }
 });
 
-// DELETE /api/documentos/:documentoId — elimina el documento de BD y local
+// DELETE /api/documentos/:documentoId — elimina del portal por defecto y solo mueve a papelera en Drive si se solicita explícitamente
 app.delete('/api/documentos/:documentoId', async (req, res) => {
     try {
-        if (!req.isAdmin) {
-            return res.status(403).json({ success: false, error: 'Solo el contador puede eliminar documentos.' });
-        }
-        const { documentoId } = req.params;
-        const docRef = db.collection('documentosGlobales').doc(documentoId);
-        const docSnap = await docRef.get();
-        if (!docSnap.exists) {
-            return res.status(404).json({ success: false, error: 'Document not found' });
-        }
-        const docData = docSnap.data();
-
-        // 1. Delete from file system
-        if (docData.nombreArchivoLocal) {
-            const absolutePath = path.resolve(__dirname, docData.nombreArchivoLocal);
-            const uploadsDir = path.resolve(__dirname, 'uploads');
-            if (absolutePath.startsWith(uploadsDir) && fs.existsSync(absolutePath)) {
-                fs.unlinkSync(absolutePath);
-            }
+        if (!db) {
+            return res.status(503).json({
+                success: false,
+                code: 'SERVICE_UNAVAILABLE',
+                error: 'El servicio de datos no está disponible temporalmente.',
+                deletedFromPortal: false,
+                driveAction: 'skipped'
+            });
         }
 
-        // 2. Delete from firestore (global)
-        await docRef.delete();
+        const body = req.body || {};
+        const query = req.query || {};
+        const mode = body.mode !== undefined ? body.mode : query.mode;
+        const deleteFromDrive = body.deleteFromDrive !== undefined ? body.deleteFromDrive : query.deleteFromDrive;
+        const expectedClienteId = body.clienteId || query.clienteId || null;
 
-        // 3. Delete from firestore (client specific collection)
-        if (docData.clienteId) {
-            const clientDocRef = db.collection(`clientes/${docData.clienteId}/documentos`).doc(documentoId);
-            await clientDocRef.delete();
-        }
+        const result = await documentDeletion.executeDocumentDeletion({
+            authUser: req.authUser || null,
+            isAdmin: req.isAdmin === true,
+            documentoId: req.params.documentoId,
+            expectedClienteId,
+            mode,
+            deleteFromDrive,
+            findMetadata: (docId) => documentAccessControl.findDocumentMetadataById(db, docId),
+            deletePortalRecords: async (docId, ownerClienteId) => {
+                const batch = db.batch();
+                batch.delete(db.collection('documentosGlobales').doc(docId));
+                if (ownerClienteId) {
+                    batch.delete(db.collection(`clientes/${ownerClienteId}/documentos`).doc(docId));
+                }
+                await batch.commit();
+            },
+            deleteLocalFile: deletePersistedLocalFile,
+            isDriveEnabled: () => driveStorageAdapter.isEnabled(),
+            trashDriveFile: (driveFileId) => driveStorageAdapter.trashFile(driveFileId),
+            logger: console
+        });
 
-        res.json({ success: true, message: 'Documento eliminado correctamente' });
-    } catch(e) {
-        console.error('Error deleting document:', e);
-        res.status(500).json({ success: false, error: e.message });
+        return res.status(result.httpStatus).json(result.body);
+    } catch (e) {
+        console.error('Error deleting document:', errorSanitizer.sanitizeForLog(e));
+        return res.status(e.status || 500).json({
+            success: false,
+            code: e.code || 'DOCUMENT_DELETE_ERROR',
+            error: e.status ? e.message : 'No se pudo eliminar el documento en este momento.',
+            deletedFromPortal: false,
+            driveAction: 'skipped'
+        });
     }
 });
 
