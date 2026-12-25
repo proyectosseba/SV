@@ -483,9 +483,10 @@
                 </button>
                 <h2 class="topbar-title" id="topbar-title">Gestión Central</h2>
             </div>
-            <div id="global-tenant-bar" style="display: flex; align-items: center; gap: 8px; background: rgba(255,255,255,0.04); border: 1px solid var(--color-glass-border); border-radius: 10px; padding: 5px 10px; min-width: 0; max-width: 440px; flex: 0 1 auto; overflow: hidden;">
+            <div id="global-tenant-bar" title="Empresa en foco del contexto global" style="display: flex; align-items: center; gap: 7px; background: rgba(255,255,255,0.04); border: 1px solid var(--color-glass-border); border-radius: 10px; padding: 5px 10px; min-width: 0; max-width: 495px; flex: 0 1 auto; overflow: hidden;">
                 <i class="fas fa-building" style="color: var(--color-primary); font-size: 13px; flex-shrink: 0;"></i>
-                <select id="global-active-client-select" aria-label="Cliente activo" onchange="handleGlobalTenantSelectChange(this.value)" style="background: transparent; border: none; color: white; font-size: 12px; font-weight: 600; outline: none; min-width: 0; max-width: 210px; cursor: pointer; text-overflow: ellipsis;">
+                <span id="global-tenant-context-label" style="font-size: 11px; color: #94a3b8; font-weight: 500; white-space: nowrap; flex-shrink: 0; letter-spacing: 0.01em;">Contexto:</span>
+                <select id="global-active-client-select" aria-label="Contexto de cliente activo" onchange="handleGlobalTenantSelectChange(this.value)" style="background: transparent; border: none; color: white; font-size: 12px; font-weight: 600; outline: none; min-width: 0; flex: 1 1 auto; max-width: 205px; cursor: pointer; text-overflow: ellipsis;">
                     <option value="" style="background:#14141c; color:#cbd5e1;">Sin cliente activo...</option>
                 </select>
                 <span id="global-active-client-regime-badge" class="badge" style="background: rgba(148,163,184,0.16); color: #cbd5e1; border: 1px solid rgba(148,163,184,0.28); font-size: 10px; white-space: nowrap; flex-shrink: 0;">CARTERA</span>
@@ -2024,26 +2025,27 @@
 
             <!-- VISTA: GESTIÓN DOCUMENTAL -->
             <div id="view-documental" class="module-view" style="display: none;">
-                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px;">
-                    <div>
+                <div class="doc-view-header" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px 16px; margin-bottom: 20px; min-width: 0; max-width: 100%;">
+                    <div style="min-width: 0; flex: 1 1 280px;">
                         <h2 style="margin: 0; font-size: 24px;">Gestión Documental Transversal</h2>
                         <p style="margin: 5px 0 0 0; color: var(--color-text-muted); font-size: 14px;">Repositorio transversal para buscar y filtrar documentos de cualquier cliente.</p>
                     </div>
-                    <button class="btn btn-primary" onclick="openAdminUploadModal()">
+                    <button class="btn btn-primary" style="flex-shrink: 0;" onclick="openAdminUploadModal()">
                         <i class="fas fa-upload"></i> Cargar Documento Cliente
                     </button>
                 </div>
                 
                 <!-- Modal Subida de Documento Contador -->
                 <div id="admin-upload-modal" class="modal-overlay" style="display: none;">
-                    <div class="modal-content" style="max-width: 400px;">
+                    <div class="modal-content" style="max-width: 420px;">
                         <div class="modal-header">
                             <h3 style="margin: 0;">Subir Documento a Cliente</h3>
                             <button class="close-modal" onclick="closeAdminUploadModal()"><i class="fas fa-times"></i></button>
                         </div>
                         <div class="modal-body" style="padding: 20px;">
                             <label style="display: block; margin-bottom: 5px; font-size: 14px; color: #888;">Cliente Destino</label>
-                            <select id="admin-upload-cliente" class="form-input" style="width: 100%; margin-bottom: 15px;"></select>
+                            <select id="admin-upload-cliente" class="form-input" style="width: 100%; margin-bottom: 10px;" onchange="updateAdminUploadContextNotice()"></select>
+                            <div id="admin-upload-context-notice" style="display: none; padding: 9px 11px; margin-bottom: 14px; border-radius: 8px; background: rgba(245, 158, 11, 0.12); border: 1px solid rgba(245, 158, 11, 0.38); color: #fde68a; font-size: 12px; line-height: 1.4;"></div>
 
                             <label style="display: block; margin-bottom: 5px; font-size: 14px; color: #888;">Categoría / Carpeta</label>
                             <select id="admin-upload-categoria" class="form-input" style="width: 100%; margin-bottom: 15px;">
@@ -2123,15 +2125,15 @@
                 </div>
                 
                 <!-- Filtros Gestión Documental -->
-                <div style="background: rgba(255,255,255,0.02); border: 1px solid rgba(255,255,255,0.05); border-radius: 12px; padding: 20px; margin-bottom: 20px; display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 15px;">
-                    <div>
+                <div class="doc-filters-bar" style="background: rgba(255,255,255,0.02); border: 1px solid rgba(255,255,255,0.05); border-radius: 12px; padding: 20px; margin-bottom: 16px; display: grid; grid-template-columns: repeat(auto-fit, minmax(185px, 1fr)); gap: 15px; width: 100%; max-width: 100%; min-width: 0; box-sizing: border-box;">
+                    <div style="min-width: 0;">
                         <label style="display: block; font-size: 13px; color: #888; margin-bottom: 5px;">Cliente</label>
                         <select id="filtro-doc-cliente" class="form-input" style="width: 100%;" onchange="loadDocumentosGlobales()">
                             <option value="">Todos los Clientes</option>
                             <!-- Populated dynamically via populateClientSelects -->
                         </select>
                     </div>
-                    <div>
+                    <div style="min-width: 0;">
                         <label style="display: block; font-size: 13px; color: #888; margin-bottom: 5px;">Estado</label>
                         <select id="filtro-doc-estado" class="form-input" style="width: 100%;" onchange="loadDocumentosGlobales()">
                             <option value="">Todos los Estados</option>
@@ -2142,7 +2144,7 @@
                             <option value="observado">Observado</option>
                         </select>
                     </div>
-                    <div>
+                    <div style="min-width: 0;">
                         <label style="display: block; font-size: 13px; color: #888; margin-bottom: 5px;">Subido por</label>
                         <select id="filtro-doc-subido" class="form-input" style="width: 100%;" onchange="loadDocumentosGlobales()">
                             <option value="">Todos</option>
@@ -2150,17 +2152,33 @@
                             <option value="contador">Contador</option>
                         </select>
                     </div>
-                    <div>
+                    <div style="min-width: 0;">
                         <label style="display: block; font-size: 13px; color: #888; margin-bottom: 5px;">Fecha Desde</label>
                         <input type="date" id="filtro-doc-desde" class="form-input" style="width: 100%;" onchange="loadDocumentosGlobales()">
                     </div>
-                    <div>
+                    <div style="min-width: 0;">
                         <label style="display: block; font-size: 13px; color: #888; margin-bottom: 5px;">Fecha Hasta</label>
                         <input type="date" id="filtro-doc-hasta" class="form-input" style="width: 100%;" onchange="loadDocumentosGlobales()">
                     </div>
                 </div>
 
-                <div style="background: rgba(255,255,255,0.02); border: 1px solid rgba(255,255,255,0.05); border-radius: 12px; overflow: hidden;">
+                <!-- Aviso sutil de desfase entre filtro local de cliente y contexto global -->
+                <div id="doc-context-mismatch-banner" role="status" aria-live="polite" style="display: none; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px 14px; padding: 10px 14px; margin-bottom: 16px; border-radius: 10px; background: rgba(245, 158, 11, 0.10); border: 1px solid rgba(245, 158, 11, 0.35); color: #fde68a; font-size: 13px; width: 100%; max-width: 100%; min-width: 0; box-sizing: border-box;">
+                    <div style="display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1 1 280px;">
+                        <i class="fas fa-exchange-alt" style="color: #fbbf24; flex-shrink: 0;"></i>
+                        <span id="doc-context-mismatch-text" style="word-break: break-word;"></span>
+                    </div>
+                    <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap; flex-shrink: 0; max-width: 100%;">
+                        <button type="button" id="btn-sync-doc-context" class="btn-secondary" onclick="syncDocFilterToGlobalContext()" style="padding: 5px 11px; border-radius: 7px; font-size: 12px; border: 1px solid rgba(251, 191, 36, 0.45); background: rgba(245, 158, 11, 0.16); color: #fef3c7; cursor: pointer; white-space: nowrap;">
+                            <i class="fas fa-sync-alt" style="margin-right: 4px;"></i> Sincronizar contexto
+                        </button>
+                        <button type="button" id="btn-doc-view-all-clients" class="btn-secondary" onclick="clearDocClientFilter()" style="padding: 5px 10px; border-radius: 7px; font-size: 12px; border: 1px solid rgba(148, 163, 184, 0.3); background: transparent; color: #cbd5e1; cursor: pointer; white-space: nowrap;">
+                            Ver todos
+                        </button>
+                    </div>
+                </div>
+
+                <div style="background: rgba(255,255,255,0.02); border: 1px solid rgba(255,255,255,0.05); border-radius: 12px; overflow-x: auto; max-width: 100%;">
                     <table style="width: 100%; border-collapse: collapse; text-align: left; font-size: 14px;">
                         <thead>
                             <tr style="border-bottom: 1px solid rgba(255,255,255,0.05); background: rgba(255,255,255,0.02);">

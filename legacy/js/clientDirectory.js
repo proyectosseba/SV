@@ -499,6 +499,77 @@
         };
     }
 
+    /**
+     * Formatea una etiqueta legible de cliente combinando razón social y RUT sin duplicarlos.
+     */
+    function formatClientContextLabel(rut, name) {
+        const cleanRut = sanitizeRutRaw(rut);
+        const cleanName = String(name || '').trim();
+        if (cleanName && cleanRut) {
+            if (normalizeRutKey(cleanName) === normalizeRutKey(cleanRut)) {
+                return cleanRut;
+            }
+            return `${cleanName} (${cleanRut})`;
+        }
+        return cleanName || cleanRut || 'Cliente sin identificar';
+    }
+
+    /**
+     * Detecta si el cliente objetivo de un filtro o acción de escritura difiere
+     * del cliente activo en el selector global de contexto.
+     */
+    function detectClientContextMismatch({
+        activeClientId = '',
+        activeClientName = '',
+        targetClientId = '',
+        targetClientName = '',
+        actionLabel = 'esta acción'
+    } = {}) {
+        const cleanActiveId = sanitizeRutRaw(activeClientId);
+        const cleanTargetId = sanitizeRutRaw(targetClientId);
+        const activeLabel = formatClientContextLabel(cleanActiveId, activeClientName);
+        const targetLabel = formatClientContextLabel(cleanTargetId, targetClientName);
+
+        if (!cleanActiveId || !cleanTargetId || isSameClientRut(cleanActiveId, cleanTargetId)) {
+            return {
+                mismatch: false,
+                activeClientId: cleanActiveId,
+                targetClientId: cleanTargetId,
+                activeLabel,
+                targetLabel,
+                bannerText: '',
+                confirmMessage: ''
+            };
+        }
+
+        const cleanAction = String(actionLabel || 'esta acción').trim();
+        return {
+            mismatch: true,
+            activeClientId: cleanActiveId,
+            targetClientId: cleanTargetId,
+            activeLabel,
+            targetLabel,
+            bannerText: `Viendo filtro de ${targetLabel} · Contexto global: ${activeLabel}`,
+            confirmMessage:
+                `⚠️ Desfase de cliente detectado\n\n` +
+                `Tu contexto activo es ${activeLabel}, pero ${cleanAction} afectará a ${targetLabel}.\n\n` +
+                `¿Deseas continuar de todas formas?`
+        };
+    }
+
+    /**
+     * Resuelve el valor que debe tomar el filtro local de cliente en Gestión Documental
+     * cuando el usuario cambia el selector global:
+     * - Si estaba en modo transversal ("Todos los Clientes", valor vacío), lo mantiene en "".
+     * - Si estaba filtrado a un cliente individual, lo sincroniza al nuevo contexto global.
+     */
+    function resolveSyncedDocFilterValue(currentDocFilterValue, nextGlobalClientId) {
+        const current = sanitizeRutRaw(currentDocFilterValue);
+        const next = sanitizeRutRaw(nextGlobalClientId);
+        if (!current) return '';
+        return next || '';
+    }
+
     return {
         REGIMEN_PRO_PYME,
         REGIMEN_HONORARIOS,
@@ -510,6 +581,9 @@
         validateRutDv,
         describeRutBadge,
         isSameClientRut,
+        formatClientContextLabel,
+        detectClientContextMismatch,
+        resolveSyncedDocFilterValue,
         normalizeRegimen,
         normalizeClientOperationalStatus,
         evaluateClientHealth,

@@ -245,3 +245,57 @@ test('7. Ciclo de vida (baja no destructiva, reactivación, conteos y eliminaci�
     assert.ok(adminJs.includes("'En uso'"));
     assert.ok(adminJs.includes('openClientLifecycleModal'));
 });
+
+test('8. Sincronización de contexto global y guardas anti-error en escrituras', () => {
+    // 8a. Formato de etiqueta legible
+    assert.equal(dir.formatClientContextLabel('77.756.756-8', 'dogsfun'), 'dogsfun (77.756.756-8)');
+    assert.equal(dir.formatClientContextLabel('77.756.756-8', ''), '77.756.756-8');
+    assert.equal(dir.formatClientContextLabel('77.756.756-8', '777567568'), '77.756.756-8');
+
+    // 8b. Mismo RUT con distinto formato -> sin desfase
+    const sameRut = dir.detectClientContextMismatch({
+        activeClientId: '77.756.756-8',
+        activeClientName: 'dogsfun',
+        targetClientId: '77756756-8',
+        targetClientName: 'dogsfun'
+    });
+    assert.equal(sameRut.mismatch, false);
+
+    // 8c. Sin contexto activo o sin objetivo -> sin desfase
+    assert.equal(dir.detectClientContextMismatch({ activeClientId: '', targetClientId: '77.777.777-9' }).mismatch, false);
+    assert.equal(dir.detectClientContextMismatch({ activeClientId: '77.756.756-8', targetClientId: '' }).mismatch, false);
+
+    // 8d. Clientes distintos -> desfase detectado con ambos nombres/RUTs
+    const diff = dir.detectClientContextMismatch({
+        activeClientId: '77.756.756-8',
+        activeClientName: 'dogsfun',
+        targetClientId: '77.777.777-9',
+        targetClientName: 'MICHISFUN',
+        actionLabel: 'la subida de documento'
+    });
+    assert.equal(diff.mismatch, true);
+    assert.ok(diff.bannerText.includes('MICHISFUN (77.777.777-9)'));
+    assert.ok(diff.bannerText.includes('dogsfun (77.756.756-8)'));
+    assert.ok(diff.confirmMessage.includes('dogsfun (77.756.756-8)'));
+    assert.ok(diff.confirmMessage.includes('MICHISFUN (77.777.777-9)'));
+    assert.ok(diff.confirmMessage.includes('la subida de documento'));
+
+    // 8e. Sincronización de filtro documental: transversal "" se conserva; individual se actualiza
+    assert.equal(dir.resolveSyncedDocFilterValue('', '77.777.777-9'), '');
+    assert.equal(dir.resolveSyncedDocFilterValue('77.756.756-8', '77.777.777-9'), '77.777.777-9');
+    assert.equal(dir.resolveSyncedDocFilterValue('77.756.756-8', ''), '');
+
+    // 8f. Verificación estática en admin.html y admin.js
+    const adminHtml = fs.readFileSync(path.join(__dirname, 'admin.html'), 'utf8');
+    const adminJs = fs.readFileSync(path.join(__dirname, 'js/admin.js'), 'utf8');
+
+    assert.ok(adminHtml.includes('id="global-tenant-context-label"'));
+    assert.ok(adminHtml.includes('>Contexto:<'));
+    assert.ok(adminHtml.includes('id="doc-context-mismatch-banner"'));
+    assert.ok(adminHtml.includes('onclick="syncDocFilterToGlobalContext()"'));
+    assert.ok(adminHtml.includes('id="admin-upload-context-notice"'));
+    assert.ok(adminJs.includes('function confirmWriteAgainstActiveContext'));
+    assert.ok(adminJs.includes('function updateDocumentalContextMismatchBanner'));
+    assert.ok(adminJs.includes('window.syncDocFilterToGlobalContext'));
+    assert.ok(adminJs.includes('resolveSyncedDocFilterValue'));
+});

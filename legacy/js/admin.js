@@ -464,7 +464,10 @@ function populateClientSelects(clientes) {
         if (!select) return;
         const prevVal = select.value;
         const isGlobalHeader = select.id === 'global-active-client-select';
-        const defaultLabel = isGlobalHeader ? 'Sin cliente activo...' : 'Seleccione un cliente...';
+        const isDocFilter = select.id === 'filtro-doc-cliente';
+        const defaultLabel = isGlobalHeader
+            ? 'Sin cliente activo...'
+            : (isDocFilter ? 'Todos los Clientes' : 'Seleccione un cliente...');
         const defaultOption = new Option(defaultLabel, '');
         if (isGlobalHeader) defaultOption.style.cssText = 'background:#14141c; color:#cbd5e1;';
         select.innerHTML = '';
@@ -937,6 +940,9 @@ window.confirmClientLifecycleChange = async function() {
     const motivoBaja = document.getElementById('lifecycle-motivo-input')?.value.trim() || '';
     if (!clienteId) return;
 
+    const actionLabel = targetState === 'suspendido' ? 'la baja del cliente' : 'la reactivación del cliente';
+    if (!confirmWriteAgainstActiveContext(clienteId, '', actionLabel)) return;
+
     const btn = document.getElementById('btn-confirm-client-lifecycle');
     const prevText = btn ? btn.textContent : 'Confirmar';
     if (btn) {
@@ -992,6 +998,8 @@ window.deleteTestClientRecord = async function() {
     if (!cliente) return;
     const rut = cliente.rut || cliente.id || '';
     const nombre = cliente.razonSocial || cliente.nombre || rut;
+
+    if (!confirmWriteAgainstActiveContext(rut, nombre, 'la eliminación del registro de prueba')) return;
 
     const typed = prompt(
         `⚠️ ELIMINAR REGISTRO DE PRUEBA\n\n` +
@@ -1070,6 +1078,8 @@ window.saveEditedClient = async function() {
             return;
         }
     }
+
+    if (!confirmWriteAgainstActiveContext(clienteId, payload.razonSocial, 'la edición de datos del cliente')) return;
 
     const btn = document.getElementById('btn-save-edit-client');
     const prevText = btn ? btn.textContent : 'Guardar Cambios';
@@ -3142,6 +3152,8 @@ async function guardarTrabajador() {
         return alert("Por favor complete RUT Empresa, RUT Trabajador y Nombre.");
     }
 
+    if (!confirmWriteAgainstActiveContext(rutEmpresa, '', 'el registro del trabajador')) return;
+
     try {
         btn.disabled = true;
         btn.innerText = "Guardando...";
@@ -3624,6 +3636,17 @@ window.confirmAdminDeleteDocument = async function() {
 
 async function executeAdminDocumentDeleteRequest(documentoId, clienteId, mode) {
     if (isAdminDocumentDeleteInFlight) return;
+    const cachedDoc = (window.documentosGlobalesCache || []).find(item => item.id === documentoId) || null;
+    const resolvedClientId = clienteId || (cachedDoc && cachedDoc.clienteId) || '';
+    const resolvedClientName = (cachedDoc && cachedDoc.clienteNombre) || '';
+    const deleteActionLabel = mode === 'trash_drive'
+        ? 'la eliminación del documento (portal y papelera Drive)'
+        : 'la eliminación del documento del portal';
+
+    if (resolvedClientId && !confirmWriteAgainstActiveContext(resolvedClientId, resolvedClientName, deleteActionLabel)) {
+        return;
+    }
+
     const confirmBtn = document.getElementById('btn-confirm-admin-delete-doc');
     isAdminDocumentDeleteInFlight = true;
     if (confirmBtn) {
@@ -4815,6 +4838,149 @@ async function loadVencimientosGlobales() {
     }
 }
 
+// --- SINCRONIZACIÓN DE CONTEXTO GLOBAL Y GUARDA ANTI-ERROR EN ESCRITURAS ---
+function findAdminClientDisplayName(rut) {
+    if (!rut) return '';
+    const list = Array.isArray(window.clientesData) ? window.clientesData : [];
+    const match = list.find(c => {
+        const candidate = c && (c.rut || c.RUT_EMPRESA || c.rut_empresa || c.id);
+        if (!candidate) return false;
+        return window.SVClientDirectory
+            ? window.SVClientDirectory.isSameClientRut(candidate, rut)
+            : String(candidate).trim() === String(rut).trim();
+    });
+    if (!match) return '';
+    return String(match.razonSocial || match.razon_social || match.nombre || match.NOMBRE_EMPRESA || '').trim();
+}
+
+function getActiveGlobalClientContext() {
+    if (window.adminTenantContext) {
+        const state = window.adminTenantContext.getState();
+        const clientId = state.activeClientId || '';
+        const clientName = (state.activeClient && (state.activeClient.razonSocial || state.activeClient.nombre))
+            || findAdminClientDisplayName(clientId);
+        return { clientId, clientName };
+    }
+    const sel = document.getElementById('global-active-client-select');
+    const clientId = sel ? String(sel.value || '').trim() : '';
+    return { clientId, clientName: findAdminClientDisplayName(clientId) };
+}
+
+function evaluateAdminContextMismatch(targetClientId, targetClientName, actionLabel) {
+    const active = getActiveGlobalClientContext();
+    const resolvedTargetName = String(targetClientName || '').trim() || findAdminClientDisplayName(targetClientId);
+    if (window.SVClientDirectory && typeof window.SVClientDirectory.detectClientContextMismatch === 'function') {
+        return window.SVClientDirectory.detectClientContextMismatch({
+            activeClientId: active.clientId,
+            activeClientName: active.clientName,
+            targetClientId,
+            targetClientName: resolvedTargetName,
+            actionLabel
+        });
+    }
+    const cleanActive = String(active.clientId || '').trim();
+    const cleanTarget = String(targetClientId || '').trim();
+    if (!cleanActive || !cleanTarget || cleanActive === cleanTarget) {
+        return { mismatch: false, bannerText: '', confirmMessage: '' };
+    }
+    const activeLabel = active.clientName ? `${active.clientName} (${cleanActive})` : cleanActive;
+    const targetLabel = resolvedTargetName ? `${resolvedTargetName} (${cleanTarget})` : cleanTarget;
+    return {
+        mismatch: true,
+        activeLabel,
+        targetLabel,
+        bannerText: `Viendo filtro de ${targetLabel} · Contexto global: ${activeLabel}`,
+        confirmMessage: `⚠️ Desfase de cliente detectado\n\nTu contexto activo es ${activeLabel}, pero ${actionLabel || 'esta acción'} afectará a ${targetLabel}.\n\n¿Deseas continuar de todas formas?`
+    };
+}
+
+function confirmWriteAgainstActiveContext(targetClientId, targetClientName, actionLabel) {
+    const check = evaluateAdminContextMismatch(targetClientId, targetClientName, actionLabel);
+    if (!check.mismatch) return true;
+    return window.confirm(check.confirmMessage);
+}
+window.confirmWriteAgainstActiveContext = confirmWriteAgainstActiveContext;
+
+function selectOptionByClientRut(selectEl, targetRut) {
+    if (!selectEl) return false;
+    if (!targetRut) {
+        selectEl.value = '';
+        return true;
+    }
+    const opts = Array.from(selectEl.options);
+    const matched = opts.find(o => {
+        if (!o.value) return false;
+        return window.SVClientDirectory
+            ? window.SVClientDirectory.isSameClientRut(o.value, targetRut)
+            : o.value === targetRut;
+    });
+    if (matched) {
+        selectEl.value = matched.value;
+        return true;
+    }
+    return false;
+}
+
+function updateDocumentalContextMismatchBanner() {
+    const banner = document.getElementById('doc-context-mismatch-banner');
+    const textEl = document.getElementById('doc-context-mismatch-text');
+    const filterSel = document.getElementById('filtro-doc-cliente');
+    if (!banner || !textEl || !filterSel) return;
+
+    const localRut = String(filterSel.value || '').trim();
+    if (!localRut) {
+        banner.style.display = 'none';
+        textEl.textContent = '';
+        return;
+    }
+
+    const check = evaluateAdminContextMismatch(localRut, '', 'el filtro documental');
+    if (check.mismatch) {
+        textEl.textContent = check.bannerText;
+        banner.style.display = 'flex';
+    } else {
+        banner.style.display = 'none';
+        textEl.textContent = '';
+    }
+}
+window.updateDocumentalContextMismatchBanner = updateDocumentalContextMismatchBanner;
+
+window.syncDocFilterToGlobalContext = function() {
+    const filterSel = document.getElementById('filtro-doc-cliente');
+    if (!filterSel) return;
+    const active = getActiveGlobalClientContext();
+    if (active.clientId) {
+        selectOptionByClientRut(filterSel, active.clientId);
+    } else {
+        filterSel.value = '';
+    }
+    updateDocumentalContextMismatchBanner();
+    loadDocumentosGlobales();
+};
+
+window.clearDocClientFilter = function() {
+    const filterSel = document.getElementById('filtro-doc-cliente');
+    if (!filterSel) return;
+    filterSel.value = '';
+    updateDocumentalContextMismatchBanner();
+    loadDocumentosGlobales();
+};
+
+window.updateAdminUploadContextNotice = function() {
+    const notice = document.getElementById('admin-upload-context-notice');
+    const selectModal = document.getElementById('admin-upload-cliente');
+    if (!notice || !selectModal) return;
+    const targetRut = String(selectModal.value || '').trim();
+    const check = evaluateAdminContextMismatch(targetRut, '', 'esta subida');
+    if (check.mismatch) {
+        notice.textContent = `⚠️ Contexto global activo: ${check.activeLabel}. El documento se subirá a ${check.targetLabel} (se pedirá confirmación al guardar).`;
+        notice.style.display = 'block';
+    } else {
+        notice.style.display = 'none';
+        notice.textContent = '';
+    }
+};
+
 // --- SUBIDA DE DOCUMENTOS (ADMIN) ---
 function openAdminUploadModal() {
     const modal = document.getElementById('admin-upload-modal');
@@ -4832,7 +4998,14 @@ function openAdminUploadModal() {
                     selectModal.appendChild(newOpt);
                 }
             });
+            const active = getActiveGlobalClientContext();
+            if (active.clientId) {
+                selectOptionByClientRut(selectModal, active.clientId);
+            } else if (selectFiltro.value) {
+                selectOptionByClientRut(selectModal, selectFiltro.value);
+            }
         }
+        updateAdminUploadContextNotice();
         modal.style.display = 'flex';
     }
 }
@@ -4933,6 +5106,10 @@ async function uploadDocumentAsAdmin() {
     const suspiciousIntermediateExts = new Set(['exe', 'bat', 'cmd', 'js', 'mjs', 'php', 'sh', 'ps1', 'html', 'htm', 'svg', 'vbs', 'dll', 'msi', 'scr']);
     if (nameParts.length > 2 && nameParts.slice(1, -1).some(ext => suspiciousIntermediateExts.has(ext))) {
         alert('Nombre de archivo rechazado por doble extensión sospechosa.');
+        return;
+    }
+
+    if (!confirmWriteAgainstActiveContext(clienteId, '', 'la subida de documento')) {
         return;
     }
 
@@ -5053,6 +5230,7 @@ function formatDocClassificationSummary(d) {
 }
 
 async function loadDocumentosGlobales() {
+    updateDocumentalContextMismatchBanner();
     const tbody = document.getElementById('table-documentos-body');
     if(!tbody) return;
     tbody.innerHTML = '<tr><td colspan="7" style="text-align:center; padding: 20px;">Cargando documentos...</td></tr>';
@@ -5074,7 +5252,11 @@ async function loadDocumentosGlobales() {
 
             // Aplicar filtros
             if (filtroCliente) {
-                filteredData = filteredData.filter(d => d.clienteId === filtroCliente);
+                filteredData = filteredData.filter(d => (
+                    window.SVClientDirectory
+                        ? window.SVClientDirectory.isSameClientRut(d.clienteId, filtroCliente)
+                        : d.clienteId === filtroCliente
+                ));
             }
             if (filtroEstado) {
                 filteredData = filteredData.filter(d => d.estado === filtroEstado);
@@ -5366,6 +5548,16 @@ window.guardarClasificacionDocumento = async function() {
             observacion,
             duplicado: estado === 'duplicado'
         };
+    }
+
+    const docObj = (window.documentosGlobalesCache || []).find(item => item.id === documentoId) || null;
+    if (docObj && docObj.clienteId) {
+        const classifyActionLabel = currentClassifyDocMode === 'dte'
+            ? 'el registro contable/DTE del documento'
+            : 'la clasificación/observación del documento';
+        if (!confirmWriteAgainstActiveContext(docObj.clienteId, docObj.clienteNombre || '', classifyActionLabel)) {
+            return;
+        }
     }
 
     if (btn) {
@@ -5734,6 +5926,7 @@ window.initAdminTenantContextWithClients = function(clientes) {
     const state = window.adminTenantContext.setClients(clientes);
     syncAllShortcutSelectValues(state.activeClientId);
     renderGlobalTenantHeader(state.activeClient);
+    updateDocumentalContextMismatchBanner();
     if (typeof renderClientesTable === 'function') {
         renderClientesTable(window.currentFilter);
     }
@@ -5791,6 +5984,33 @@ window.handleGlobalTenantSelectChange = function(nextRut, opts = {}) {
         renderClientesTable(window.currentFilter);
     }
 
+    // Sincronizar filtro local de Gestión Documental si estaba en modo individual
+    const docFilterSel = document.getElementById('filtro-doc-cliente');
+    let docFilterSynced = false;
+    if (docFilterSel) {
+        const prevDocVal = String(docFilterSel.value || '').trim();
+        const syncedVal = (window.SVClientDirectory && typeof window.SVClientDirectory.resolveSyncedDocFilterValue === 'function')
+            ? window.SVClientDirectory.resolveSyncedDocFilterValue(prevDocVal, res.activeClientId || '')
+            : (prevDocVal ? (res.activeClientId || '') : '');
+        if (syncedVal !== prevDocVal) {
+            if (syncedVal) {
+                selectOptionByClientRut(docFilterSel, syncedVal);
+            } else {
+                docFilterSel.value = '';
+            }
+            docFilterSynced = true;
+        }
+    }
+
+    // Sincronizar selector del modal de subida si está cerrado (o actualizar aviso si está abierto)
+    const uploadModal = document.getElementById('admin-upload-modal');
+    const uploadClientSel = document.getElementById('admin-upload-cliente');
+    if (uploadClientSel && res.activeClientId && (!uploadModal || uploadModal.style.display === 'none')) {
+        selectOptionByClientRut(uploadClientSel, res.activeClientId);
+    }
+    updateDocumentalContextMismatchBanner();
+    updateAdminUploadContextNotice();
+
     if (opts.skipViewReload) return;
 
     const currentView = window.currentAdminViewId || 'view-gestion-central';
@@ -5800,6 +6020,11 @@ window.handleGlobalTenantSelectChange = function(nextRut, opts = {}) {
             switchView('view-honorarios');
             return;
         }
+    }
+
+    if (currentView === 'view-documental' && docFilterSynced && typeof loadDocumentosGlobales === 'function') {
+        loadDocumentosGlobales();
+        return;
     }
 
     if (window.SVTenantContext.isOperationalView(currentView)) {
@@ -5852,6 +6077,7 @@ window.guardarRegimenDesdeDetalle = async function() {
     if (!check.allowed) return alert(check.error);
     const select = document.getElementById('detail-regimen-select');
     if (!select) return;
+    if (!confirmWriteAgainstActiveContext(check.clientId, '', 'el cambio de régimen tributario')) return;
     const nuevoRegimen = select.value;
 
     try {
