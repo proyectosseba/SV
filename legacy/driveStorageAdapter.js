@@ -694,6 +694,52 @@ function createDriveStorageAdapter(options = {}) {
         }
     }
 
+    /**
+     * Envía un archivo en Google Drive a la papelera (`trashed: true`), preservando capacidad de recuperación.
+     * Si el archivo no existe (404) o Drive falla, lanza un `DRIVE_STORAGE_ERROR` controlado y saneado
+     * para que el flujo de eliminación nunca oculte un fallo parcial.
+     */
+    async function trashFile(driveFileId) {
+        assertEnabled();
+        const cleanId = String(driveFileId || '').trim();
+        if (!/^[a-zA-Z0-9_-]{4,128}$/.test(cleanId)) {
+            throw buildSafeDriveError('Identificador de archivo no válido.', 400, 'invalid_file_id');
+        }
+
+        try {
+            const accessToken = await getAccessToken();
+            const fileUrl = `${DRIVE_FILES_API_URL}/${encodeURIComponent(cleanId)}?supportsAllDrives=true&fields=id,trashed`;
+            const res = await fetchWithTimeout(fileUrl, {
+                method: 'PATCH',
+                headers: {
+                    Authorization: `Bearer ${accessToken}`,
+                    'Content-Type': 'application/json',
+                    Accept: 'application/json'
+                },
+                body: JSON.stringify({ trashed: true })
+            });
+
+            if (res.status === 404) {
+                throw buildSafeDriveError('El archivo ya no existe en Google Drive.', 404, 'not_found');
+            }
+
+            if (!res.ok) {
+                const err = new Error(`drive_http_${res.status}`);
+                err.reasonCode = `http_${res.status}`;
+                throw err;
+            }
+
+            return { trashed: true, alreadyMissing: false, driveFileId: cleanId };
+        } catch (err) {
+            if (err && err.code === 'DRIVE_STORAGE_ERROR') {
+                logSafeError('trashFile', err);
+                throw err;
+            }
+            logSafeError('trashFile', err);
+            throw buildSafeDriveError('No se pudo mover el archivo a la papelera en Google Drive.', 502, classifyDriveError(err));
+        }
+    }
+
     function clearCaches() {
         folderCache.clear();
         tokenCache = { accessToken: '', expiresAtMs: 0, mode: '' };
@@ -706,6 +752,7 @@ function createDriveStorageAdapter(options = {}) {
         uploadFileBuffer,
         downloadFileStreamOrBuffer,
         deleteFile,
+        trashFile,
         clearCaches
     };
 }
@@ -723,5 +770,6 @@ module.exports = {
     uploadFileBuffer: (...args) => defaultAdapter.uploadFileBuffer(...args),
     downloadFileStreamOrBuffer: (...args) => defaultAdapter.downloadFileStreamOrBuffer(...args),
     deleteFile: (...args) => defaultAdapter.deleteFile(...args),
+    trashFile: (...args) => defaultAdapter.trashFile(...args),
     clearCaches: () => defaultAdapter.clearCaches()
 };

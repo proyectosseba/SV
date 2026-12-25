@@ -545,3 +545,43 @@ test('12. Subcarpetas dinámicas reutilizan {clienteId}/{YYYY-MM} en caché sin 
     assert.equal(u3.storagePath, 'clientes/76.123.456-7/2026-12/documentos/general.pdf');
     assert.deepEqual(createdFolders.map(f => f.name), ['76.123.456-7', '2026-12', 'carpeta_tributaria', 'f29', 'documentos']);
 });
+
+test('13. trashFile mueve a papelera (PATCH trashed=true), reporta 404 y sanea errores 500 sin fugas', async () => {
+    const errorLogs = [];
+    const adapter = driveModule.createDriveStorageAdapter({
+        env: {
+            DRIVE_STORAGE_ENABLED: 'true',
+            DRIVE_ROOT_FOLDER_ID: 'root-secret-folder-id'
+        },
+        getAccessToken: async () => 'ya29.secret-trash-token',
+        fetchImpl: async (url, init = {}) => {
+            assert.equal(init.method, 'PATCH');
+            assert.deepEqual(JSON.parse(init.body), { trashed: true });
+            if (url.includes('/file_trash_ok')) {
+                return { ok: true, status: 200, async json() { return { id: 'file_trash_ok', trashed: true }; } };
+            }
+            if (url.includes('/file_trash_404')) {
+                return { ok: false, status: 404 };
+            }
+            return { ok: false, status: 500 };
+        },
+        logger: { error: (m) => errorLogs.push(String(m)) }
+    });
+
+    const ok = await adapter.trashFile('file_trash_ok');
+    assert.deepEqual(ok, { trashed: true, alreadyMissing: false, driveFileId: 'file_trash_ok' });
+
+    await assert.rejects(
+        () => adapter.trashFile('file_trash_404'),
+        (err) => err.code === 'DRIVE_STORAGE_ERROR' && err.status === 404 && err.reasonCode === 'not_found'
+    );
+
+    await assert.rejects(
+        () => adapter.trashFile('file_trash_500'),
+        (err) => err.code === 'DRIVE_STORAGE_ERROR' && err.reasonCode === 'http_500'
+    );
+
+    const combined = errorLogs.join(' ');
+    assert.ok(combined.includes('[driveStorage] op=trashFile motivo=http_500'));
+    assert.equal(/ya29\.|root-secret-folder-id|Bearer/i.test(combined), false);
+});
