@@ -198,7 +198,134 @@ test('8. Auditoría de integración estática: server.js aplica política de sub
     assert.ok(serverSrc.includes("require('./documentAccessControl.js')"));
     assert.ok(serverSrc.includes('fileSecurity.resolveDocumentUploadPolicy(process.env)'));
     assert.ok(serverSrc.includes('documentAccessControl.authorizeDocumentAccess'));
+    assert.ok(serverSrc.includes('documentAccessControl.findDocumentMetadataById'));
     assert.ok(serverSrc.includes('fileSecurity.buildSafeDocumentResponseHeaders'));
     assert.ok(serverSrc.includes("estadoConciliacion: 'sin_cambios'"));
     assert.ok(serverSrc.includes("docData.storageProvider === 'google_drive' && docData.driveFileId"));
+    assert.ok(serverSrc.includes('...d,\n                id: doc.id') || serverSrc.includes('...d,\r\n                id: doc.id'));
+});
+
+test('9. Fallback a subcolección clientes/{clienteId}/documentos detecta acceso cruzado (403 deny_403_cross_tenant) en vez de 404', async () => {
+    const logger = createAuditLogger();
+    const subDocsByClient = {
+        '77.777.777-9': {
+            aXrcsQLhIykbJoCor9pa: {
+                clienteId: '77.777.777-9',
+                storageProvider: 'google_drive',
+                driveFileId: 'drive_file_michisfun_01',
+                mimeType: 'application/pdf',
+                nombreArchivo: 'Factura_Michisfun.pdf'
+            }
+        },
+        '77.756.756-8': {}
+    };
+
+    const fakeDb = {
+        collection(name) {
+            if (name === 'documentosGlobales') {
+                return { doc: () => ({ get: async () => ({ exists: false }) }) };
+            }
+            if (name === 'clientes') {
+                return {
+                    listDocuments: async () => Object.keys(subDocsByClient).map((cid) => ({
+                        id: cid,
+                        collection: (sub) => ({
+                            doc: (did) => ({
+                                get: async () => {
+                                    const found = sub === 'documentos' ? subDocsByClient[cid][did] : null;
+                                    return found ? { exists: true, id: did, data: () => found } : { exists: false };
+                                }
+                            })
+                        })
+                    }))
+                };
+            }
+            const m = name.match(/^clientes\/([^/]+)\/documentos$/);
+            if (m) {
+                const cid = m[1];
+                return {
+                    doc: (did) => ({
+                        get: async () => {
+                            const found = (subDocsByClient[cid] || {})[did];
+                            return found ? { exists: true, id: did, data: () => found } : { exists: false };
+                        }
+                    })
+                };
+            }
+            throw new Error(`Unexpected collection: ${name}`);
+        }
+    };
+
+    // Cliente 77.756.756-8 intenta ver documento de 77.777.777-9 -> 403 deny_403_cross_tenant (NO 404)
+    const crossDenied = await accessControl.authorizeDocumentAccess({
+        authUser: { uid: 'uid_dogsfun' },
+        isAdmin: false,
+        resolvedClientId: '77.756.756-8',
+        documentoId: 'aXrcsQLhIykbJoCor9pa',
+        fetchDocumentMetadata: (docId, opts) => accessControl.findDocumentMetadataById(fakeDb, docId, opts),
+        logger
+    });
+    assert.equal(crossDenied.allowed, false);
+    assert.equal(crossDenied.status, 403);
+    assert.equal(crossDenied.code, 'ACCESS_DENIED');
+    assert.ok(logger.text().includes('[docAccess] actor=uid:uid_dogsfun rol=cliente documentoId=aXrcsQLhIykbJoCor9pa clienteId=77.777.777-9 resultado=deny_403_cross_tenant'));
+
+    // Admin sí puede ver el mismo documento -> allow
+    const adminAllowed = await accessControl.authorizeDocumentAccess({
+        authUser: { uid: 'uid_admin' },
+        isAdmin: true,
+        documentoId: 'aXrcsQLhIykbJoCor9pa',
+        fetchDocumentMetadata: (docId, opts) => accessControl.findDocumentMetadataById(fakeDb, docId, opts),
+        logger
+    });
+    assert.equal(adminAllowed.allowed, true);
+    assert.equal(adminAllowed.clienteId, '77.777.777-9');
+
+    // ID realmente inexistente -> 404 con clienteId=none y resultado=not_found_404
+    const notFound = await accessControl.authorizeDocumentAccess({
+        authUser: { uid: 'uid_dogsfun' },
+        isAdmin: false,
+        resolvedClientId: '77.756.756-8',
+        documentoId: 'aXrcsQLhYkbiJoCor9pa',
+        fetchDocumentMetadata: (docId, opts) => accessControl.findDocumentMetadataById(fakeDb, docId, opts),
+        logger
+    });
+    assert.equal(notFound.allowed, false);
+    assert.equal(notFound.status, 404);
+    assert.equal(notFound.code, 'DOCUMENT_NOT_FOUND');
+    assert.ok(logger.text().includes('[docAccess] actor=uid:uid_dogsfun rol=cliente documentoId=aXrcsQLhYkbiJoCor9pa clienteId=none resultado=not_found_404'));
+});
+
+test('10. Normalización de RUT en propiedad de tenant: dueño con formato distinto pasa y otro RUT recibe 403', async () => {
+    const logger = createAuditLogger();
+    const docMeta = {
+        id: 'doc_rut_norm_01',
+        clienteId: '77777777-9',
+        storageProvider: 'google_drive',
+        driveFileId: 'drive_file_norm_01',
+        mimeType: 'application/pdf',
+        nombreArchivo: 'f29.pdf'
+    };
+
+    const ownerAllowed = await accessControl.authorizeDocumentAccess({
+        authUser: { uid: 'uid_michisfun' },
+        isAdmin: false,
+        resolvedClientId: '77.777.777-9',
+        documentoId: 'doc_rut_norm_01',
+        fetchDocumentMetadata: async () => docMeta,
+        logger
+    });
+    assert.equal(ownerAllowed.allowed, true);
+
+    const otherDenied = await accessControl.authorizeDocumentAccess({
+        authUser: { uid: 'uid_dogsfun' },
+        isAdmin: false,
+        resolvedClientId: '77.756.756-8',
+        documentoId: 'doc_rut_norm_01',
+        fetchDocumentMetadata: async () => docMeta,
+        logger
+    });
+    assert.equal(otherDenied.allowed, false);
+    assert.equal(otherDenied.status, 403);
+    assert.equal(otherDenied.code, 'ACCESS_DENIED');
 });

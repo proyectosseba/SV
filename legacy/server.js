@@ -4856,6 +4856,7 @@ app.get('/api/documentos/ver/:documentoId', async (req, res) => {
             authUser: decodedToken,
             isAdmin,
             resolvedClientId: req.clientId || null,
+            resolvedClientRut: (req.clientData && req.clientData.rut) || null,
             documentoId: req.params.documentoId,
             resolveClientIdByUid: async (uid) => {
                 const clientesSnap = await db.collection('clientes')
@@ -4864,10 +4865,8 @@ app.get('/api/documentos/ver/:documentoId', async (req, res) => {
                     .get();
                 return clientesSnap.empty ? null : clientesSnap.docs[0].id;
             },
-            fetchDocumentMetadata: async (docId) => {
-                const docSnap = await db.collection('documentosGlobales').doc(docId).get();
-                return docSnap.exists ? docSnap.data() : null;
-            }
+            fetchDocumentMetadata: async (docId, opts) =>
+                documentAccessControl.findDocumentMetadataById(db, docId, opts)
         });
 
         if (!access.allowed) {
@@ -4895,6 +4894,13 @@ app.get('/api/documentos/ver/:documentoId', async (req, res) => {
         // 2. Flujo local actual en uploads/ (modo Spark por defecto)
         const localPath = docData.nombreArchivoLocal || docData.storagePath;
         if (!localPath) {
+            documentAccessControl.logDocumentAccessAudit(console, {
+                actorUid: access.actorUid,
+                role: access.role,
+                documentoId: access.documentoId,
+                clienteId: access.clienteId,
+                outcome: 'missing_binary_404'
+            });
             return res.status(404).json({
                 success: false,
                 code: 'DOCUMENT_NOT_FOUND',
@@ -4912,6 +4918,13 @@ app.get('/api/documentos/ver/:documentoId', async (req, res) => {
         }
 
         if (!fs.existsSync(safeLocal.absolutePath)) {
+            documentAccessControl.logDocumentAccessAudit(console, {
+                actorUid: access.actorUid,
+                role: access.role,
+                documentoId: access.documentoId,
+                clienteId: access.clienteId,
+                outcome: 'missing_binary_404'
+            });
             return res.status(404).json({
                 success: false,
                 code: 'DOCUMENT_NOT_FOUND',
@@ -5148,8 +5161,8 @@ app.get('/api/get-documentos-globales', async (req, res) => {
         snap.forEach(doc => {
             const d = doc.data();
             data.push({
-                id: doc.id,
                 ...d,
+                id: doc.id,
                 fechaSubida: documentClassification.serializeTimestamp(d.fechaSubida) || new Date().toISOString(),
                 clasificadoEn: documentClassification.serializeTimestamp(d.clasificadoEn)
             });
@@ -5191,8 +5204,8 @@ app.get('/api/mis-documentos', async (req, res) => {
         snap.forEach(doc => {
             const d = doc.data();
             data.push({
-                id: doc.id,
                 ...d,
+                id: doc.id,
                 fechaSubida: documentClassification.serializeTimestamp(d.fechaSubida) || new Date().toISOString(),
                 clasificadoEn: documentClassification.serializeTimestamp(d.clasificadoEn)
             });
