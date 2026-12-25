@@ -3051,12 +3051,14 @@ async function loadAdminRemuneraciones() {
 
         if (!result.success || !result.data || result.data.length === 0) {
             window.adminTrabajadores = [];
-            tbody.innerHTML = `<tr><td colspan="7" style="text-align:center; padding: 20px; color: #ffc107;">No hay trabajadores registrados para ${escapeDocHtml(selectedClient)}.<br><small style="color:#888;">Registra un trabajador arriba o aprueba las solicitudes enviadas por este cliente.</small></td></tr>`;
+            tbody.innerHTML = `<tr><td colspan="7" style="text-align:center; padding: 20px; color: #ffc107;">No hay trabajadores registrados para ${escapeDocHtml(selectedClient)}.<br><small style="color:#888;">Usa "+ Nuevo Trabajador" o aprueba las solicitudes enviadas por este cliente.</small></td></tr>`;
+            if (typeof window.updateNuevoTrabajadorEmployerContext === 'function') window.updateNuevoTrabajadorEmployerContext();
             loadLiquidaciones();
             return;
         }
 
         window.adminTrabajadores = result.data;
+        if (typeof window.updateNuevoTrabajadorEmployerContext === 'function') window.updateNuevoTrabajadorEmployerContext();
         tbody.innerHTML = '';
 
         result.data.forEach((t, idx) => {
@@ -3133,9 +3135,58 @@ window.validarTrabajadorCliente = async function(clienteId, trabajadorId, accion
     }
 };
 
+window.updateNuevoTrabajadorEmployerContext = function() {
+    const infoEl = document.getElementById('modal-trabajador-employer-context');
+    const empresaSel = document.getElementById('admin-rem-empresa');
+    const filterSel = document.getElementById('admin-rem-filter-cliente');
+    if (!infoEl) return;
+
+    const selectedRut = String((empresaSel && empresaSel.value) || (filterSel && filterSel.value) || '').trim();
+    if (!selectedRut) {
+        infoEl.textContent = 'Sin empleador seleccionado · Elige una empresa para registrar su trabajador.';
+        return;
+    }
+
+    const displayName = typeof findAdminClientDisplayName === 'function' ? findAdminClientDisplayName(selectedRut) : '';
+    const loadedRut = String((filterSel && filterSel.value) || '').trim();
+    const sameAsLoaded = loadedRut && (
+        window.SVClientDirectory
+            ? window.SVClientDirectory.isSameClientRut(loadedRut, selectedRut)
+            : loadedRut === selectedRut
+    );
+    const workerCount = Array.isArray(window.adminTrabajadores) ? window.adminTrabajadores.length : 0;
+    const countLabel = sameAsLoaded
+        ? `${workerCount} ${workerCount === 1 ? 'trabajador' : 'trabajadores'} en nómina`
+        : 'Nómina no cargada para esta empresa';
+    const employerLabel = displayName ? `${displayName} (${selectedRut})` : selectedRut;
+    infoEl.textContent = `Empleador: ${employerLabel} · ${countLabel}`;
+};
+
+window.openNuevoTrabajadorModal = function() {
+    const modal = document.getElementById('modal-nuevo-trabajador');
+    if (!modal) return;
+    const empresaSel = document.getElementById('admin-rem-empresa');
+    const filterSel = document.getElementById('admin-rem-filter-cliente');
+    const activeCtx = typeof getActiveGlobalClientContext === 'function' ? getActiveGlobalClientContext() : { clientId: '' };
+    const preferredRut = (filterSel && filterSel.value) || activeCtx.clientId || '';
+    if (empresaSel && preferredRut && typeof selectOptionByClientRut === 'function') {
+        selectOptionByClientRut(empresaSel, preferredRut);
+    } else if (empresaSel && preferredRut) {
+        empresaSel.value = preferredRut;
+    }
+    window.updateNuevoTrabajadorEmployerContext();
+    modal.style.display = 'flex';
+};
+
+window.closeNuevoTrabajadorModal = function() {
+    const modal = document.getElementById('modal-nuevo-trabajador');
+    if (modal) modal.style.display = 'none';
+};
+
 async function guardarTrabajador() {
-    const btn = event.target;
-    const btnText = btn.innerText;
+    const btn = document.getElementById('btn-guardar-trabajador')
+        || (typeof event !== 'undefined' && event && event.target && event.target.closest ? event.target.closest('button') : null);
+    const btnText = btn ? btn.innerText : 'Guardar Trabajador';
     
     const rutEmpresa = document.getElementById('admin-rem-empresa').value.trim();
     const rutTrabajador = document.getElementById('admin-rem-rut').value.trim();
@@ -3155,8 +3206,10 @@ async function guardarTrabajador() {
     if (!confirmWriteAgainstActiveContext(rutEmpresa, '', 'el registro del trabajador')) return;
 
     try {
-        btn.disabled = true;
-        btn.innerText = "Guardando...";
+        if (btn) {
+            btn.disabled = true;
+            btn.innerText = "Guardando...";
+        }
         
         const res = await fetch(`${API_BASE_URL}/remuneraciones/trabajadores/guardar`, {
             method: 'POST',
@@ -3180,10 +3233,11 @@ async function guardarTrabajador() {
         
         if (data.success) {
             alert("Trabajador registrado exitosamente.");
-            // Limpiar formulario
+            // Limpiar formulario y cerrar modal
             document.getElementById('admin-rem-rut').value = '';
             document.getElementById('admin-rem-nombre').value = '';
             document.getElementById('admin-rem-sueldo').value = '';
+            window.closeNuevoTrabajadorModal();
             // Recargar tabla
             if (typeof loadAdminRemuneraciones === 'function') loadAdminRemuneraciones();
         } else {
@@ -3193,8 +3247,10 @@ async function guardarTrabajador() {
         console.error('Error guardando trabajador:', window.SVErrorSanitizer ? window.SVErrorSanitizer.sanitizeForLog(e) : 'save_worker_error');
         alert(safeAdminError(e, 'Error de conexión al guardar trabajador.'));
     } finally {
-        btn.disabled = false;
-        btn.innerText = btnText;
+        if (btn) {
+            btn.disabled = false;
+            btn.innerText = btnText;
+        }
     }
 }
 
@@ -4547,6 +4603,58 @@ window.reabrirPeriodoContable = async function() {
     }
 };
 
+window.openDeclararF29Modal = function() {
+    if (!window.currentF29Calculation || !window.currentF29Calculation.calculado) {
+        alert('Primero selecciona un cliente y período, y presiona "Calcular F29" para revisar los montos antes de guardar o declarar.');
+        return;
+    }
+
+    const modal = document.getElementById('modal-declarar-f29');
+    if (!modal) return;
+
+    const calc = window.currentF29Calculation.calculado || {};
+    const cli = window.currentF29Calculation.cliente || {};
+    const rut = document.getElementById('imp-rut-cliente')?.value || cli.rut || cli.id || '';
+    const periodo = document.getElementById('f29-periodo')?.value || '';
+    const cliName = cli.razonSocial || (typeof findAdminClientDisplayName === 'function' ? findAdminClientDisplayName(rut) : '') || rut;
+
+    const metaEl = document.getElementById('f29-modal-context-meta');
+    if (metaEl) {
+        metaEl.textContent = `${cliName}${rut && cliName !== rut ? ` (${rut})` : ''} · Período ${periodo || '-'}`;
+    }
+
+    const setTxt = (id, val) => {
+        const el = document.getElementById(id);
+        if (el) el.textContent = val;
+    };
+
+    setTxt('f29-modal-sum-iva', formatF29Money(calc.ivaAPagar));
+    setTxt(
+        'f29-modal-sum-rem',
+        `Remanente sig.: ${formatF29Money(calc.remanenteSiguiente)}${calc.remanenteSiguienteUtm ? ` (${calc.remanenteSiguienteUtm} UTM)` : ''}`
+    );
+    setTxt('f29-modal-sum-ppm', formatF29Money(calc.ppm));
+    setTxt('f29-modal-sum-c48', formatF29Money(calc.impuestoUnico));
+    setTxt('f29-modal-sum-c151', formatF29Money(calc.retencionHonorarios));
+    setTxt('f29-modal-sum-total', formatF29Money(calc.totalPagarF29));
+
+    // Reflejar estado actual del contraste SII desde la tabla principal
+    const srcContraste = document.getElementById('f29-contraste-badge');
+    const dstContraste = document.getElementById('f29-modal-contraste-status');
+    if (srcContraste && dstContraste) {
+        dstContraste.textContent = srcContraste.textContent;
+        dstContraste.style.background = srcContraste.style.background || 'rgba(255,255,255,0.08)';
+        dstContraste.style.color = srcContraste.style.color || '#cbd5e1';
+    }
+
+    modal.style.display = 'flex';
+};
+
+window.closeDeclararF29Modal = function() {
+    const modal = document.getElementById('modal-declarar-f29');
+    if (modal) modal.style.display = 'none';
+};
+
 window.guardarF29Admin = async function() {
     if (!window.currentF29Calculation || !window.currentF29Calculation.calculado) {
         alert('Primero calcula el F29 de un cliente y período.');
@@ -4565,6 +4673,10 @@ window.guardarF29Admin = async function() {
 
     if (['revisado', 'declarado', 'pagado'].includes(estado) && (!ppmValidado || !remanenteValidado)) {
         alert('Antes de marcar el F29 como revisado/declarado/pagado debes confirmar ambas casillas de validación (PPM y Remanente anterior).');
+        return;
+    }
+
+    if (rut && typeof confirmWriteAgainstActiveContext === 'function' && !confirmWriteAgainstActiveContext(rut, '', 'el guardado/declaración del F29')) {
         return;
     }
 
@@ -4594,6 +4706,7 @@ window.guardarF29Admin = async function() {
         });
         const result = await res.json();
         if (res.ok && result.success) {
+            window.closeDeclararF29Modal();
             alert(result.message || 'F29 guardado correctamente.');
             await calcularF29DesdeRegistros(true);
         } else {

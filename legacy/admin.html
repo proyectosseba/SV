@@ -330,6 +330,85 @@
             .hon-form-grid { grid-template-columns: 1fr; }
             .hon-field-note { grid-column: span 1; }
         }
+
+        /* --- MODALES OPERATIVOS (NUEVO TRABAJADOR & DECLARAR F29) Y BARRA COMPACTA F29 --- */
+        .op-modal-grid {
+            display: grid;
+            grid-template-columns: repeat(3, minmax(0, 1fr));
+            gap: 12px 14px;
+            align-items: end;
+            width: 100%;
+            min-width: 0;
+        }
+        .op-modal-grid.cols-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+        .op-modal-grid.cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+        .op-modal-field {
+            display: flex;
+            flex-direction: column;
+            min-width: 0;
+            max-width: 100%;
+        }
+        .op-modal-field label {
+            color: #94a3b8;
+            font-size: 12px;
+            font-weight: 500;
+            display: block;
+            margin-bottom: 5px;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+        .op-modal-field .form-input {
+            height: 38px;
+            padding: 0 10px;
+            box-sizing: border-box;
+            width: 100%;
+            min-width: 0;
+            color-scheme: dark;
+        }
+        .f29-compact-bar {
+            display: grid;
+            grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) auto;
+            gap: 12px;
+            align-items: end;
+            width: 100%;
+            min-width: 0;
+        }
+        .f29-compact-bar > * { min-width: 0; }
+        .f29-params-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+            gap: 10px 12px;
+            align-items: end;
+            padding-top: 10px;
+            border-top: 1px solid rgba(255,255,255,0.08);
+            width: 100%;
+            min-width: 0;
+        }
+        .f29-params-grid > * { min-width: 0; }
+        .f29-modal-summary-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(118px, 1fr));
+            gap: 10px;
+            width: 100%;
+            min-width: 0;
+        }
+        .f29-modal-kpi {
+            background: rgba(255,255,255,0.03);
+            border: 1px solid rgba(148,163,184,0.18);
+            border-radius: 8px;
+            padding: 10px 12px;
+            min-width: 0;
+        }
+        .f29-modal-kpi-label { font-size: 11px; color: #94a3b8; text-transform: uppercase; letter-spacing: 0.02em; }
+        .f29-modal-kpi-val { font-size: 16px; font-weight: 700; color: #f8fafc; margin-top: 4px; overflow-wrap: anywhere; }
+        .f29-modal-kpi-sub { font-size: 11px; color: #94a3b8; margin-top: 2px; }
+        @media (max-width: 780px) {
+            .op-modal-grid,
+            .op-modal-grid.cols-4,
+            .op-modal-grid.cols-2,
+            .f29-compact-bar { grid-template-columns: 1fr; }
+        }
         
         .module-card { background: var(--color-glass); border: 1px solid var(--color-glass-border); border-radius: 12px; padding: 24px; box-shadow: 0 10px 30px rgba(0,0,0,0.2); display: flex; flex-direction: column; gap: 20px; width: 100%; max-width: 100%; min-width: 0; overflow-x: auto; }
         .module-header h2 { color: white; margin: 0 0 5px 0; font-size: 24px; font-weight: 700; }
@@ -1303,105 +1382,35 @@
 
             <!-- VISTA: REMUNERACIONES (ADMIN) -->
             <div id="view-remuneraciones" class="module-view" style="display: none;">
-                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px;">
-                    <div>
+                <div class="rem-view-header" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px 16px; margin-bottom: 18px; min-width: 0; max-width: 100%;">
+                    <div style="min-width: 0; flex: 1 1 280px;">
                         <h2 style="margin: 0; font-size: 24px;">Gestión de Nómina y Remuneraciones</h2>
                         <p style="margin: 5px 0 0 0; color: var(--color-text-muted); font-size: 14px;">Selecciona un trabajador para ingresar las variables del mes y generar su liquidación.</p>
                     </div>
-                    <button class="btn-primary" style="padding: 10px 20px; font-size: 13px;" onclick="loadAdminRemuneraciones()">🔄 Actualizar</button>
+                    <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap; flex-shrink: 0;">
+                        <button type="button" class="btn-secondary" style="padding: 10px 16px; font-size: 13px;" onclick="loadAdminRemuneraciones()">
+                            <i class="fas fa-sync-alt"></i> Actualizar
+                        </button>
+                        <button type="button" id="btn-open-nuevo-trabajador" class="btn-primary" style="padding: 10px 18px; font-size: 13px;" onclick="openNuevoTrabajadorModal()">
+                            <i class="fas fa-user-plus"></i> + Nuevo Trabajador
+                        </button>
+                    </div>
                 </div>
 
                 <!-- Selector de Cliente para Nómina (Aislamiento estricto por tenant) -->
-                <div style="background: rgba(0,0,0,0.3); border: 1px solid var(--color-glass-border); border-radius: 10px; padding: 16px; margin-bottom: 20px; display: flex; gap: 15px; align-items: flex-end; flex-wrap: wrap;">
-                    <div style="flex: 1; min-width: 260px;">
+                <div style="background: rgba(0,0,0,0.3); border: 1px solid var(--color-glass-border); border-radius: 10px; padding: 14px 16px; margin-bottom: 18px; display: flex; gap: 12px; align-items: flex-end; flex-wrap: wrap; min-width: 0; max-width: 100%;">
+                    <div style="flex: 1 1 260px; min-width: 0;">
                         <label style="color:#aaa; font-size: 12px; display:block; margin-bottom:5px;">Cliente Activo (Filtro obligatorio de Nómina)</label>
-                        <select id="admin-rem-filter-cliente" style="background: rgba(0,0,0,0.5); border: 1px solid var(--color-glass-border); padding: 10px; color: white; border-radius: 6px; width: 100%;" onchange="onRemuneracionesClientChange()">
+                        <select id="admin-rem-filter-cliente" class="form-input" style="background: rgba(0,0,0,0.5); border: 1px solid var(--color-glass-border); padding: 9px 10px; color: white; border-radius: 6px; width: 100%;" onchange="onRemuneracionesClientChange()">
                             <option value="">Seleccione un cliente para ver su nómina...</option>
                         </select>
                     </div>
-                    <button class="btn-secondary" style="padding: 10px 16px; font-size: 13px;" onclick="loadAdminRemuneraciones()">Cargar Nómina</button>
-                </div>
-
-                <!-- NUEVO TRABAJADOR -->
-                <div style="background: rgba(0,0,0,0.3); border: 1px solid var(--color-glass-border); border-radius: 10px; padding: 20px; margin-bottom: 20px;">
-                    <h4 style="margin-top: 0; margin-bottom: 15px; color: #fff;">Nuevo Trabajador</h4>
-                    <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 15px; margin-bottom: 15px;">
-                        <div class="context-group">
-                            <label style="color:#aaa; font-size: 12px; display:block; margin-bottom:5px;">ID Empleador (Empresa)</label>
-                            <select id="admin-rem-empresa" style="background: rgba(0,0,0,0.5); border: 1px solid var(--color-glass-border); padding: 8px; color: white; border-radius: 4px; width: 100%;">
-                                <option value="">Seleccione un cliente...</option>
-                            </select>
-                        </div>
-                        <div class="context-group">
-                            <label style="color:#aaa; font-size: 12px; display:block; margin-bottom:5px;">RUT Trabajador</label>
-                            <input type="text" id="admin-rem-rut" placeholder="Ej: 15.123.456-7" style="background: rgba(0,0,0,0.5); border: 1px solid var(--color-glass-border); padding: 8px; color: white; border-radius: 4px; width: 100%;">
-                        </div>
-                        <div class="context-group">
-                            <label style="color:#aaa; font-size: 12px; display:block; margin-bottom:5px;">Nombre Completo</label>
-                            <input type="text" id="admin-rem-nombre" placeholder="Nombre Apellido" style="background: rgba(0,0,0,0.5); border: 1px solid var(--color-glass-border); padding: 8px; color: white; border-radius: 4px; width: 100%;">
-                        </div>
-                    </div>
-
-                    <div style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 15px; margin-bottom: 15px;">
-                        <div class="context-group">
-                            <label style="color:#aaa; font-size: 12px; display:block; margin-bottom:5px;">Fecha de Contrato</label>
-                            <input type="date" id="admin-rem-fecha" style="background: rgba(0,0,0,0.5); border: 1px solid var(--color-glass-border); padding: 8px; color: white; border-radius: 4px; width: 100%; color-scheme: dark;">
-                        </div>
-                        <div class="context-group">
-                            <label style="color:#aaa; font-size: 12px; display:block; margin-bottom:5px;">Tipo Contrato</label>
-                            <select id="admin-rem-tipo" style="background: rgba(0,0,0,0.5); border: 1px solid var(--color-glass-border); padding: 8px; color: white; border-radius: 4px; width: 100%;">
-                                <option value="INDEFINIDO">Indefinido</option>
-                                <option value="PLAZO_FIJO">Plazo Fijo</option>
-                            </select>
-                        </div>
-                        <div class="context-group">
-                            <label style="color:#aaa; font-size: 12px; display:block; margin-bottom:5px;">Sueldo Base ($)</label>
-                            <input type="number" id="admin-rem-sueldo" placeholder="Ej: 600000" style="background: rgba(0,0,0,0.5); border: 1px solid var(--color-glass-border); padding: 8px; color: white; border-radius: 4px; width: 100%;">
-                        </div>
-                        <div class="context-group">
-                            <label style="color:#aaa; font-size: 12px; display:block; margin-bottom:5px;">Cargas Familiares</label>
-                            <input type="number" id="admin-rem-cargas" value="0" style="background: rgba(0,0,0,0.5); border: 1px solid var(--color-glass-border); padding: 8px; color: white; border-radius: 4px; width: 100%;">
-                        </div>
-                    </div>
-
-                    <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 15px; margin-bottom: 20px;">
-                        <div class="context-group">
-                            <label style="color:#aaa; font-size: 12px; display:block; margin-bottom:5px;">AFP</label>
-                            <select id="admin-rem-afp" style="background: rgba(0,0,0,0.5); border: 1px solid var(--color-glass-border); padding: 8px; color: white; border-radius: 4px; width: 100%;">
-                                <option value="CAPITAL">Capital</option>
-                                <option value="CUPRUM">Cuprum</option>
-                                <option value="HABITAT">Habitat</option>
-                                <option value="MODELO">Modelo</option>
-                                <option value="PLANVITAL">PlanVital</option>
-                                <option value="PROVIDA">ProVida</option>
-                                <option value="UNO">Uno</option>
-                            </select>
-                        </div>
-                        <div class="context-group">
-                            <label style="color:#aaa; font-size: 12px; display:block; margin-bottom:5px;">Salud</label>
-                            <select id="admin-rem-salud" style="background: rgba(0,0,0,0.5); border: 1px solid var(--color-glass-border); padding: 8px; color: white; border-radius: 4px; width: 100%;">
-                                <option value="FONASA">FONASA (7%)</option>
-                                <option value="BANMEDICA">Isapre Banmédica</option>
-                                <option value="COLMENA">Isapre Colmena</option>
-                                <option value="CONSALUD">Isapre Consalud</option>
-                                <option value="CRUZBLANCA">Isapre CruzBlanca</option>
-                                <option value="NUEVAMASVIDA">Isapre Nueva Masvida</option>
-                            </select>
-                        </div>
-                        <div class="context-group">
-                            <label style="color:#aaa; font-size: 12px; display:block; margin-bottom:5px;">Plan Isapre (UF)</label>
-                            <input type="number" step="0.01" id="admin-rem-plan" value="0" style="background: rgba(0,0,0,0.5); border: 1px solid var(--color-glass-border); padding: 8px; color: white; border-radius: 4px; width: 100%;">
-                        </div>
-                    </div>
-
-                    <div style="display: flex; justify-content: flex-end; align-items: center; gap: 15px;">
-                        <button class="btn-primary" onclick="guardarTrabajador()">Guardar Trabajador</button>
-                    </div>
+                    <button type="button" class="btn-secondary" style="padding: 9px 16px; font-size: 13px; flex-shrink: 0;" onclick="loadAdminRemuneraciones()">Cargar Nómina</button>
                 </div>
 
                 <!-- Tabla de Trabajadores -->
                 <div class="module-card">
-                    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 15px;">
+                    <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 12px;">
                         <h3 style="margin: 0;">Nómina de Trabajadores</h3>
                         <span id="admin-rem-client-caption" style="font-size: 12px; color: var(--color-text-muted);">Filtrado estrictamente por cliente seleccionado</span>
                     </div>
@@ -1419,7 +1428,7 @@
                                 </tr>
                             </thead>
                             <tbody id="table-admin-rem-body">
-                                <tr><td colspan="6" style="text-align:center; padding: 20px;">Cargando trabajadores...</td></tr>
+                                <tr><td colspan="7" style="text-align:center; padding: 20px;">Cargando trabajadores...</td></tr>
                             </tbody>
                         </table>
                     </div>
@@ -1427,7 +1436,7 @@
 
                 <!-- Historial de Liquidaciones Generadas -->
                 <div class="module-card" style="margin-top: 20px;">
-                    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 15px;">
+                    <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 12px;">
                         <h3 style="margin: 0;">Liquidaciones Generadas</h3>
                         <span style="font-size: 12px; color: var(--color-text-muted);">Últimas 50 · ordenadas por fecha</span>
                     </div>
@@ -1446,6 +1455,96 @@
                                 <tr><td colspan="5" style="text-align:center; padding: 20px; color: var(--color-text-muted);">Selecciona un cliente para ver sus liquidaciones.</td></tr>
                             </tbody>
                         </table>
+                    </div>
+                </div>
+            </div>
+
+            <!-- MODAL: NUEVO TRABAJADOR -->
+            <div id="modal-nuevo-trabajador" class="modal-overlay" style="display: none;">
+                <div class="modal-content" style="max-width: 780px; max-height: 92vh; overflow-y: auto;">
+                    <div class="modal-header">
+                        <div style="min-width: 0;">
+                            <h3 style="margin: 0; font-size: 18px;"><i class="fas fa-user-plus" style="color: var(--color-primary); margin-right: 8px;"></i>Nuevo Trabajador</h3>
+                            <div id="modal-trabajador-employer-context" style="font-size: 12px; color: #94a3b8; margin-top: 4px;">
+                                Selecciona un empleador para registrar un trabajador en su nómina.
+                            </div>
+                        </div>
+                        <button type="button" class="close-modal" onclick="closeNuevoTrabajadorModal()" aria-label="Cerrar"><i class="fas fa-times"></i></button>
+                    </div>
+                    <div class="modal-body" style="padding: 20px; display: flex; flex-direction: column; gap: 16px;">
+                        <div class="op-modal-grid">
+                            <div class="op-modal-field">
+                                <label for="admin-rem-empresa">ID Empleador (Empresa)</label>
+                                <select id="admin-rem-empresa" class="form-input" onchange="updateNuevoTrabajadorEmployerContext()">
+                                    <option value="">Seleccione un cliente...</option>
+                                </select>
+                            </div>
+                            <div class="op-modal-field">
+                                <label for="admin-rem-rut">RUT Trabajador</label>
+                                <input type="text" id="admin-rem-rut" class="form-input" placeholder="Ej: 15.123.456-7">
+                            </div>
+                            <div class="op-modal-field">
+                                <label for="admin-rem-nombre">Nombre Completo</label>
+                                <input type="text" id="admin-rem-nombre" class="form-input" placeholder="Nombre Apellido">
+                            </div>
+                        </div>
+
+                        <div class="op-modal-grid cols-4">
+                            <div class="op-modal-field">
+                                <label for="admin-rem-fecha">Fecha de Contrato</label>
+                                <input type="date" id="admin-rem-fecha" class="form-input">
+                            </div>
+                            <div class="op-modal-field">
+                                <label for="admin-rem-tipo">Tipo Contrato</label>
+                                <select id="admin-rem-tipo" class="form-input">
+                                    <option value="INDEFINIDO">Indefinido</option>
+                                    <option value="PLAZO_FIJO">Plazo Fijo</option>
+                                </select>
+                            </div>
+                            <div class="op-modal-field">
+                                <label for="admin-rem-sueldo">Sueldo Base ($)</label>
+                                <input type="number" id="admin-rem-sueldo" class="form-input" placeholder="Ej: 600000">
+                            </div>
+                            <div class="op-modal-field">
+                                <label for="admin-rem-cargas">Cargas Familiares</label>
+                                <input type="number" id="admin-rem-cargas" class="form-input" value="0">
+                            </div>
+                        </div>
+
+                        <div class="op-modal-grid">
+                            <div class="op-modal-field">
+                                <label for="admin-rem-afp">AFP</label>
+                                <select id="admin-rem-afp" class="form-input">
+                                    <option value="CAPITAL">Capital</option>
+                                    <option value="CUPRUM">Cuprum</option>
+                                    <option value="HABITAT">Habitat</option>
+                                    <option value="MODELO">Modelo</option>
+                                    <option value="PLANVITAL">PlanVital</option>
+                                    <option value="PROVIDA">ProVida</option>
+                                    <option value="UNO">Uno</option>
+                                </select>
+                            </div>
+                            <div class="op-modal-field">
+                                <label for="admin-rem-salud">Salud</label>
+                                <select id="admin-rem-salud" class="form-input">
+                                    <option value="FONASA">FONASA (7%)</option>
+                                    <option value="BANMEDICA">Isapre Banmédica</option>
+                                    <option value="COLMENA">Isapre Colmena</option>
+                                    <option value="CONSALUD">Isapre Consalud</option>
+                                    <option value="CRUZBLANCA">Isapre CruzBlanca</option>
+                                    <option value="NUEVAMASVIDA">Isapre Nueva Masvida</option>
+                                </select>
+                            </div>
+                            <div class="op-modal-field">
+                                <label for="admin-rem-plan">Plan Isapre (UF)</label>
+                                <input type="number" step="0.01" id="admin-rem-plan" class="form-input" value="0">
+                            </div>
+                        </div>
+
+                        <div style="display: flex; justify-content: flex-end; align-items: center; gap: 10px; padding-top: 12px; border-top: 1px solid var(--color-glass-border);">
+                            <button type="button" class="btn-secondary" onclick="closeNuevoTrabajadorModal()" style="padding: 9px 16px;">Cancelar</button>
+                            <button type="button" id="btn-guardar-trabajador" class="btn-primary" onclick="guardarTrabajador()" style="padding: 9px 20px;">Guardar Trabajador</button>
+                        </div>
                     </div>
                 </div>
             </div>
@@ -1538,34 +1637,39 @@
 
             <!-- VISTA: IMPUESTOS Y F29 -->
             <div id="view-impuestos" class="module-view" style="display: none;">
-                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px; flex-wrap: wrap; gap: 12px;">
-                    <div>
+                <div class="f29-view-header" style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; flex-wrap: wrap; gap: 12px 16px; min-width: 0; max-width: 100%;">
+                    <div style="min-width: 0; flex: 1 1 300px;">
                         <h2 style="margin: 0; font-size: 24px;">Impuestos y Formulario 29 (Contraste SII)</h2>
                         <p style="margin: 5px 0 0 0; color: var(--color-text-muted); font-size: 14px;">Calcula el F29 desde los DTEs, liquidaciones y remanentes registrados y contrástalo línea por línea con la propuesta del SII.</p>
                     </div>
+                    <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap; flex-shrink: 0;">
+                        <button type="button" id="btn-open-declarar-f29" class="btn-primary" onclick="openDeclararF29Modal()" style="padding: 10px 18px; font-size: 13px;">
+                            <i class="fas fa-file-signature"></i> Declarar / Guardar F29
+                        </button>
+                    </div>
                 </div>
 
-                <!-- Selector de Cliente y Período -->
-                <div class="module-card" style="margin-bottom: 20px;">
-                    <div style="display: grid; grid-template-columns: 2fr 1fr auto; gap: 15px; align-items: flex-end;">
+                <!-- Barra Compacta: Selector de Cliente, Período y Recálculo -->
+                <div class="module-card" style="padding: 16px 18px; gap: 12px; margin-bottom: 16px;">
+                    <div class="f29-compact-bar">
                         <div>
-                            <label style="color:#aaa; font-size: 12px; display: block; margin-bottom: 5px;">Cliente</label>
-                            <select id="imp-rut-cliente" class="form-input" style="width: 100%; padding: 10px; background: rgba(0,0,0,0.5); border: 1px solid var(--color-glass-border); border-radius: 6px; color: white;" onchange="if(this.value) calcularF29DesdeRegistros()">
+                            <label style="color:#aaa; font-size: 12px; display: block; margin-bottom: 4px;">Cliente</label>
+                            <select id="imp-rut-cliente" class="form-input" style="width: 100%; height: 38px; padding: 0 10px; background: rgba(0,0,0,0.5); border: 1px solid var(--color-glass-border); border-radius: 6px; color: white;" onchange="if(this.value) calcularF29DesdeRegistros()">
                                 <option value="">Seleccione un cliente...</option>
                             </select>
                         </div>
                         <div>
-                            <label style="color:#aaa; font-size: 12px; display: block; margin-bottom: 5px;">Período Tributario (Mes/Año)</label>
-                            <input type="month" id="f29-periodo" class="form-input" style="width: 100%; padding: 9px; background: rgba(0,0,0,0.5); border: 1px solid var(--color-glass-border); border-radius: 6px; color: white; color-scheme: dark;" onchange="if(document.getElementById('imp-rut-cliente').value) calcularF29DesdeRegistros()">
+                            <label style="color:#aaa; font-size: 12px; display: block; margin-bottom: 4px;">Período Tributario</label>
+                            <input type="month" id="f29-periodo" class="form-input" style="width: 100%; height: 38px; padding: 0 10px; background: rgba(0,0,0,0.5); border: 1px solid var(--color-glass-border); border-radius: 6px; color: white; color-scheme: dark;" onchange="if(document.getElementById('imp-rut-cliente').value) calcularF29DesdeRegistros()">
                         </div>
-                        <button class="btn-primary" id="btn-load-tax-profile" style="padding: 10px 20px; height: 40px;">
+                        <button class="btn-primary" id="btn-load-tax-profile" style="padding: 0 18px; height: 38px; white-space: nowrap;">
                             <i class="fas fa-calculator"></i> Calcular F29
                         </button>
                     </div>
 
-                    <div id="tax-profile-container" style="display: none; padding: 15px; background: rgba(2,186,156,0.06); border: 1px solid rgba(2,186,156,0.22); border-radius: 8px; margin-top: 15px;">
-                        <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 12px;">
-                            <div style="display: flex; gap: 24px; font-size: 13px; flex-wrap: wrap;">
+                    <div id="tax-profile-container" style="display: none; padding: 12px 14px; background: rgba(2,186,156,0.06); border: 1px solid rgba(2,186,156,0.22); border-radius: 8px;">
+                        <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 10px;">
+                            <div style="display: flex; gap: 18px; font-size: 12px; flex-wrap: wrap;">
                                 <div><span style="color: #888;">Régimen:</span> <strong id="lbl-regimen">-</strong></div>
                                 <div><span style="color: #888;">Afecto a IVA:</span> <strong id="lbl-afecto-iva">-</strong></div>
                                 <div><span style="color: #888;">Tasa PPM:</span> <strong id="lbl-tasa-ppm">-</strong></div>
@@ -1583,34 +1687,34 @@
                             </div>
                         </div>
 
-                        <!-- Parámetros Ajustables para el Cálculo -->
-                        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; align-items: flex-end; padding-top: 10px; border-top: 1px solid rgba(255,255,255,0.08);">
+                        <!-- Parámetros Ajustables para el Cálculo (Compactos) -->
+                        <div class="f29-params-grid">
                             <div>
-                                <label style="font-size: 11px; color: #aaa; display: block; margin-bottom: 4px;">Tasa PPM (%)</label>
-                                <input type="number" step="0.01" min="0" id="f29-param-ppm" class="form-input" style="width: 100%; padding: 7px;" placeholder="0.25">
+                                <label style="font-size: 11px; color: #aaa; display: block; margin-bottom: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">Tasa PPM (%)</label>
+                                <input type="number" step="0.01" min="0" id="f29-param-ppm" class="form-input" style="width: 100%; height: 34px; padding: 0 8px;" placeholder="0.25">
                             </div>
                             <div>
-                                <label style="font-size: 11px; color: #aaa; display: block; margin-bottom: 4px;">Remanente Mes Anterior ($)</label>
-                                <input type="number" min="0" id="f29-param-remanente" class="form-input" style="width: 100%; padding: 7px;" value="0">
+                                <label style="font-size: 11px; color: #aaa; display: block; margin-bottom: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">Remanente Ant. ($)</label>
+                                <input type="number" min="0" id="f29-param-remanente" class="form-input" style="width: 100%; height: 34px; padding: 0 8px;" value="0">
                             </div>
                             <div>
-                                <label style="font-size: 11px; color: #aaa; display: block; margin-bottom: 4px;">Imp. Único 2ª Cat. (Cód. 48)</label>
-                                <input type="number" min="0" id="f29-param-imp-unico" class="form-input" style="width: 100%; padding: 7px;" placeholder="Auto nómina">
+                                <label style="font-size: 11px; color: #aaa; display: block; margin-bottom: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">Imp. Único (Cód. 48)</label>
+                                <input type="number" min="0" id="f29-param-imp-unico" class="form-input" style="width: 100%; height: 34px; padding: 0 8px;" placeholder="Auto nómina">
                             </div>
                             <div>
-                                <label style="font-size: 11px; color: #aaa; display: block; margin-bottom: 4px;">Ret. Honorarios (Cód. 151)</label>
-                                <input type="number" min="0" id="f29-param-honorarios" class="form-input" style="width: 100%; padding: 7px;" placeholder="Auto BH">
+                                <label style="font-size: 11px; color: #aaa; display: block; margin-bottom: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">Ret. Hon. (Cód. 151)</label>
+                                <input type="number" min="0" id="f29-param-honorarios" class="form-input" style="width: 100%; height: 34px; padding: 0 8px;" placeholder="Auto BH">
                             </div>
                             <div>
-                                <label style="font-size: 11px; color: #aaa; display: block; margin-bottom: 4px;">UTM Período ($)</label>
-                                <input type="number" min="0" id="f29-param-utm" class="form-input" style="width: 100%; padding: 7px;" placeholder="Opcional">
+                                <label style="font-size: 11px; color: #aaa; display: block; margin-bottom: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">UTM Período ($)</label>
+                                <input type="number" min="0" id="f29-param-utm" class="form-input" style="width: 100%; height: 34px; padding: 0 8px;" placeholder="Opcional">
                             </div>
                             <div>
-                                <label style="font-size: 11px; color: #aaa; display: block; margin-bottom: 4px;">Factor Uso Común (%)</label>
-                                <input type="number" step="0.01" min="0" max="100" id="f29-param-uso-comun" class="form-input" style="width: 100%; padding: 7px;" value="100">
+                                <label style="font-size: 11px; color: #aaa; display: block; margin-bottom: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">Factor Uso Común (%)</label>
+                                <input type="number" step="0.01" min="0" max="100" id="f29-param-uso-comun" class="form-input" style="width: 100%; height: 34px; padding: 0 8px;" value="100">
                             </div>
                             <div>
-                                <button type="button" class="btn-secondary" onclick="calcularF29DesdeRegistros(true)" style="width: 100%; padding: 8px 12px; font-size: 12px;">
+                                <button type="button" class="btn-secondary" onclick="calcularF29DesdeRegistros(true)" style="width: 100%; height: 34px; padding: 0 10px; font-size: 12px; white-space: nowrap;">
                                     <i class="fas fa-sync-alt"></i> Recalcular
                                 </button>
                             </div>
@@ -1624,7 +1728,7 @@
                     <div id="f29-advertencias" style="display: none; margin-bottom: 16px;"></div>
 
                     <!-- KPIs Principales F29 -->
-                    <div class="kpis" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 14px; margin-bottom: 20px;">
+                    <div class="kpis" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 14px; margin-bottom: 18px;">
                         <div class="kpi-box" style="background: rgba(74,222,128,0.06); border: 1px solid rgba(74,222,128,0.22); padding: 16px; border-radius: 10px;">
                             <div style="font-size: 11px; color: #86efac; text-transform: uppercase;">Débito Fiscal (Cód. 538)</div>
                             <div id="f29-kpi-debito" style="font-size: 22px; font-weight: 700; color: white; margin-top: 6px;">$0</div>
@@ -1654,15 +1758,21 @@
 
                     <!-- Tabla Contraste SV vs Propuesta SII -->
                     <div class="module-card" style="margin-bottom: 20px;">
-                        <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 14px;">
-                            <div>
+                        <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 10px;">
+                            <div style="min-width: 0;">
                                 <h3 style="margin: 0;">Contraste con Propuesta F29 del SII</h3>
                                 <p style="margin: 4px 0 0 0; font-size: 12px; color: #aaa;">Ingresa los valores de la propuesta del SII en la columna correspondiente para detectar diferencias automáticamente.</p>
                             </div>
-                            <div style="display: flex; gap: 8px; align-items: center;">
+                            <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
                                 <span id="f29-contraste-badge" class="badge" style="background: rgba(255,255,255,0.08); color: #cbd5e1; padding: 6px 12px;">Sin propuesta SII ingresada</span>
                                 <button type="button" class="btn-secondary" style="padding: 6px 12px; font-size: 12px;" onclick="copiarCalculoSvAPropuestaSii()">Copiar SV → SII</button>
                                 <button type="button" class="btn-secondary" style="padding: 6px 12px; font-size: 12px;" onclick="limpiarPropuestaSii()">Limpiar SII</button>
+                                <button type="button" id="btn-cuadratura-integral" class="btn-secondary" onclick="ejecutarCuadraturaIntegral()" style="padding: 6px 12px; font-size: 12px; border-color: #60a5fa; color: #93c5fd;">
+                                    <i class="fas fa-check-double"></i> Cuadratura Integral
+                                </button>
+                                <button type="button" class="btn-primary" onclick="openDeclararF29Modal()" style="padding: 6px 14px; font-size: 12px;">
+                                    <i class="fas fa-file-signature"></i> Declarar / Guardar F29
+                                </button>
                             </div>
                         </div>
                         <div class="table-container" style="overflow-x: auto;">
@@ -1680,55 +1790,7 @@
                                 <tbody id="f29-contraste-body"></tbody>
                             </table>
                         </div>
-                    </div>
-
-                    <!-- Cierre y Guardado del F29 -->
-                    <div class="module-card" style="margin-bottom: 20px;">
-                        <h3 style="margin-top: 0;">Guardar y Declarar F29</h3>
-                        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 14px; margin-bottom: 14px;">
-                            <div>
-                                <label style="font-size: 12px; color: #aaa; display: block; margin-bottom: 4px;">Estado del F29</label>
-                                <select id="f29-save-estado" class="form-input" style="width: 100%;">
-                                    <option value="borrador">Borrador (en revisión)</option>
-                                    <option value="revisado">Revisado y cuadrado con SII</option>
-                                    <option value="declarado">Declarado en SII</option>
-                                    <option value="pagado">Declarado y Pagado</option>
-                                </select>
-                            </div>
-                            <div>
-                                <label style="font-size: 12px; color: #aaa; display: block; margin-bottom: 4px;">Folio Declaración SII (opcional)</label>
-                                <input type="text" id="f29-save-folio" class="form-input" style="width: 100%;" placeholder="Ej: 785412369">
-                            </div>
-                            <div style="display: flex; align-items: flex-end; padding-bottom: 8px;">
-                                <label style="display: flex; align-items: center; gap: 8px; font-size: 13px; color: #cbd5e1; cursor: pointer;">
-                                    <input type="checkbox" id="f29-save-notificar" checked>
-                                    Notificar al cliente en su portal
-                                </label>
-                            </div>
-                        </div>
-                        <div style="margin-bottom: 14px;">
-                            <label style="font-size: 12px; color: #aaa; display: block; margin-bottom: 4px;">Observaciones del período</label>
-                            <textarea id="f29-save-obs" class="form-input" rows="2" style="width: 100%; resize: vertical;" placeholder="Ej: Cuadrado exacto con propuesta SII; incluye factura 142 y 2385."></textarea>
-                        </div>
-                        <div style="margin-bottom: 14px; display: flex; flex-wrap: wrap; gap: 18px; background: rgba(255,255,255,0.03); padding: 10px 12px; border-radius: 8px; border: 1px solid rgba(255,255,255,0.08);">
-                            <label style="display: flex; align-items: center; gap: 8px; font-size: 13px; color: #e2e8f0; cursor: pointer;">
-                                <input type="checkbox" id="f29-check-ppm">
-                                Confirmo validación de tasa/base de PPM para este período
-                            </label>
-                            <label style="display: flex; align-items: center; gap: 8px; font-size: 13px; color: #e2e8f0; cursor: pointer;">
-                                <input type="checkbox" id="f29-check-remanente">
-                                Confirmo validación de Remanente de Crédito Fiscal anterior
-                            </label>
-                        </div>
-                        <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;">
-                            <button type="button" id="btn-cuadratura-integral" class="btn-secondary" onclick="ejecutarCuadraturaIntegral()" style="padding: 10px 18px; border-color: #60a5fa; color: #93c5fd;">
-                                <i class="fas fa-check-double"></i> Ejecutar Cuadratura Integral
-                            </button>
-                            <button type="button" id="btn-guardar-f29" class="btn-primary" onclick="guardarF29Admin()" style="padding: 10px 22px;">
-                                <i class="fas fa-save"></i> Guardar F29 del Período
-                            </button>
-                        </div>
-                        <div id="f29-cuadratura-panel" style="display: none; margin-top: 16px;"></div>
+                        <div id="f29-cuadratura-panel" style="display: none; margin-top: 12px;"></div>
                     </div>
 
                     <!-- Detalle de DTEs incluidos en el cálculo -->
@@ -1844,6 +1906,99 @@
                     </div>
                 </details>
 
+            </div>
+
+            <!-- MODAL: GUARDAR Y DECLARAR F29 -->
+            <div id="modal-declarar-f29" class="modal-overlay" style="display: none;">
+                <div class="modal-content" style="max-width: 680px; max-height: 92vh; overflow-y: auto;">
+                    <div class="modal-header">
+                        <div style="min-width: 0;">
+                            <h3 style="margin: 0; font-size: 18px;"><i class="fas fa-file-signature" style="color: var(--color-primary); margin-right: 8px;"></i>Guardar y Declarar F29</h3>
+                            <div id="f29-modal-context-meta" style="font-size: 12px; color: #94a3b8; margin-top: 4px;">
+                                Calcula un período para revisar el resumen antes de guardar o declarar.
+                            </div>
+                        </div>
+                        <button type="button" class="close-modal" onclick="closeDeclararF29Modal()" aria-label="Cerrar"><i class="fas fa-times"></i></button>
+                    </div>
+
+                    <div class="modal-body" style="padding: 20px; display: flex; flex-direction: column; gap: 16px;">
+                        <!-- Resumen de códigos clave + estado de contraste SII -->
+                        <div id="f29-modal-summary" style="display: flex; flex-direction: column; gap: 10px;">
+                            <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
+                                <span style="font-size: 12px; font-weight: 600; color: #cbd5e1;">Resumen de códigos calculados</span>
+                                <span id="f29-modal-contraste-status" class="badge" style="background: rgba(255,255,255,0.08); color: #cbd5e1; padding: 5px 10px;">Sin propuesta SII ingresada</span>
+                            </div>
+                            <div class="f29-modal-summary-grid">
+                                <div class="f29-modal-kpi">
+                                    <div class="f29-modal-kpi-label">IVA a Pagar (89)</div>
+                                    <div id="f29-modal-sum-iva" class="f29-modal-kpi-val">$0</div>
+                                    <div id="f29-modal-sum-rem" class="f29-modal-kpi-sub">Remanente: $0</div>
+                                </div>
+                                <div class="f29-modal-kpi">
+                                    <div class="f29-modal-kpi-label">PPM (Cód. 62)</div>
+                                    <div id="f29-modal-sum-ppm" class="f29-modal-kpi-val">$0</div>
+                                </div>
+                                <div class="f29-modal-kpi">
+                                    <div class="f29-modal-kpi-label">Imp. Único (48)</div>
+                                    <div id="f29-modal-sum-c48" class="f29-modal-kpi-val">$0</div>
+                                </div>
+                                <div class="f29-modal-kpi">
+                                    <div class="f29-modal-kpi-label">Hon. (Cód. 151)</div>
+                                    <div id="f29-modal-sum-c151" class="f29-modal-kpi-val">$0</div>
+                                </div>
+                                <div class="f29-modal-kpi" style="background: rgba(245,158,11,0.12); border-color: rgba(245,158,11,0.4);">
+                                    <div class="f29-modal-kpi-label" style="color: #fcd34d;">Total F29 (91)</div>
+                                    <div id="f29-modal-sum-total" class="f29-modal-kpi-val" style="color: #fde047;">$0</div>
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- Campos de cierre/declaración -->
+                        <div class="op-modal-grid cols-2">
+                            <div class="op-modal-field">
+                                <label for="f29-save-estado">Estado del F29</label>
+                                <select id="f29-save-estado" class="form-input">
+                                    <option value="borrador">Borrador (en revisión)</option>
+                                    <option value="revisado">Revisado y cuadrado con SII</option>
+                                    <option value="declarado">Declarado en SII</option>
+                                    <option value="pagado">Declarado y Pagado</option>
+                                </select>
+                            </div>
+                            <div class="op-modal-field">
+                                <label for="f29-save-folio">Folio Declaración SII (opcional)</label>
+                                <input type="text" id="f29-save-folio" class="form-input" placeholder="Ej: 785412369">
+                            </div>
+                        </div>
+
+                        <div>
+                            <label for="f29-save-obs" style="font-size: 12px; color: #94a3b8; display: block; margin-bottom: 5px;">Observaciones del período</label>
+                            <textarea id="f29-save-obs" class="form-input" rows="2" style="width: 100%; padding: 8px 10px; resize: vertical;" placeholder="Ej: Cuadrado exacto con propuesta SII; incluye factura 142 y 2385."></textarea>
+                        </div>
+
+                        <!-- Checkboxes de confirmación y notificación -->
+                        <div style="display: flex; flex-direction: column; gap: 10px; background: rgba(255,255,255,0.03); padding: 12px 14px; border-radius: 8px; border: 1px solid rgba(255,255,255,0.08);">
+                            <label style="display: flex; align-items: center; gap: 8px; font-size: 13px; color: #e2e8f0; cursor: pointer;">
+                                <input type="checkbox" id="f29-check-ppm">
+                                Confirmo validación de tasa/base de PPM para este período
+                            </label>
+                            <label style="display: flex; align-items: center; gap: 8px; font-size: 13px; color: #e2e8f0; cursor: pointer;">
+                                <input type="checkbox" id="f29-check-remanente">
+                                Confirmo validación de Remanente de Crédito Fiscal anterior
+                            </label>
+                            <label style="display: flex; align-items: center; gap: 8px; font-size: 13px; color: #cbd5e1; cursor: pointer; padding-top: 6px; border-top: 1px solid rgba(255,255,255,0.06);">
+                                <input type="checkbox" id="f29-save-notificar" checked>
+                                Notificar al cliente en su portal
+                            </label>
+                        </div>
+
+                        <div style="display: flex; justify-content: flex-end; align-items: center; gap: 10px; padding-top: 10px; border-top: 1px solid var(--color-glass-border);">
+                            <button type="button" class="btn-secondary" onclick="closeDeclararF29Modal()" style="padding: 9px 16px;">Cancelar</button>
+                            <button type="button" id="btn-guardar-f29" class="btn-primary" onclick="guardarF29Admin()" style="padding: 9px 20px;">
+                                <i class="fas fa-save"></i> Guardar F29 del Período
+                            </button>
+                        </div>
+                    </div>
+                </div>
             </div>
 
             <!-- VISTA: MI NEGOCIO -->

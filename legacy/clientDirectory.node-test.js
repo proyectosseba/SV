@@ -299,3 +299,48 @@ test('8. Sincronización de contexto global y guardas anti-error en escrituras',
     assert.ok(adminJs.includes('window.syncDocFilterToGlobalContext'));
     assert.ok(adminJs.includes('resolveSyncedDocFilterValue'));
 });
+
+test('9. Modales operativos (Nuevo Trabajador y Declarar F29) preservan IDs y mesa de trabajo', () => {
+    const adminHtml = fs.readFileSync(path.join(__dirname, 'admin.html'), 'utf8');
+    const adminJs = fs.readFileSync(path.join(__dirname, 'js/admin.js'), 'utf8');
+
+    // Modal Nuevo Trabajador + IDs preservados
+    assert.ok(adminHtml.includes('id="modal-nuevo-trabajador"'));
+    assert.ok(adminHtml.includes('id="btn-open-nuevo-trabajador"'));
+    assert.ok(adminHtml.includes('id="modal-trabajador-employer-context"'));
+    [
+        'admin-rem-empresa', 'admin-rem-rut', 'admin-rem-nombre', 'admin-rem-fecha',
+        'admin-rem-tipo', 'admin-rem-sueldo', 'admin-rem-cargas', 'admin-rem-afp',
+        'admin-rem-salud', 'admin-rem-plan', 'btn-guardar-trabajador'
+    ].forEach((id) => {
+        assert.ok(adminHtml.includes(`id="${id}"`), `Falta id="${id}" en admin.html`);
+    });
+
+    // Modal Declarar F29 + resumen códigos + IDs preservados
+    assert.ok(adminHtml.includes('id="modal-declarar-f29"'));
+    assert.ok(adminHtml.includes('id="btn-open-declarar-f29"'));
+    [
+        'f29-modal-context-meta', 'f29-modal-contraste-status',
+        'f29-modal-sum-iva', 'f29-modal-sum-rem', 'f29-modal-sum-ppm',
+        'f29-modal-sum-c48', 'f29-modal-sum-c151', 'f29-modal-sum-total',
+        'f29-save-estado', 'f29-save-folio', 'f29-save-obs',
+        'f29-check-ppm', 'f29-check-remanente', 'f29-save-notificar',
+        'btn-guardar-f29', 'f29-contraste-body'
+    ].forEach((id) => {
+        assert.ok(adminHtml.includes(`id="${id}"`), `Falta id="${id}" en admin.html`);
+    });
+
+    // Tabla de contraste SII permanece en vista principal
+    assert.ok(adminHtml.includes('Contraste con Propuesta F29 del SII'));
+
+    // Helpers de modales conectados en admin.js
+    [
+        'window.openNuevoTrabajadorModal',
+        'window.closeNuevoTrabajadorModal',
+        'window.updateNuevoTrabajadorEmployerContext',
+        'window.openDeclararF29Modal',
+        'window.closeDeclararF29Modal'
+    ].forEach((fn) => {
+        assert.ok(adminJs.includes(fn), `Falta ${fn} en admin.js`);
+    });
+});
