@@ -21,27 +21,64 @@ const accounting = require('./accountingDomain');
 
 const PERIOD_STATE_OPEN = 'ABIERTO';
 const PERIOD_STATE_CLOSED = 'CERRADO';
+const PERIOD_STATE_DECLARED = 'DECLARADO';
 const CLIENT_VISIBLE_F29_STATES = ['revisado', 'declarado', 'pagado'];
 
 function normalizePeriodState(value) {
     const raw = String(value || PERIOD_STATE_OPEN).trim().toUpperCase();
-    return raw === PERIOD_STATE_CLOSED ? PERIOD_STATE_CLOSED : PERIOD_STATE_OPEN;
+    if (raw === PERIOD_STATE_DECLARED) return PERIOD_STATE_DECLARED;
+    if (raw === PERIOD_STATE_CLOSED) return PERIOD_STATE_CLOSED;
+    return PERIOD_STATE_OPEN;
 }
 
 function assertPeriodEditable(periodRecord, periodo) {
     const periodoNorm = accounting.normalizePeriodo(periodo);
     if (!periodRecord) return { allowed: true, periodo: periodoNorm, estado: PERIOD_STATE_OPEN };
     const estado = normalizePeriodState(periodRecord.estado);
-    if (estado === PERIOD_STATE_CLOSED) {
+    if (estado === PERIOD_STATE_CLOSED || estado === PERIOD_STATE_DECLARED) {
         return {
             allowed: false,
             status: 423,
             periodo: periodoNorm,
             estado,
-            error: `El período ${periodoNorm} está CERRADO. Para realizar cambios, un contador debe reabrirlo explícitamente registrando un motivo de auditoría.`
+            error: `El período ${periodoNorm} está ${estado}. Para realizar cambios retroactivos en DTEs, honorarios o liquidaciones, un contador debe reabrirlo explícitamente registrando un motivo de auditoría.`
         };
     }
     return { allowed: true, periodo: periodoNorm, estado };
+}
+
+function buildPeriodDeclaredPatch({ periodo, usuario, folioSii = '', remanenteSiguiente = 0, remanenteSiguienteUtm = 0, motivo = '' } = {}) {
+    const periodoNorm = accounting.normalizePeriodo(periodo);
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(periodoNorm)) {
+        return { success: false, error: 'El período debe usar formato YYYY-MM.' };
+    }
+    const ahora = new Date().toISOString();
+    const cleanUser = String(usuario || 'contador').trim();
+    const cleanFolio = String(folioSii || '').trim();
+    const cleanMotivo = String(motivo || '').trim()
+        || `F29 declarado${cleanFolio ? ` (Folio SII ${cleanFolio})` : ''}. Período bloqueado contra ediciones retroactivas.`;
+    const auditEntry = {
+        accion: 'DECLARACION_F29',
+        periodo: periodoNorm,
+        usuario: cleanUser,
+        fecha: ahora,
+        folioSii: cleanFolio,
+        motivo: cleanMotivo
+    };
+    return {
+        success: true,
+        value: {
+            periodo: periodoNorm,
+            estado: PERIOD_STATE_DECLARED,
+            declaradoPor: cleanUser,
+            declaradoEn: ahora,
+            folioSii: cleanFolio,
+            remanenteSiguiente: Math.max(0, Math.round(Number(remanenteSiguiente) || 0)),
+            remanenteSiguienteUtm: Math.max(0, Number(remanenteSiguienteUtm) || 0),
+            ultimoMotivo: cleanMotivo,
+            auditEntry
+        }
+    };
 }
 
 function buildPeriodClosePatch({ periodo, usuario, motivo = '' } = {}) {
@@ -139,10 +176,12 @@ function sanitizeClientF29List(records = []) {
 module.exports = {
     PERIOD_STATE_OPEN,
     PERIOD_STATE_CLOSED,
+    PERIOD_STATE_DECLARED,
     CLIENT_VISIBLE_F29_STATES,
     normalizePeriodState,
     assertPeriodEditable,
     buildPeriodClosePatch,
+    buildPeriodDeclaredPatch,
     buildPeriodReopenPatch,
     sanitizeClientF29Record,
     sanitizeClientF29List

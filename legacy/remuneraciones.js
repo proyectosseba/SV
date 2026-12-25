@@ -2,23 +2,25 @@
  * Módulo de Cálculo de Remuneraciones
  * Contiene la lógica matemática para generar las liquidaciones.
  */
+const taxParameters = require('./taxParametersDomain');
 
 // Función principal que orquesta el cálculo para una lista de trabajadores
 function procesarNomina(trabajadores, variables, parametrosLegales, indicadores) {
     const liquidaciones = [];
+    const normalizedParams = taxParameters.normalizeLegalParameters(parametrosLegales, parametrosLegales && parametrosLegales.anio);
 
-    // Parsear parámetros unificados
+    // Parsear parámetros unificados (con respaldo determinista Art. 43 LIR)
     const param = {
         uf: Number(indicadores?.uf || 0),
         utm: Number(indicadores?.utm || 0),
         sueldo_minimo: 500000, // Fijo por ahora, podría moverse a param legal
-        tope_afp_uf: Number(parametrosLegales?.topeImponibleUF || 84.3),
-        tope_seg_cesantia_uf: Number(parametrosLegales?.topeImponibleUF ? parametrosLegales.topeImponibleUF * 1.5 : 126.6), // Estimación si no viene (usualmente 1.5x)
-        afp_rates: parametrosLegales?.tasasAFP || {},
-        tasa_salud: Number(parametrosLegales?.tasaSalud || 7),
-        cesantia_indefinido: Number(parametrosLegales?.tasaCesantiaIndefinido || 0.6),
-        cesantia_fijo: Number(parametrosLegales?.tasaCesantiaPlazoFijo || 3), // Empleador usualmente, trabajador 0
-        tabla_impuesto: parametrosLegales?.tablaImpuestoUnico || []
+        tope_afp_uf: Number(normalizedParams.topeImponibleUF || 90.0),
+        tope_seg_cesantia_uf: Number(normalizedParams.topeImponibleUF ? normalizedParams.topeImponibleUF * 1.5 : 135.0),
+        afp_rates: normalizedParams.tasasAFP || {},
+        tasa_salud: Number(normalizedParams.tasaSalud || 7),
+        cesantia_indefinido: Number(normalizedParams.tasaCesantiaIndefinido || 0.6),
+        cesantia_fijo: Number(normalizedParams.tasaCesantiaPlazoFijo || 3),
+        tabla_impuesto: normalizedParams.tablaImpuestoUnico
     };
 
     trabajadores.forEach(trabajador => {
@@ -141,25 +143,10 @@ function calcularLiquidacion(trabajador, variable, param) {
     };
 }
 
-// Cálculo de Impuesto Único usando la tabla dinámica guardada en Firestore
+// Cálculo de Impuesto Único usando la fuente única Art. 43 LIR (con fallback determinista)
 function calcularImpuestoUnicoDinamico(baseTributable, utm, tabla) {
-    if (!tabla || tabla.length === 0) return 0; // Fallback
-    
-    // Base en UTM
-    const baseUTM = baseTributable / utm;
-    let impuestoFinal = 0;
-
-    for (let tramo of tabla) {
-        // Encontrar el tramo correcto (hastaUTM = 99999 si es 'en adelante')
-        const hasta = tramo.hastaUTM || 99999;
-        if (baseUTM > tramo.desdeUTM && baseUTM <= hasta) {
-            impuestoFinal = (baseTributable * tramo.factor) - (tramo.rebajaUTM * utm);
-            break;
-        }
-    }
-    
-    return impuestoFinal > 0 ? Math.round(impuestoFinal) : 0;
+    return taxParameters.calculateImpuestoUnico(baseTributable, utm, tabla);
 }
 
-module.exports = { procesarNomina };
+module.exports = { procesarNomina, calcularImpuestoUnicoDinamico };
 
