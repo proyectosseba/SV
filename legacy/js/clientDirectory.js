@@ -320,9 +320,13 @@
             }
 
             if (estadoFilter && estadoFilter !== 'todos') {
-                const matchesOp = health.operationalStatus.code === estadoFilter;
-                const matchesGeneral = health.general.code === estadoFilter;
-                if (!matchesOp && !matchesGeneral) return false;
+                if (estadoFilter === 'activos_y_pendientes') {
+                    if (health.operationalStatus.code === 'suspendido') return false;
+                } else {
+                    const matchesOp = health.operationalStatus.code === estadoFilter;
+                    const matchesGeneral = health.general.code === estadoFilter;
+                    if (!matchesOp && !matchesGeneral) return false;
+                }
             }
 
             if (moduleFilter && ['tesoreria', 'impuestos', 'remuneraciones'].includes(moduleFilter)) {
@@ -402,7 +406,17 @@
                     error: 'Estado de cliente inválido. Valores permitidos: activo, pendiente_carpeta o suspendido.'
                 };
             }
-            patch.estado = rawEstado === 'pendiente_revision' ? 'pendiente_carpeta' : rawEstado;
+            const normalizedEstado = rawEstado === 'pendiente_revision' ? 'pendiente_carpeta' : rawEstado;
+            patch.estado = normalizedEstado;
+            if (normalizedEstado === 'suspendido') {
+                patch.fechaBaja = new Date().toISOString();
+            } else if (normalizedEstado === 'activo') {
+                patch.reactivadoEn = new Date().toISOString();
+            }
+        }
+
+        if (body.motivoBaja !== undefined) {
+            patch.motivoBaja = String(body.motivoBaja || '').trim().slice(0, 200);
         }
 
         if (Object.keys(patch).length === 0) {
@@ -411,6 +425,40 @@
 
         patch.actualizadoEn = new Date().toISOString();
         return { valid: true, value: patch };
+    }
+
+    /**
+     * Resume conteos operativos del directorio (activos, pendientes de carpeta y suspendidos).
+     */
+    function summarizeDirectoryCounts(clientes) {
+        const list = Array.isArray(clientes) ? clientes : [];
+        const counts = { total: list.length, activos: 0, pendientesCarpeta: 0, suspendidos: 0 };
+        for (const c of list) {
+            const op = normalizeClientOperationalStatus(c);
+            if (op.code === 'suspendido') counts.suspendidos += 1;
+            else if (op.code === 'pendiente_carpeta') counts.pendientesCarpeta += 1;
+            else counts.activos += 1;
+        }
+        return counts;
+    }
+
+    /**
+     * Determina si un cliente puede eliminarse definitivamente como registro de prueba
+     * sin comprometer integridad contable ni respaldos documentales.
+     */
+    function evaluateClientDeletionEligibility({ documentos = 0, facturas = 0, asientos = 0 } = {}) {
+        const docsCount = Math.max(0, Number(documentos) || 0);
+        const invCount = Math.max(0, Number(facturas) || 0);
+        const asCount = Math.max(0, Number(asientos) || 0);
+        if (docsCount > 0 || invCount > 0 || asCount > 0) {
+            return {
+                allowed: false,
+                status: 409,
+                code: 'CLIENT_HAS_HISTORY',
+                error: 'Este cliente tiene historial documental o contable. Usa "Dar de baja" (estado Suspendido) para conservar contratos y respaldos en Drive.'
+            };
+        }
+        return { allowed: true };
     }
 
     return {
@@ -427,6 +475,8 @@
         normalizeClientOperationalStatus,
         evaluateClientHealth,
         filterDirectoryClients,
+        summarizeDirectoryCounts,
+        evaluateClientDeletionEligibility,
         validateClientUpdatePayload
     };
 }));

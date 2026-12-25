@@ -191,3 +191,57 @@ test('6. describeRutBadge: DV observado usa tono discreto con tooltip técnico y
     assert.equal(okBadge.tone, 'subtle_ok');
     assert.equal(okBadge.status, 'valido');
 });
+
+test('7. Ciclo de vida (baja no destructiva, reactivación, conteos y eliminación restringida de prueba)', () => {
+    // 7a. Dar de baja genera fechaBaja y guarda motivoBaja
+    const suspendPatch = dir.validateClientUpdatePayload({
+        estado: 'suspendido',
+        motivoBaja: 'Término de contrato'
+    });
+    assert.equal(suspendPatch.valid, true);
+    assert.equal(suspendPatch.value.estado, 'suspendido');
+    assert.equal(suspendPatch.value.motivoBaja, 'Término de contrato');
+    assert.ok(suspendPatch.value.fechaBaja);
+
+    // 7b. Reactivar genera reactivadoEn
+    const reactivatePatch = dir.validateClientUpdatePayload({ estado: 'activo', motivoBaja: '' });
+    assert.equal(reactivatePatch.valid, true);
+    assert.equal(reactivatePatch.value.estado, 'activo');
+    assert.ok(reactivatePatch.value.reactivadoEn);
+
+    // 7c. Conteos y filtro activos_y_pendientes
+    const roster = [
+        { id: '1', rut: '76.111.111-1', estado: 'activo' },
+        { id: '2', rut: '76.222.222-2', estado: 'pendiente_carpeta' },
+        { id: '3', rut: '76.333.333-3', estado: 'suspendido' }
+    ];
+    assert.deepEqual(dir.summarizeDirectoryCounts(roster), {
+        total: 3,
+        activos: 1,
+        pendientesCarpeta: 1,
+        suspendidos: 1
+    });
+    assert.equal(dir.filterDirectoryClients(roster, { estado: 'activos_y_pendientes' }).length, 2);
+    assert.equal(dir.filterDirectoryClients(roster, { estado: 'suspendido' }).length, 1);
+
+    // 7d. Eliminación definitiva solo permitida si NO hay documentos, facturas ni asientos
+    assert.equal(dir.evaluateClientDeletionEligibility({ documentos: 0, facturas: 0, asientos: 0 }).allowed, true);
+    const blocked = dir.evaluateClientDeletionEligibility({ documentos: 1, facturas: 0, asientos: 0 });
+    assert.equal(blocked.allowed, false);
+    assert.equal(blocked.status, 409);
+    assert.equal(blocked.code, 'CLIENT_HAS_HISTORY');
+
+    // 7e. Contrato estático UI + backend (sin confusión Activar vs Estado operativo)
+    const serverSrc = fs.readFileSync(path.join(__dirname, 'server.js'), 'utf8');
+    const adminHtml = fs.readFileSync(path.join(__dirname, 'admin.html'), 'utf8');
+    const adminJs = fs.readFileSync(path.join(__dirname, 'js/admin.js'), 'utf8');
+
+    assert.ok(serverSrc.includes("app.delete('/api/admin/clientes/:clienteId'"));
+    assert.ok(adminHtml.includes('id="modal-client-lifecycle"'));
+    assert.ok(adminHtml.includes('id="btn-detail-lifecycle-toggle"'));
+    assert.ok(adminHtml.includes('Eliminar registro de prueba'));
+    assert.ok(adminJs.includes("'✓ Seleccionado'"));
+    assert.ok(adminJs.includes("'Seleccionar'"));
+    assert.ok(adminJs.includes("'En uso'"));
+    assert.ok(adminJs.includes('openClientLifecycleModal'));
+});

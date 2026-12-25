@@ -2026,6 +2026,64 @@ app.patch('/api/admin/clientes/:clienteId', async (req, res) => {
     }
 });
 
+// DELETE /api/admin/clientes/:clienteId — eliminación definitiva SOLO para registros de prueba sin historial (nunca borra archivos en Drive)
+app.delete('/api/admin/clientes/:clienteId', async (req, res) => {
+    try {
+        if (!req.isAdmin) {
+            return res.status(403).json({ success: false, code: 'ACCESS_DENIED', error: 'Solo el contador puede eliminar registros de prueba.' });
+        }
+        if (!db) {
+            return res.status(503).json({ success: false, code: 'SERVICE_UNAVAILABLE', error: 'El servicio de datos no está disponible temporalmente.' });
+        }
+
+        const client = await findClientByIdentifier(req.params.clienteId);
+        if (!client) {
+            return res.status(404).json({ success: false, code: 'CLIENT_NOT_FOUND', error: 'Cliente no encontrado.' });
+        }
+
+        const confirmRut = (req.body && req.body.confirmRut) || (req.query && req.query.confirmRut) || '';
+        if (!clientDirectory.isSameClientRut(confirmRut, client.id)) {
+            return res.status(400).json({
+                success: false,
+                code: 'CONFIRM_RUT_REQUIRED',
+                error: 'Debes confirmar el RUT exacto del cliente de prueba para eliminarlo.'
+            });
+        }
+
+        const [docsSnap, facturasSnap, asientosSnap] = await Promise.all([
+            db.collection(`clientes/${client.id}/documentos`).limit(1).get(),
+            db.collection(`clientes/${client.id}/facturas`).limit(1).get(),
+            db.collection(`clientes/${client.id}/asientos`).limit(1).get()
+        ]);
+
+        const eligibility = clientDirectory.evaluateClientDeletionEligibility({
+            documentos: docsSnap.size,
+            facturas: facturasSnap.size,
+            asientos: asientosSnap.size
+        });
+        if (!eligibility.allowed) {
+            return res.status(eligibility.status).json({
+                success: false,
+                code: eligibility.code,
+                error: eligibility.error
+            });
+        }
+
+        await db.collection('clientes').doc(client.id).delete();
+        console.info(`[clientLifecycle] action=delete_test_record actor=uid:${(req.authUser && req.authUser.uid) || 'admin'} clienteId=${client.id} driveDeleted=false`);
+
+        return res.json({
+            success: true,
+            clienteId: client.id,
+            driveDeleted: false,
+            message: 'Registro de prueba eliminado del directorio. No se modificó ningún archivo en Google Drive.'
+        });
+    } catch (error) {
+        console.error('Error eliminando registro de prueba:', errorSanitizer.sanitizeForLog(error));
+        return res.status(500).json({ success: false, error: 'No se pudo eliminar el registro de prueba en este momento.' });
+    }
+});
+
 // PATCH /api/admin/clientes/:clienteId/regimen — actualiza régimen tributario del cliente (PRO_PYME_GENERAL | SEGUNDA_CATEGORIA_HONORARIOS)
 app.patch('/api/admin/clientes/:clienteId/regimen', async (req, res) => {
     try {

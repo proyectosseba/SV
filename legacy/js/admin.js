@@ -604,7 +604,12 @@ function renderClientesTable(filter) {
         : [...window.clientesData];
 
     if (countEl) {
-        countEl.textContent = `Mostrando ${clientesToShow.length} de ${totalClients} clientes`;
+        if (dirHelper && typeof dirHelper.summarizeDirectoryCounts === 'function') {
+            const summary = dirHelper.summarizeDirectoryCounts(window.clientesData);
+            countEl.textContent = `Mostrando ${clientesToShow.length} de ${summary.total} clientes · Activos: ${summary.activos} · Pendientes: ${summary.pendientesCarpeta} · Suspendidos: ${summary.suspendidos}`;
+        } else {
+            countEl.textContent = `Mostrando ${clientesToShow.length} de ${totalClients} clientes`;
+        }
     }
 
     if (clientesToShow.length === 0) {
@@ -612,12 +617,15 @@ function renderClientesTable(filter) {
         return;
     }
 
-    // Ordenar: cliente activo o clientes con alertas/pendientes visibles arriba
+    // Ordenar: activos/pendientes con alertas arriba, suspendidos al final
     clientesToShow.sort((a, b) => {
         const aRut = a.rut || a.RUT_EMPRESA || a.rut_empresa || a.id || '';
         const bRut = b.rut || b.RUT_EMPRESA || b.rut_empresa || b.id || '';
-        const aHealth = dirHelper ? dirHelper.evaluateClientHealth(a) : { totalAlertas: 0 };
-        const bHealth = dirHelper ? dirHelper.evaluateClientHealth(b) : { totalAlertas: 0 };
+        const aHealth = dirHelper ? dirHelper.evaluateClientHealth(a) : { totalAlertas: 0, operationalStatus: { code: 'activo' } };
+        const bHealth = dirHelper ? dirHelper.evaluateClientHealth(b) : { totalAlertas: 0, operationalStatus: { code: 'activo' } };
+        const aSuspended = aHealth.operationalStatus && aHealth.operationalStatus.code === 'suspendido';
+        const bSuspended = bHealth.operationalStatus && bHealth.operationalStatus.code === 'suspendido';
+        if (aSuspended !== bSuspended) return aSuspended ? 1 : -1;
         if (bHealth.totalAlertas !== aHealth.totalAlertas) {
             return bHealth.totalAlertas - aHealth.totalAlertas;
         }
@@ -634,14 +642,9 @@ function renderClientesTable(filter) {
             ? dirHelper.validateRutDv(clienteRutRaw)
             : { valid: Boolean(clienteRutRaw), status: clienteRutRaw ? 'valido' : 'pendiente', formatted: String(clienteRutRaw || '').trim(), normalized: String(clienteRutRaw || '').trim() };
         const clienteRut = rutCheck.formatted || String(clienteRutRaw || '').trim();
-        const isActiveRow = dirHelper
+        const isSelectedRow = dirHelper
             ? dirHelper.isSameClientRut(activeRut, clienteRut)
             : Boolean(activeRut && clienteRut && activeRut === clienteRut);
-
-        if (isActiveRow) {
-            tr.classList.add('sv-active-client-row');
-            tr.style.cssText = 'background:rgba(124,58,237,0.12);box-shadow:inset 3px 0 0 #8b5cf6;';
-        }
 
         const health = dirHelper
             ? dirHelper.evaluateClientHealth(cliente)
@@ -651,6 +654,14 @@ function renderClientesTable(filter) {
                 general: { code: 'pendiente_carga', label: 'Sin datos / Pendiente carga', detail: 'Sin movimientos ni cierre aprobado', tone: 'neutral' },
                 modules: []
             };
+        const isSuspendedRow = health.operationalStatus.code === 'suspendido';
+
+        if (isSelectedRow) {
+            tr.classList.add('sv-active-client-row');
+            tr.style.cssText = `background:rgba(124,58,237,0.12);box-shadow:inset 3px 0 0 #8b5cf6;${isSuspendedRow ? 'opacity:0.82;' : ''}`;
+        } else if (isSuspendedRow) {
+            tr.style.cssText = 'opacity:0.75;background:rgba(248,113,113,0.03);';
+        }
 
         const clienteNombre = cliente.razonSocial || cliente.razon_social || cliente.nombre || cliente.NOMBRE_EMPRESA || cliente.nombre_empresa || '';
         const contacto = cliente.nombreContacto || cliente.nombre_contacto || cliente.contacto || cliente.CONTACTO || '';
@@ -667,12 +678,13 @@ function renderClientesTable(filter) {
         rutText.textContent = clienteRut || 'RUT pendiente';
         rutRow.appendChild(rutText);
 
-        if (isActiveRow) {
-            const activePill = document.createElement('span');
-            activePill.className = 'badge';
-            activePill.style.cssText = 'font-size:10px;padding:2px 7px;background:rgba(139,92,246,0.28);color:#ede9fe;border:1px solid rgba(167,139,250,0.65);';
-            activePill.textContent = 'Activo';
-            rutRow.appendChild(activePill);
+        if (isSelectedRow) {
+            const selectedPill = document.createElement('span');
+            selectedPill.className = 'badge';
+            selectedPill.style.cssText = 'font-size:10px;padding:2px 7px;background:rgba(139,92,246,0.28);color:#ede9fe;border:1px solid rgba(167,139,250,0.65);';
+            selectedPill.textContent = 'En uso';
+            selectedPill.title = 'Cliente actualmente seleccionado en el contexto superior.';
+            rutRow.appendChild(selectedPill);
         }
 
         const dvMeta = dirHelper && typeof dirHelper.describeRutBadge === 'function'
@@ -744,23 +756,25 @@ function renderClientesTable(filter) {
         });
         modulesCell.appendChild(modulesContainer);
 
-        // 5. Columna Acciones (Activar / ✓ Activo, Editar, Ver Detalle)
+        // 5. Columna Acciones (Seleccionar / ✓ Seleccionado, Editar, Ver Detalle)
         const actionCell = document.createElement('td');
         actionCell.style.cssText = 'text-align:right;white-space:nowrap;';
 
-        const activateBtn = document.createElement('button');
-        if (isActiveRow) {
-            activateBtn.className = 'btn-secondary';
-            activateBtn.textContent = '✓ Activo';
-            activateBtn.disabled = true;
-            activateBtn.setAttribute('aria-pressed', 'true');
-            activateBtn.style.cssText = 'font-size:12px;padding:7px 10px;margin-right:6px;background:rgba(139,92,246,0.25);color:#ede9fe;border:1px solid rgba(167,139,250,0.65);cursor:default;opacity:1;';
+        const selectContextBtn = document.createElement('button');
+        if (isSelectedRow) {
+            selectContextBtn.className = 'btn-secondary';
+            selectContextBtn.textContent = '✓ Seleccionado';
+            selectContextBtn.disabled = true;
+            selectContextBtn.setAttribute('aria-pressed', 'true');
+            selectContextBtn.title = 'Este cliente ya está seleccionado en el contexto superior.';
+            selectContextBtn.style.cssText = 'font-size:12px;padding:7px 10px;margin-right:6px;background:rgba(139,92,246,0.25);color:#ede9fe;border:1px solid rgba(167,139,250,0.65);cursor:default;opacity:1;';
         } else {
-            activateBtn.className = 'btn-secondary';
-            activateBtn.textContent = 'Activar';
-            activateBtn.style.cssText = 'font-size:12px;padding:7px 10px;margin-right:6px;';
-            activateBtn.disabled = !clienteRut;
-            activateBtn.addEventListener('click', () => {
+            selectContextBtn.className = 'btn-secondary';
+            selectContextBtn.textContent = 'Seleccionar';
+            selectContextBtn.title = 'Abrir este cliente en el contexto superior de trabajo.';
+            selectContextBtn.style.cssText = 'font-size:12px;padding:7px 10px;margin-right:6px;';
+            selectContextBtn.disabled = !clienteRut;
+            selectContextBtn.addEventListener('click', () => {
                 if (typeof window.handleGlobalTenantSelectChange === 'function') {
                     window.handleGlobalTenantSelectChange(clienteRut);
                 }
@@ -782,7 +796,7 @@ function renderClientesTable(filter) {
         detailButton.title = clienteRut ? '' : 'Completa el RUT para abrir el detalle del cliente.';
         detailButton.addEventListener('click', () => openClientDetail(clienteRut, clienteNombre || 'Desconocido', cliente));
 
-        actionCell.append(activateBtn, editBtn, detailButton);
+        actionCell.append(selectContextBtn, editBtn, detailButton);
 
         tr.append(clienteCell, contactCell, statusCell, modulesCell, actionCell);
         tbody.appendChild(tr);
@@ -826,6 +840,18 @@ window.openEditClientModal = function(cliente) {
     document.getElementById('edit-cli-regimen').value = regimen;
     document.getElementById('edit-cli-estado').value = opStatus.code;
 
+    window.currentEditingClient = cliente;
+    const lifecycleBtn = document.getElementById('btn-edit-lifecycle-action');
+    if (lifecycleBtn) {
+        if (opStatus.code === 'suspendido') {
+            lifecycleBtn.textContent = 'Reactivar cliente';
+            lifecycleBtn.style.cssText = 'padding:7px 14px;font-size:12px;flex-shrink:0;color:#4ade80;border-color:rgba(74,222,128,0.45);background:rgba(74,222,128,0.12);';
+        } else {
+            lifecycleBtn.textContent = 'Dar de baja';
+            lifecycleBtn.style.cssText = 'padding:7px 14px;font-size:12px;flex-shrink:0;color:#fbbf24;border-color:rgba(245,158,11,0.45);background:rgba(245,158,11,0.12);';
+        }
+    }
+
     modal.style.display = 'flex';
 };
 
@@ -833,6 +859,194 @@ window.closeEditClientModal = function() {
     const modal = document.getElementById('modal-edit-client');
     if (modal) modal.style.display = 'none';
 };
+
+window.triggerLifecycleFromEditModal = function() {
+    const cliente = window.currentEditingClient;
+    if (!cliente) return;
+    const opStatus = window.SVClientDirectory
+        ? window.SVClientDirectory.normalizeClientOperationalStatus(cliente)
+        : { code: cliente.estado || 'activo' };
+    const targetState = opStatus.code === 'suspendido' ? 'activo' : 'suspendido';
+    window.closeEditClientModal();
+    window.openClientLifecycleModal(cliente, targetState);
+};
+
+window.triggerLifecycleFromDetail = function() {
+    const cliente = window.currentDetailClient;
+    if (!cliente) return;
+    const opStatus = window.SVClientDirectory
+        ? window.SVClientDirectory.normalizeClientOperationalStatus(cliente)
+        : { code: cliente.estado || 'activo' };
+    const targetState = opStatus.code === 'suspendido' ? 'activo' : 'suspendido';
+    window.openClientLifecycleModal(cliente, targetState);
+};
+
+window.openClientLifecycleModal = function(cliente, targetState) {
+    const modal = document.getElementById('modal-client-lifecycle');
+    if (!modal || !cliente) return;
+    const isSuspend = targetState === 'suspendido';
+    const rut = cliente.rut || cliente.id || '';
+    const nombre = cliente.razonSocial || cliente.nombre || rut;
+
+    document.getElementById('lifecycle-cli-id').value = cliente.id || rut;
+    document.getElementById('lifecycle-target-state').value = isSuspend ? 'suspendido' : 'activo';
+    document.getElementById('lifecycle-cli-label').textContent = `${rut} — ${nombre}`;
+
+    const titleEl = document.getElementById('lifecycle-modal-title');
+    const infoEl = document.getElementById('lifecycle-modal-info');
+    const motivoGroup = document.getElementById('lifecycle-motivo-group');
+    const motivoInput = document.getElementById('lifecycle-motivo-input');
+    const confirmBtn = document.getElementById('btn-confirm-client-lifecycle');
+
+    if (motivoInput) motivoInput.value = isSuspend ? (cliente.motivoBaja || '') : '';
+    if (motivoGroup) motivoGroup.style.display = isSuspend ? 'block' : 'none';
+
+    if (isSuspend) {
+        if (titleEl) titleEl.textContent = 'Dar de baja al cliente';
+        if (infoEl) {
+            infoEl.style.cssText = 'padding:12px;border-radius:8px;font-size:13px;line-height:1.5;margin-bottom:14px;background:rgba(245,158,11,0.10);border:1px solid rgba(245,158,11,0.35);color:#fde68a;';
+            infoEl.textContent = 'El cliente pasará a estado operativo Suspendido. Se conservará todo su historial en Firestore y todos sus archivos en Google Drive (contratos y respaldos tributarios no se borran automáticamente). Podrás reactivarlo en cualquier momento.';
+        }
+        if (confirmBtn) {
+            confirmBtn.textContent = 'Confirmar baja (Suspendido)';
+            confirmBtn.style.cssText = 'padding:8px 16px;border-radius:8px;background:#d97706;color:#fff;';
+        }
+    } else {
+        if (titleEl) titleEl.textContent = 'Reactivar cliente';
+        if (infoEl) {
+            infoEl.style.cssText = 'padding:12px;border-radius:8px;font-size:13px;line-height:1.5;margin-bottom:14px;background:rgba(74,222,128,0.10);border:1px solid rgba(74,222,128,0.35);color:#bbf7d0;';
+            infoEl.textContent = 'El cliente volverá a estado operativo Activo con su historial en Firestore y sus respaldos documentales en Google Drive intactos.';
+        }
+        if (confirmBtn) {
+            confirmBtn.textContent = 'Confirmar reactivación';
+            confirmBtn.style.cssText = 'padding:8px 16px;border-radius:8px;background:#16a34a;color:#fff;';
+        }
+    }
+
+    modal.style.display = 'flex';
+};
+
+window.closeClientLifecycleModal = function() {
+    const modal = document.getElementById('modal-client-lifecycle');
+    if (modal) modal.style.display = 'none';
+};
+
+window.confirmClientLifecycleChange = async function() {
+    const clienteId = document.getElementById('lifecycle-cli-id')?.value || '';
+    const targetState = document.getElementById('lifecycle-target-state')?.value || 'suspendido';
+    const motivoBaja = document.getElementById('lifecycle-motivo-input')?.value.trim() || '';
+    if (!clienteId) return;
+
+    const btn = document.getElementById('btn-confirm-client-lifecycle');
+    const prevText = btn ? btn.textContent : 'Confirmar';
+    if (btn) {
+        btn.disabled = true;
+        btn.textContent = 'Aplicando...';
+    }
+
+    try {
+        const payload = targetState === 'suspendido'
+            ? { estado: 'suspendido', motivoBaja }
+            : { estado: 'activo', motivoBaja: '' };
+
+        const res = await fetch(`${API_BASE_URL}/admin/clientes/${encodeURIComponent(clienteId)}`, {
+            method: 'PATCH',
+            headers: {
+                'Content-Type': 'application/json',
+                ...await adminAuthHeaders()
+            },
+            body: JSON.stringify(payload)
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.success) {
+            alert(safeAdminError(data.error, 'No se pudo actualizar el estado del cliente.', res.status));
+            return;
+        }
+
+        window.closeClientLifecycleModal();
+        await loadClientes();
+
+        // Si estamos viendo el detalle de este mismo cliente, refrescar cabecera inmediatamente
+        if (window.currentDetailClient && window.SVClientDirectory &&
+            window.SVClientDirectory.isSameClientRut(window.currentDetailClient.rut || window.currentDetailClient.id, clienteId) &&
+            data.data) {
+            syncDetailClientLifecycleHeader(data.data);
+        }
+
+        alert(targetState === 'suspendido'
+            ? 'Cliente dado de baja (estado Suspendido). Se conservaron su historial y todos sus archivos en Google Drive.'
+            : 'Cliente reactivado correctamente (estado Activo).');
+    } catch (err) {
+        console.error('Error cambiando ciclo de vida de cliente:', window.SVErrorSanitizer ? window.SVErrorSanitizer.sanitizeForLog(err) : 'lifecycle_error');
+        alert(safeAdminError(err, 'Error de conexión al actualizar el estado del cliente.'));
+    } finally {
+        if (btn) {
+            btn.disabled = false;
+            btn.textContent = prevText;
+        }
+    }
+};
+
+window.deleteTestClientRecord = async function() {
+    const cliente = window.currentEditingClient;
+    if (!cliente) return;
+    const rut = cliente.rut || cliente.id || '';
+    const nombre = cliente.razonSocial || cliente.nombre || rut;
+
+    const typed = prompt(
+        `⚠️ ELIMINAR REGISTRO DE PRUEBA\n\n` +
+        `Esta acción borra únicamente el registro en Firestore de "${nombre}" (${rut}) si NO tiene documentos, facturas ni asientos.\n` +
+        `Nunca elimina archivos en Google Drive.\n\n` +
+        `Escribe el RUT exacto (${rut}) para confirmar:`
+    );
+    if (!typed) return;
+
+    try {
+        const res = await fetch(`${API_BASE_URL}/admin/clientes/${encodeURIComponent(cliente.id || rut)}`, {
+            method: 'DELETE',
+            headers: {
+                'Content-Type': 'application/json',
+                ...await adminAuthHeaders()
+            },
+            body: JSON.stringify({ confirmRut: typed.trim() })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.success) {
+            alert(safeAdminError(data.error, 'No se pudo eliminar el registro de prueba.', res.status));
+            return;
+        }
+
+        window.closeEditClientModal();
+        await loadClientes();
+        alert(data.message || 'Registro de prueba eliminado del directorio.');
+    } catch (err) {
+        console.error('Error eliminando registro de prueba:', window.SVErrorSanitizer ? window.SVErrorSanitizer.sanitizeForLog(err) : 'delete_test_client_error');
+        alert(safeAdminError(err, 'Error de conexión al eliminar el registro de prueba.'));
+    }
+};
+
+function syncDetailClientLifecycleHeader(cliente) {
+    window.currentDetailClient = cliente;
+    const status = document.getElementById('detail-estado');
+    const lifecycleBtn = document.getElementById('btn-detail-lifecycle-toggle');
+    const health = window.SVClientDirectory
+        ? window.SVClientDirectory.evaluateClientHealth(cliente)
+        : { operationalStatus: { code: cliente.estado || 'activo' }, general: { label: 'Sin datos / Pendiente carga', tone: 'neutral' } };
+
+    if (status) {
+        status.textContent = health.general.label;
+        status.style.cssText = `${getDirectoryToneStyle(health.general.tone)}padding:6px 12px;font-size:13px;flex-shrink:0;max-width:100%;white-space:normal;`;
+    }
+    if (lifecycleBtn) {
+        if (health.operationalStatus.code === 'suspendido') {
+            lifecycleBtn.textContent = 'Reactivar';
+            lifecycleBtn.style.cssText = 'padding:6px 12px;font-size:12px;flex-shrink:0;color:#4ade80;border-color:rgba(74,222,128,0.45);background:rgba(74,222,128,0.12);';
+        } else {
+            lifecycleBtn.textContent = 'Dar de baja';
+            lifecycleBtn.style.cssText = 'padding:6px 12px;font-size:12px;flex-shrink:0;color:#fbbf24;border-color:rgba(245,158,11,0.45);background:rgba(245,158,11,0.12);';
+        }
+    }
+}
 
 window.saveEditedClient = async function() {
     const clienteId = document.getElementById('edit-cli-id')?.value || '';
@@ -951,17 +1165,7 @@ async function openClientDetail(rut, nombre, cliente = {}) {
     setDetailValue('detail-fecha-inicio', valueOrFallback(cliente.fechaInicioContrato, cliente.fecha_inicio_contrato));
     setDetailValue('detail-dia-cobro', valueOrFallback(cliente.diaCobro, cliente.dia_cobro));
 
-    const status = document.getElementById('detail-estado');
-    if (status) {
-        if (window.SVClientDirectory) {
-            const health = window.SVClientDirectory.evaluateClientHealth(cliente);
-            status.textContent = health.general.label;
-            status.style.cssText = `${getDirectoryToneStyle(health.general.tone)}padding:6px 12px;font-size:13px;flex-shrink:0;max-width:100%;white-space:normal;`;
-        } else {
-            status.textContent = 'Sin datos / Pendiente carga';
-            status.style.cssText = 'background:rgba(148,163,184,0.16);color:#cbd5e1;padding:6px 12px;font-size:13px;flex-shrink:0;max-width:100%;white-space:normal;';
-        }
-    }
+    syncDetailClientLifecycleHeader({ ...cliente, id: cliente.id || rut, rut: displayRut, razonSocial: displayName });
     switchView('view-client-detail');
     switchClientTab('perfil');
     // await loadClientDashboard(); // Desactivado temporalmente mientras se maqueta
