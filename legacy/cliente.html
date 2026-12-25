@@ -482,7 +482,7 @@
                     <i class="far fa-bell"></i>
                     <span id="client-alerts-badge" style="display: none; position: absolute; top: 0; right: -2px; background: #ef4444; color: white; font-size: 10px; font-weight: 700; min-width: 17px; height: 17px; border-radius: 10px; align-items: center; justify-content: center; padding: 0 4px;">0</span>
                 </button>
-                <div class="connection-status d-none d-md-flex">
+                <div id="client-connection-status" class="connection-status d-none d-md-flex">
                     Sesión de cliente
                 </div>
                 <div class="avatar" aria-label="Perfil de cliente"><i class="fas fa-user" aria-hidden="true"></i></div>
@@ -494,6 +494,7 @@
 
         <!-- Contenido Específico del Módulo -->
         <div class="content-area">
+            <div id="client-operational-banner" role="status" style="display: none; margin-bottom: 18px; padding: 14px 18px; border-radius: 10px; font-size: 13px; line-height: 1.5;"></div>
             
             <!-- VISTA: DASHBOARD -->
             <div id="view-dashboard" class="module-view active" style="display: block;">
@@ -526,8 +527,8 @@
                         <h3 style="display: flex; align-items: center; gap: 10px; margin-top: 0;"><i class="fas fa-file-invoice-dollar" style="color: #e91e63;"></i> Impuestos (F29)</h3>
                         <p style="font-size: 13px; color: #bbb;">Declaraciones almacenadas para tu empresa</p>
                         <div style="display: flex; justify-content: space-between; margin-top: 15px;">
-                            <div><span style="color:#888; font-size: 12px;">F29 registrados</span><br><span id="dash-f29-count" style="font-size: 20px; font-weight: bold; color: white;">Sin datos</span></div>
-                            <div><span style="color:#888; font-size: 12px;">Último período</span><br><span id="dash-f29-latest" style="font-size: 20px; font-weight: bold; color: #4ade80;">Sin datos</span></div>
+                            <div><span style="color:#888; font-size: 12px;">F29 registrados</span><br><span id="dash-f29-count" style="font-size: 20px; font-weight: bold; color: #94a3b8;">Sin datos</span></div>
+                            <div><span style="color:#888; font-size: 12px;">Último período</span><br><span id="dash-f29-latest" style="font-size: 20px; font-weight: bold; color: #94a3b8;">Sin datos</span></div>
                         </div>
                     </div>
 
@@ -536,8 +537,8 @@
                         <h3 style="display: flex; align-items: center; gap: 10px; margin-top: 0;">💰 Tesorería</h3>
                         <p style="font-size: 13px; color: #bbb;">Estado de Conciliación Bancaria</p>
                         <div style="display: flex; justify-content: space-between; margin-top: 15px;">
-                            <div><span style="color:#888; font-size: 12px;">Saldo conciliado</span><br><span id="dash-saldo-conciliado" style="font-size: 20px; font-weight: bold; color: #4ade80;">Sin datos</span></div>
-                            <div><span style="color:#888; font-size: 12px;">Por revisar</span><br><span style="font-size: 20px; font-weight: bold; color: #ffc107;" id="dash-kpi-mvts-pendientes">Sin datos</span></div>
+                            <div><span style="color:#888; font-size: 12px;">Saldo conciliado</span><br><span id="dash-saldo-conciliado" style="font-size: 20px; font-weight: bold; color: #94a3b8;">Sin datos</span></div>
+                            <div><span style="color:#888; font-size: 12px;">Por revisar</span><br><span style="font-size: 20px; font-weight: bold; color: #94a3b8;" id="dash-kpi-mvts-pendientes">Sin datos</span></div>
                         </div>
                     </div>
 
@@ -546,8 +547,8 @@
                         <h3 style="display: flex; align-items: center; gap: 10px; margin-top: 0;"><i class="fas fa-users" style="color: #02ba9c;"></i> Remuneraciones</h3>
                         <p style="font-size: 13px; color: #bbb;">Liquidaciones almacenadas</p>
                         <div style="display: flex; justify-content: space-between; margin-top: 15px;">
-                            <div><span style="color:#888; font-size: 12px;">Liquidaciones</span><br><span id="dash-liquidaciones" style="font-size: 20px; font-weight: bold; color: white;">Sin datos</span></div>
-                            <div><span style="color:#888; font-size: 12px;">Líquido registrado</span><br><span id="dash-sueldos-liquidos" style="font-size: 20px; font-weight: bold; color: white;">Sin datos</span></div>
+                            <div><span style="color:#888; font-size: 12px;">Liquidaciones</span><br><span id="dash-liquidaciones" style="font-size: 20px; font-weight: bold; color: #94a3b8;">Sin datos</span></div>
+                            <div><span style="color:#888; font-size: 12px;">Líquido registrado</span><br><span id="dash-sueldos-liquidos" style="font-size: 20px; font-weight: bold; color: #94a3b8;">Sin datos</span></div>
                         </div>
                     </div>
 
@@ -556,8 +557,8 @@
                         <h3 style="display: flex; align-items: center; gap: 10px; margin-top: 0;">📄 Ventas y Compras</h3>
                         <p style="font-size: 13px; color: #bbb;">Totales de documentos registrados</p>
                         <div style="display: flex; justify-content: space-between; margin-top: 15px;">
-                            <div><span style="color:#888; font-size: 12px;">Ventas (Neto)</span><br><span id="dash-ventas-neto" style="font-size: 20px; font-weight: bold; color: #4ade80;">Sin datos</span></div>
-                            <div><span style="color:#888; font-size: 12px;">Compras (Neto)</span><br><span id="dash-compras-neto" style="font-size: 20px; font-weight: bold; color: #ff6b6b;">Sin datos</span></div>
+                            <div><span style="color:#888; font-size: 12px;">Ventas (Neto)</span><br><span id="dash-ventas-neto" style="font-size: 20px; font-weight: bold; color: #94a3b8;">Sin datos</span></div>
+                            <div><span style="color:#888; font-size: 12px;">Compras (Neto)</span><br><span id="dash-compras-neto" style="font-size: 20px; font-weight: bold; color: #94a3b8;">Sin datos</span></div>
                         </div>
                     </div>
                 </div>
@@ -1053,7 +1054,7 @@
                             </select>
                         </div>
                         <input type="file" id="client-doc-upload" accept=".pdf,.png,.jpg,.jpeg,.csv,.xlsx" style="display: none;" onchange="handleFileSelect(event)">
-                        <button onclick="document.getElementById('client-doc-upload').click()" class="btn-primary" style="padding: 10px 20px; font-size: 16px;">
+                        <button id="btn-select-client-doc" onclick="document.getElementById('client-doc-upload').click()" class="btn-primary" style="padding: 10px 20px; font-size: 16px;">
                             <i class="fas fa-cloud-upload-alt"></i> Seleccionar Archivo
                         </button>
                         <p id="file-name-display" style="margin-top: 15px; color: #aaa; font-size: 14px;">Ningún archivo seleccionado (Max 10MB)</p>
@@ -1344,6 +1345,7 @@
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
     <script src="./js/errorSanitizer.js"></script>
     <script src="./js/tenantContext.js"></script>
+    <script src="./js/clientDirectory.js"></script>
     <script type="module" src="./js/cliente.js"></script>
     
     <!-- Cargar módulos JS -->
@@ -1442,6 +1444,12 @@
                 window.clientRegimenTributario = session.regimenTributario || 'PRO_PYME_GENERAL';
                 if (typeof window.applyClientRegimenVisibility === 'function') {
                     window.applyClientRegimenVisibility(window.clientRegimenTributario);
+                }
+                if (typeof window.applyClientOperationalState === 'function') {
+                    window.applyClientOperationalState({
+                        estadoOperativo: session.estadoOperativo || 'activo',
+                        readOnly: Boolean(session.readOnly)
+                    });
                 }
                 window.clientSessionReady = true;
                 document.dispatchEvent(new Event('client-session-ready'));

@@ -596,7 +596,11 @@ async function persistDteWithAsiento({
 
 function isClientIdentifier(value, clientId, clientData) {
     const identifier = String(value || '').trim();
-    return Boolean(identifier && [clientId, clientData.rut].some(item => String(item || '').trim() === identifier));
+    if (!identifier) return false;
+    return [clientId, clientData && clientData.rut].some((item) => {
+        const candidate = String(item || '').trim();
+        return Boolean(candidate && (candidate === identifier || clientDirectory.isSameClientRut(candidate, identifier)));
+    });
 }
 
 function isAllowedClientApiRequest(req) {
@@ -727,7 +731,22 @@ app.use('/api', async (req, res, next) => {
         req.clientId = clients.docs[0].id;
         req.clientData = clients.docs[0].data();
         if (!isAllowedClientApiRequest(req)) {
-            return res.status(403).json({ success: false, error: 'No tienes permiso para esta operación.' });
+            return res.status(403).json({ success: false, code: 'ACCESS_DENIED', error: 'No tienes permiso para esta operación.' });
+        }
+
+        const portalAccess = clientDirectory.evaluateClientPortalAccess({
+            clientData: { ...req.clientData, id: req.clientId },
+            method: req.method,
+            apiPath
+        });
+        if (!portalAccess.allowed) {
+            return res.status(portalAccess.status).json({
+                success: false,
+                code: portalAccess.code,
+                error: portalAccess.error,
+                readOnly: true,
+                estadoOperativo: portalAccess.operationalStatus.code
+            });
         }
         next();
     } catch (error) {
@@ -742,13 +761,17 @@ app.use('/api', async (req, res, next) => {
 
 app.get('/api/auth/session', (req, res) => {
     const isClient = Boolean(req.clientId && req.clientData);
+    const clientWithId = isClient ? { ...req.clientData, id: req.clientId } : null;
+    const opStatus = clientWithId ? clientDirectory.normalizeClientOperationalStatus(clientWithId) : null;
     res.json({
         role: req.isAdmin ? 'admin' : isClient ? 'client' : 'none',
         clientId: isClient ? req.clientId : null,
         rut: isClient ? (req.clientData.rut || req.clientId) : null,
         regimenTributario: isClient
             ? honorariosDomain.normalizeRegimenTributario(req.clientData.regimenTributario)
-            : null
+            : null,
+        estadoOperativo: opStatus ? opStatus.code : null,
+        readOnly: Boolean(opStatus && opStatus.code === 'suspendido')
     });
 });
 
@@ -1970,13 +1993,21 @@ app.get('/api/cliente/perfil', (req, res) => {
     }
 
     const { authUid, ...profile } = req.clientData;
+    const enriched = {
+        ...profile,
+        id: req.clientId,
+        rut: profile.rut || req.clientId,
+        regimenTributario: honorariosDomain.normalizeRegimenTributario(profile.regimenTributario)
+    };
+    const health = clientDirectory.evaluateClientHealth(enriched);
     res.json({
         success: true,
         data: {
-            ...profile,
-            id: req.clientId,
-            rut: profile.rut || req.clientId,
-            regimenTributario: honorariosDomain.normalizeRegimenTributario(profile.regimenTributario)
+            ...enriched,
+            estadoOperativo: health.operationalStatus.code,
+            estadoOperativoLabel: health.operationalStatus.label,
+            readOnly: health.operationalStatus.code === 'suspendido',
+            estadoGeneralSalud: health.general
         }
     });
 });

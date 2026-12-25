@@ -461,10 +461,49 @@
         return { allowed: true };
     }
 
+    const CLIENT_WRITE_PATHS_BLOCKED_WHEN_SUSPENDED = new Set([
+        '/api/documentos/upload',
+        '/api/cliente/solicitudes',
+        '/api/cliente/guardar-trabajador',
+        '/api/cliente/guardar-variables',
+        '/api/onboarding-tributario',
+        '/api/format-cartola'
+    ]);
+
+    /**
+     * Evalúa si una petición del portal cliente está permitida según su estado operativo.
+     * Política: un cliente `suspendido` mantiene acceso de SOLO LECTURA a su historial y documentos,
+     * bloqueando limpiamente con HTTP 403 cualquier carga o escritura nueva (sin 500 ni pantallas rotas).
+     */
+    function evaluateClientPortalAccess({ clientData, method = 'GET', apiPath = '' } = {}) {
+        const op = normalizeClientOperationalStatus(clientData);
+        const readOnly = op.code === 'suspendido';
+        const cleanMethod = String(method || 'GET').trim().toUpperCase();
+        const cleanPath = String(apiPath || '').split('?')[0].trim();
+
+        if (readOnly && cleanMethod !== 'GET' && cleanMethod !== 'HEAD' && CLIENT_WRITE_PATHS_BLOCKED_WHEN_SUSPENDED.has(cleanPath)) {
+            return {
+                allowed: false,
+                readOnly: true,
+                operationalStatus: op,
+                status: 403,
+                code: 'CLIENT_SUSPENDED_READ_ONLY',
+                error: 'Tu cuenta está en estado Suspendido (solo lectura). Puedes consultar y descargar tus documentos históricos, pero no enviar nuevos archivos ni solicitudes.'
+            };
+        }
+
+        return {
+            allowed: true,
+            readOnly,
+            operationalStatus: op
+        };
+    }
+
     return {
         REGIMEN_PRO_PYME,
         REGIMEN_HONORARIOS,
         ALLOWED_OPERATIONAL_STATES,
+        CLIENT_WRITE_PATHS_BLOCKED_WHEN_SUSPENDED,
         normalizeRutKey,
         formatRut,
         computeRutDv,
@@ -474,6 +513,7 @@
         normalizeRegimen,
         normalizeClientOperationalStatus,
         evaluateClientHealth,
+        evaluateClientPortalAccess,
         filterDirectoryClients,
         summarizeDirectoryCounts,
         evaluateClientDeletionEligibility,

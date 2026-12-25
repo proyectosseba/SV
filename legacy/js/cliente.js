@@ -401,10 +401,81 @@ function formatClientCurrency(value) {
     return new Intl.NumberFormat('es-CL', { style: 'currency', currency: 'CLP', maximumFractionDigits: 0 }).format(Number(value) || 0);
 }
 
-function setClientSummaryValue(id, value) {
+function setClientSummaryValue(id, value, color = null) {
     const element = document.getElementById(id);
-    if (element) element.textContent = value;
+    if (!element) return;
+    element.textContent = value;
+    if (color) {
+        element.style.color = color;
+    } else if (value === 'Sin datos' || value === 'No disponible' || value === 'Cargando...') {
+        element.style.color = '#94a3b8';
+    }
 }
+
+window.clientOperationalState = 'activo';
+window.clientIsReadOnly = false;
+
+window.applyClientOperationalState = function({ estadoOperativo = 'activo', readOnly = false, motivoBaja = '' } = {}) {
+    const code = String(estadoOperativo || 'activo').trim().toLowerCase();
+    const isSuspended = Boolean(readOnly || code === 'suspendido');
+    const isPending = !isSuspended && (code === 'pendiente_carpeta' || code === 'pendiente_revision');
+
+    window.clientOperationalState = isSuspended ? 'suspendido' : (isPending ? 'pendiente_carpeta' : 'activo');
+    window.clientIsReadOnly = isSuspended;
+
+    const statusPill = document.getElementById('client-connection-status');
+    if (statusPill) {
+        if (isSuspended) {
+            statusPill.textContent = 'Cuenta suspendida · Solo lectura';
+            statusPill.style.cssText = 'background:rgba(248,113,113,0.16);color:#fca5a5;border:1px solid rgba(248,113,113,0.45);padding:5px 12px;border-radius:20px;font-size:12px;font-weight:600;';
+        } else if (isPending) {
+            statusPill.textContent = 'Pendiente de carpeta';
+            statusPill.style.cssText = 'background:rgba(245,158,11,0.16);color:#fde68a;border:1px solid rgba(245,158,11,0.45);padding:5px 12px;border-radius:20px;font-size:12px;font-weight:600;';
+        } else {
+            statusPill.textContent = 'Cuenta activa';
+            statusPill.style.cssText = 'background:rgba(148,163,184,0.14);color:#e2e8f0;border:1px solid rgba(148,163,184,0.3);padding:5px 12px;border-radius:20px;font-size:12px;font-weight:600;';
+        }
+    }
+
+    const banner = document.getElementById('client-operational-banner');
+    if (banner) {
+        if (isSuspended) {
+            const motivoSuffix = motivoBaja ? ` Motivo registrado: ${motivoBaja}.` : '';
+            banner.style.cssText = 'display:block;margin-bottom:18px;padding:14px 18px;border-radius:10px;font-size:13px;line-height:1.5;background:rgba(248,113,113,0.10);border:1px solid rgba(248,113,113,0.40);color:#fecaca;';
+            banner.textContent = `Cuenta en estado Suspendido (solo lectura). Puedes consultar y descargar tus documentos históricos y contratos en cualquier momento, pero el envío de nuevos archivos y solicitudes está deshabilitado.${motivoSuffix} Contacta a tu contador para reactivar el servicio.`;
+        } else if (isPending) {
+            banner.style.cssText = 'display:block;margin-bottom:18px;padding:14px 18px;border-radius:10px;font-size:13px;line-height:1.5;background:rgba(245,158,11,0.10);border:1px solid rgba(245,158,11,0.35);color:#fde68a;';
+            banner.textContent = 'Tu carpeta está en estado Pendiente de carpeta. Puedes revisar tu panel y subir documentación base mientras el contador completa tu habilitación.';
+        } else {
+            banner.style.display = 'none';
+            banner.textContent = '';
+        }
+    }
+
+    const writeControlIds = [
+        'btn-select-client-doc',
+        'client-doc-upload',
+        'client-doc-categoria',
+        'btn-upload-doc',
+        'btn-enviar-solicitud',
+        'btn-cli-enviar-trabajador',
+        'btn-cli-enviar-vars'
+    ];
+    writeControlIds.forEach((id) => {
+        const el = document.getElementById(id);
+        if (!el) return;
+        el.disabled = isSuspended;
+        if (isSuspended) {
+            el.title = 'Cuenta en modo solo lectura (suspendida). Contacta a tu contador para reactivar.';
+            el.style.opacity = '0.5';
+            el.style.cursor = 'not-allowed';
+        } else {
+            el.title = '';
+            el.style.opacity = '';
+            el.style.cursor = '';
+        }
+    });
+};
 
 async function loadClientSummary() {
     const summaryIds = [
@@ -433,12 +504,12 @@ async function loadClientSummary() {
         const purchases = amount(data.cantidadCompras, data.totalCompras);
         const payroll = amount(data.cantidadLiquidaciones, data.totalSueldosLiquidos);
 
-        setClientSummaryValue('dash-ventas-neto', sales);
-        setClientSummaryValue('dash-compras-neto', purchases);
-        setClientSummaryValue('dash-sueldos-liquidos', payroll);
-        setClientSummaryValue('dash-liquidaciones', count(data.cantidadLiquidaciones));
-        setClientSummaryValue('dash-f29-count', count(data.cantidadF29));
-        setClientSummaryValue('dash-f29-latest', data.ultimoPeriodoF29 || 'Sin datos');
+        setClientSummaryValue('dash-ventas-neto', sales, Number(data.cantidadVentas) > 0 ? '#4ade80' : '#94a3b8');
+        setClientSummaryValue('dash-compras-neto', purchases, Number(data.cantidadCompras) > 0 ? '#ff6b6b' : '#94a3b8');
+        setClientSummaryValue('dash-sueldos-liquidos', payroll, Number(data.cantidadLiquidaciones) > 0 ? '#ffffff' : '#94a3b8');
+        setClientSummaryValue('dash-liquidaciones', count(data.cantidadLiquidaciones), Number(data.cantidadLiquidaciones) > 0 ? '#ffffff' : '#94a3b8');
+        setClientSummaryValue('dash-f29-count', count(data.cantidadF29), Number(data.cantidadF29) > 0 ? '#ffffff' : '#94a3b8');
+        setClientSummaryValue('dash-f29-latest', data.ultimoPeriodoF29 || 'Sin datos', data.ultimoPeriodoF29 ? '#4ade80' : '#94a3b8');
         setClientSummaryValue('ventas-total-neto', sales);
         setClientSummaryValue('ventas-cantidad', count(data.cantidadVentas));
         setClientSummaryValue('compras-total-neto', purchases);
@@ -1165,6 +1236,13 @@ document.addEventListener('DOMContentLoaded', () => {
             }
 
             const client = data.data;
+            if (typeof window.applyClientOperationalState === 'function') {
+                window.applyClientOperationalState({
+                    estadoOperativo: client.estadoOperativo || client.estado || 'activo',
+                    readOnly: Boolean(client.readOnly || client.estado === 'suspendido'),
+                    motivoBaja: client.motivoBaja || ''
+                });
+            }
             const taxProfile = client.perfilTributario || {};
             const registeredRegime = client.regimenTributario || client.REGIMEN_TRIBUTARIO;
             const onboardingRegime = taxProfile.regimenInferido;
@@ -1935,6 +2013,11 @@ window.descargarPDF = async function(filePath) {
 let currentFileToUpload = null;
 
 window.handleFileSelect = function(event) {
+    if (window.clientIsReadOnly) {
+        alert('Tu cuenta está en estado Suspendido (solo lectura). No es posible subir nuevos documentos.');
+        if (event && event.target) event.target.value = '';
+        return;
+    }
     const file = event.target.files[0];
     const display = document.getElementById('file-name-display');
     const btn = document.getElementById('btn-upload-doc');
@@ -2025,6 +2108,10 @@ function formatClientDocumentError(data, httpStatus, fallback) {
 }
 
 window.uploadClientDocument = async function() {
+    if (window.clientIsReadOnly) {
+        alert('Tu cuenta está en estado Suspendido (solo lectura). No es posible subir nuevos documentos.');
+        return;
+    }
     if (!currentFileToUpload || isClientDocumentUploadInFlight) return;
 
     const btn = document.getElementById('btn-upload-doc');
@@ -2625,7 +2712,7 @@ window.loadClientNotifications = async function() {
         if (countEl) {
             countEl.textContent = noLeidas > 0
                 ? `${noLeidas} notificación(es) sin leer`
-                : 'Todo al día · Sin avisos nuevos';
+                : 'Sin avisos nuevos';
         }
 
         if (!list) return;
