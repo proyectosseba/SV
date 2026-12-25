@@ -41,6 +41,7 @@ const reconciliationEngine = require('./reconciliationEngine.js');
 const clientActivity = require('./clientActivity.js');
 const f29Engine = require('./f29Engine.js');
 const periodLock = require('./periodLock.js');
+const taxParametersDomain = require('./taxParametersDomain.js');
 const cuadraturaEngine = require('./cuadraturaEngine.js');
 const honorariosDomain = require('./honorariosDomain.js');
 const indicadoresEngine = require('./indicadoresEngine.js');
@@ -1395,14 +1396,14 @@ app.post('/api/remuneraciones/preview', async (req, res) => {
 
         // Leer parámetros legales e indicadores económicos (respetando snapshots históricos para períodos pasados)
         const anio = periodo ? periodo.split('-')[0] : new Date().getFullYear().toString();
-        let parametrosLegales = {};
+        let parametrosLegales = taxParametersDomain.getDefaultLegalParameters(anio);
         let indicadores = { uf: 40800, utm: 71500, pendienteConfirmacionManual: false, aviso: null };
         try {
             const [paramDoc, resolvedInd] = await Promise.all([
                 db.collection('parametrosLegales').doc(anio).get(),
                 resolveServerIndicators({ periodo: periodo || null })
             ]);
-            if (paramDoc.exists) parametrosLegales = paramDoc.data();
+            parametrosLegales = taxParametersDomain.normalizeLegalParameters(paramDoc.exists ? paramDoc.data() : null, anio);
             if (resolvedInd && (resolvedInd.uf || resolvedInd.utm)) {
                 indicadores = {
                     ...indicadores,
@@ -1643,8 +1644,11 @@ app.post('/api/remuneraciones/generar-pdf', async (req, res) => {
             res.json({ success: true, urlPDF: null, pdfBase64: pdfBuffer.toString('base64'), filename: safePdfName });
         }
     } catch (e) {
+        if (e && e.status === 423) {
+            return res.status(423).json({ success: false, code: 'PERIOD_LOCKED', error: e.message });
+        }
         console.error('Error generando PDF:', errorSanitizer.sanitizeForLog(e));
-        res.status(500).json({ error: 'No se pudo generar el PDF de liquidación.' });
+        res.status(e && e.status ? e.status : 500).json({ error: e && e.status ? e.message : 'No se pudo generar el PDF de liquidación.' });
     }
 });
 
@@ -2553,12 +2557,14 @@ app.post('/api/admin/f29/calcular', async (req, res) => {
 
         const periodoNormalizado = accounting.normalizePeriodo(periodo);
         const periodoPrevio = f29Engine.previousPeriodo(periodoNormalizado);
+        const [anioPeriodoStr, mesPeriodoStr] = periodoNormalizado.split('-');
 
-        const [facturasSnap, liqSnap, f29ActualSnap, f29PrevioSnap, indicadores, periodoRecord] = await Promise.all([
+        const [facturasSnap, liqSnap, f29ActualSnap, f29PrevioSnap, ejercicioSnap, indicadores, periodoRecord] = await Promise.all([
             db.collection(`clientes/${client.id}/facturas`).get(),
             db.collection(`clientes/${client.id}/liquidaciones`).get(),
             db.collection(`clientes/${client.id}/impuestos`).doc(periodoNormalizado).get(),
             periodoPrevio ? db.collection(`clientes/${client.id}/impuestos`).doc(periodoPrevio).get() : Promise.resolve(null),
+            anioPeriodoStr ? db.collection(`clientes/${client.id}/ejercicios`).doc(anioPeriodoStr).get() : Promise.resolve(null),
             resolveServerIndicators({ periodo: periodoNormalizado }),
             getClientPeriodRecord(client.id, periodoNormalizado)
         ]);
@@ -2567,21 +2573,29 @@ app.post('/api/admin/f29/calcular', async (req, res) => {
         const liquidaciones = liqSnap.docs.map(doc => ({ id: doc.id, ...doc.data() }));
         const f29Previo = f29PrevioSnap && f29PrevioSnap.exists ? f29PrevioSnap.data() : null;
         const f29Guardado = f29ActualSnap.exists ? f29ActualSnap.data() : null;
+        const ejercicioActual = ejercicioSnap && ejercicioSnap.exists ? ejercicioSnap.data() : null;
 
         const utmDetectada = Number(utmActual) || Number(f29Guardado?.utmActual) || Number(indicadores?.utm) || 0;
+        const remAperturaEnero = (mesPeriodoStr === '01' && ejercicioActual)
+            ? Number(ejercicioActual.remanenteCreditoFiscalInicial || 0)
+            : 0;
+        const remAperturaEneroUtm = (mesPeriodoStr === '01' && ejercicioActual)
+            ? Number(ejercicioActual.remanenteInicialUtm || 0)
+            : 0;
         const remanenteSugerido = (remanenteAnterior !== undefined && remanenteAnterior !== null && remanenteAnterior !== '')
             ? Number(remanenteAnterior)
-            : Number(f29Previo?.remanenteSiguiente || f29Guardado?.remanenteAnterior || 0);
+            : Number(f29Previo?.remanenteSiguiente || remAperturaEnero || f29Guardado?.remanenteAnterior || 0);
+        const remanenteUtmSugerido = Number(f29Previo?.remanenteSiguienteUtm || remAperturaEneroUtm || 0);
 
         const calcResult = f29Engine.calculateF29FromRecords({
             periodo: periodoNormalizado,
             cliente: client.data,
             facturas,
             liquidaciones,
-            tasaPPM,
+            tasaPPM: (tasaPPM !== undefined && tasaPPM !== null && tasaPPM !== '') ? tasaPPM : (ejercicioActual?.tasaPPM ?? undefined),
             remanenteAnterior: remanenteSugerido,
-            remanenteAnteriorUtm: Number(f29Previo?.remanenteSiguienteUtm || 0),
-            utmAnterior: Number(utmAnterior) || Number(f29Previo?.utmActual || 0),
+            remanenteAnteriorUtm: remanenteUtmSugerido,
+            utmAnterior: Number(utmAnterior) || Number(f29Previo?.utmActual || (mesPeriodoStr === '01' ? ejercicioActual?.utmApertura : 0) || 0),
             utmActual: utmDetectada,
             factorUsoComun,
             impuestoUnicoManual,
@@ -2602,6 +2616,7 @@ app.post('/api/admin/f29/calcular', async (req, res) => {
             success: true,
             estadoPeriodo: periodLock.normalizePeriodState(periodoRecord?.estado),
             periodoAudit: periodoRecord || null,
+            ejercicioActual: ejercicioActual || null,
             indicadoresEconomicos: {
                 uf: indicadores?.uf || null,
                 utm: indicadores?.utm || null,
@@ -2616,9 +2631,9 @@ app.post('/api/admin/f29/calcular', async (req, res) => {
                 razonSocial: client.data.razonSocial || client.data.nombre || client.id,
                 regimenTributario: client.data.regimenTributario || client.data.REGIMEN_TRIBUTARIO || 'Pro Pyme General (14 D3)',
                 afectoIVA: client.data.afectoIVA !== false,
-                tasaPPMDefault: f29Engine.inferDefaultPpmRate(client.data)
+                tasaPPMDefault: ejercicioActual?.tasaPPM ?? f29Engine.inferDefaultPpmRate(client.data)
             },
-            remanentePrevioSugerido: Number(f29Previo?.remanenteSiguiente || 0),
+            remanentePrevioSugerido: Number(f29Previo?.remanenteSiguiente || remAperturaEnero || 0),
             periodoPrevio,
             calculado: calcResult.value,
             propuestaSii: propuestaEfectiva,
@@ -2653,6 +2668,7 @@ app.post('/api/admin/f29/guardar', async (req, res) => {
             observaciones = '',
             ppmValidado = false,
             remanenteValidado = false,
+            confirmarDiferenciasSii = false,
             notificarCliente = true
         } = req.body || {};
 
@@ -2680,6 +2696,16 @@ app.post('/api/admin/f29/guardar', async (req, res) => {
         }
 
         const contrasteFinal = contrasteSii || f29Engine.contrastWithSiiProposal(calculado, propuestaSii);
+
+        if (['declarado', 'pagado'].includes(normalizedEstado) && contrasteFinal.estadoGlobal === 'CON_DIFERENCIAS') {
+            if (!Boolean(confirmarDiferenciasSii) && !String(observaciones || '').trim()) {
+                return res.status(422).json({
+                    success: false,
+                    code: 'SII_CONTRAST_MISMATCH',
+                    error: `El contraste con la propuesta del SII presenta ${contrasteFinal.diferenciasCount} diferencia(s). Cuadra los códigos o registra una observación explicativa antes de declarar el período.`
+                });
+            }
+        }
 
         const f29Doc = {
             mesAno: periodoNormalizado,
@@ -2726,6 +2752,22 @@ app.post('/api/admin/f29/guardar', async (req, res) => {
                 estado: 'completado',
                 actualizadoEn: FieldValue.serverTimestamp()
             }, { merge: true });
+
+            // Bloquear formalmente el período como DECLARADO para prevenir ediciones retroactivas silenciosas
+            const declaredLock = periodLock.buildPeriodDeclaredPatch({
+                periodo: periodoNormalizado,
+                usuario: f29Doc.actualizadoPor,
+                folioSii: f29Doc.folioSii,
+                remanenteSiguiente: f29Doc.remanenteSiguiente,
+                remanenteSiguienteUtm: f29Doc.remanenteSiguienteUtm,
+                motivo: f29Doc.observaciones || ''
+            });
+            if (declaredLock.success) {
+                const { auditEntry, ...lockPatch } = declaredLock.value;
+                batch.set(db.collection(`clientes/${client.id}/periodos`).doc(periodoNormalizado), lockPatch, { merge: true });
+                const auditRef = db.collection(`clientes/${client.id}/auditoriaPeriodos`).doc();
+                batch.set(auditRef, { id: auditRef.id, ...auditEntry });
+            }
         }
 
         await batch.commit();
@@ -2744,11 +2786,16 @@ app.post('/api/admin/f29/guardar', async (req, res) => {
         res.json({
             success: true,
             data: f29Doc,
+            estadoPeriodo: (normalizedEstado === 'declarado' || normalizedEstado === 'pagado') ? periodLock.PERIOD_STATE_DECLARED : periodLock.PERIOD_STATE_OPEN,
             message: `F29 del período ${periodoNormalizado} guardado en estado "${normalizedEstado}".`
         });
     } catch (error) {
-        console.error('Error guardando F29:', error);
-        res.status(500).json({ success: false, error: error.message });
+        console.error('Error guardando F29:', errorSanitizer.sanitizeForLog(error));
+        res.status(error && error.status ? error.status : 500).json({
+            success: false,
+            code: error && error.status === 423 ? 'PERIOD_LOCKED' : undefined,
+            error: error.message
+        });
     }
 });
 
@@ -3036,6 +3083,251 @@ app.post('/api/admin/periodos/reabrir', async (req, res) => {
     } catch (error) {
         console.error('Error reabriendo período:', error);
         res.status(500).json({ success: false, error: error.message });
+    }
+});
+
+// ==========================================
+// PARÁMETROS LEGALES (REMUNERACIONES / ART. 43 LIR) Y APERTURA DE EJERCICIO ANUAL
+// ==========================================
+
+// GET /api/admin/parametros-legales — retorna parámetros legales y tramos Art. 43 LIR en UTM con respaldo determinista
+app.get('/api/admin/parametros-legales', async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    try {
+        if (!req.isAdmin) {
+            return res.status(403).json({ success: false, error: 'Solo el contador puede consultar parámetros legales.' });
+        }
+        const anio = taxParametersDomain.normalizeYear(req.query.anio);
+        if (!db) {
+            return res.json({
+                success: true,
+                data: taxParametersDomain.getDefaultLegalParameters(anio),
+                seeded: false
+            });
+        }
+
+        const docRef = db.collection('parametrosLegales').doc(String(anio));
+        const snap = await docRef.get();
+        const raw = snap.exists ? snap.data() : null;
+        const normalized = taxParametersDomain.normalizeLegalParameters(raw, anio);
+
+        res.json({
+            success: true,
+            data: normalized,
+            existsInDb: Boolean(snap.exists && raw && Array.isArray(raw.tablaImpuestoUnico) && raw.tablaImpuestoUnico.length >= 2)
+        });
+    } catch (error) {
+        console.error('Error consultando parámetros legales:', errorSanitizer.sanitizeForLog(error));
+        const anioFallback = taxParametersDomain.normalizeYear(req.query.anio);
+        res.json({
+            success: true,
+            data: taxParametersDomain.getDefaultLegalParameters(anioFallback),
+            fallback: true
+        });
+    }
+});
+
+// PUT /api/admin/parametros-legales/:anio — valida y persiste parámetros legales + tabla Impuesto Único Art. 43 LIR
+app.put('/api/admin/parametros-legales/:anio', async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    try {
+        if (!req.isAdmin) {
+            return res.status(403).json({ success: false, error: 'Solo el contador puede actualizar parámetros legales.' });
+        }
+        if (!db) {
+            return res.status(503).json({ success: false, error: 'Firestore no está disponible.' });
+        }
+
+        const validation = taxParametersDomain.validateLegalParametersPayload(req.body || {}, req.params.anio);
+        if (!validation.valid) {
+            return res.status(validation.status || 422).json({ success: false, error: validation.error });
+        }
+
+        const usuario = (req.authUser && req.authUser.email) || 'contador';
+        const record = {
+            ...validation.value,
+            source: 'firestore',
+            actualizadoPor: usuario,
+            actualizadoEn: new Date().toISOString()
+        };
+
+        await db.collection('parametrosLegales').doc(String(record.anio)).set(record, { merge: true });
+        res.json({
+            success: true,
+            data: record,
+            message: `Parámetros legales y tabla Art. 43 LIR para el año ${record.anio} guardados correctamente.`
+        });
+    } catch (error) {
+        console.error('Error guardando parámetros legales:', errorSanitizer.sanitizeForLog(error));
+        res.status(500).json({ success: false, error: 'No se pudieron guardar los parámetros legales.' });
+    }
+});
+
+// GET /api/admin/ejercicios — consulta ejercicios anuales abiertos por cliente y calcula sugerencia de apertura
+app.get('/api/admin/ejercicios', async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    try {
+        if (!req.isAdmin) {
+            return res.status(403).json({ success: false, error: 'Solo el contador puede consultar ejercicios anuales.' });
+        }
+        if (!db) {
+            return res.status(503).json({ success: false, error: 'Firestore no está disponible.' });
+        }
+
+        const { rutCliente, anio } = req.query;
+        if (!rutCliente) {
+            return res.status(400).json({ success: false, error: 'Falta rutCliente.' });
+        }
+        const client = await findClientByIdentifier(rutCliente);
+        if (!client) {
+            return res.status(404).json({ success: false, error: 'Cliente no encontrado.' });
+        }
+
+        const anioDestino = taxParametersDomain.normalizeYear(anio || new Date().getFullYear());
+        const dicPrevio = `${anioDestino - 1}-12`;
+
+        const [ejerciciosSnap, f29DicSnap, paramAnioSnap, indicadores] = await Promise.all([
+            db.collection(`clientes/${client.id}/ejercicios`).get(),
+            db.collection(`clientes/${client.id}/impuestos`).doc(dicPrevio).get(),
+            db.collection('parametrosLegales').doc(String(anioDestino)).get(),
+            resolveServerIndicators({ periodo: `${anioDestino}-01` })
+        ]);
+
+        const ejercicios = ejerciciosSnap.docs
+            .map(doc => ({ id: doc.id, ...doc.data() }))
+            .sort((a, b) => Number(b.anio || b.id) - Number(a.anio || a.id));
+        const existente = ejercicios.find(e => Number(e.anio || e.id) === anioDestino) || null;
+        const f29Dic = f29DicSnap.exists ? f29DicSnap.data() : null;
+        const paramAnioDoc = paramAnioSnap.exists ? paramAnioSnap.data() : null;
+        const vigenciaAnual = taxParametersDomain.evaluateFiscalYearParametersStatus({
+            anioDestino,
+            parametrosLegalesDoc: paramAnioDoc
+        });
+
+        const planPreview = taxParametersDomain.buildFiscalYearOpeningPlan({
+            cliente: { id: client.id, ...client.data },
+            anioDestino,
+            ejercicioExistente: null,
+            f29DiciembrePrevio: f29Dic,
+            parametrosLegalesDoc: paramAnioDoc,
+            utmApertura: Number(indicadores?.utm) || 0,
+            usuario: (req.authUser && req.authUser.email) || 'contador'
+        });
+
+        res.json({
+            success: true,
+            cliente: {
+                id: client.id,
+                rut: client.data.rut || client.id,
+                razonSocial: client.data.razonSocial || client.data.nombre || client.id,
+                regimenTributario: client.data.regimenTributario || 'PRO_PYME_GENERAL'
+            },
+            anioDestino,
+            vigenciaAnual,
+            ejercicioExistente: existente,
+            sugerenciaApertura: planPreview.success ? planPreview.value.record : null,
+            ejercicios
+        });
+    } catch (error) {
+        console.error('Error consultando ejercicios anuales:', errorSanitizer.sanitizeForLog(error));
+        res.status(500).json({ success: false, error: 'No se pudieron consultar los ejercicios anuales.' });
+    }
+});
+
+// POST /api/admin/ejercicios/abrir — abre (o actualiza con auditoría) un año comercial/tributario por cliente
+app.post('/api/admin/ejercicios/abrir', async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    try {
+        if (!req.isAdmin) {
+            return res.status(403).json({ success: false, error: 'Solo el contador puede abrir ejercicios anuales.' });
+        }
+        if (!db) {
+            return res.status(503).json({ success: false, error: 'Firestore no está disponible.' });
+        }
+
+        const {
+            rutCliente,
+            anioDestino,
+            remanenteCreditoFiscalInicial,
+            remanenteInicialUtm,
+            utmApertura,
+            tasaPPM,
+            tasaRetencionHonorarios,
+            regimenTributario,
+            saldosIniciales,
+            forceUpdate = false,
+            confirmarParametrosPorDefecto = false,
+            motivo = ''
+        } = req.body || {};
+
+        if (!rutCliente || !anioDestino) {
+            return res.status(400).json({ success: false, error: 'Se requiere rutCliente y anioDestino.' });
+        }
+        const client = await findClientByIdentifier(rutCliente);
+        if (!client) {
+            return res.status(404).json({ success: false, error: 'Cliente no encontrado.' });
+        }
+
+        const yearNum = Number(anioDestino);
+        const dicPrevio = `${yearNum - 1}-12`;
+        const [ejSnap, f29DicSnap, paramAnioSnap, indicadores] = await Promise.all([
+            db.collection(`clientes/${client.id}/ejercicios`).doc(String(yearNum)).get(),
+            db.collection(`clientes/${client.id}/impuestos`).doc(dicPrevio).get(),
+            db.collection('parametrosLegales').doc(String(yearNum)).get(),
+            resolveServerIndicators({ periodo: `${yearNum}-01` })
+        ]);
+
+        const plan = taxParametersDomain.buildFiscalYearOpeningPlan({
+            cliente: { id: client.id, ...client.data },
+            anioDestino: yearNum,
+            ejercicioExistente: ejSnap.exists ? ejSnap.data() : null,
+            f29DiciembrePrevio: f29DicSnap.exists ? f29DicSnap.data() : null,
+            parametrosLegalesDoc: paramAnioSnap.exists ? paramAnioSnap.data() : null,
+            saldosIniciales,
+            utmApertura: (utmApertura !== undefined && utmApertura !== null && utmApertura !== '') ? utmApertura : (Number(indicadores?.utm) || 0),
+            tasaPPM,
+            tasaRetencionHonorarios,
+            regimenTributario,
+            remanenteCreditoFiscalInicial,
+            remanenteInicialUtm,
+            usuario: (req.authUser && req.authUser.email) || 'contador',
+            forceUpdate: Boolean(forceUpdate),
+            exigirConfirmacionParametros: true,
+            confirmarParametrosPorDefecto: Boolean(confirmarParametrosPorDefecto),
+            motivo
+        });
+
+        if (!plan.success) {
+            return res.status(plan.status || 422).json({
+                success: false,
+                code: plan.code,
+                vigenciaAnual: plan.vigenciaAnual || null,
+                error: plan.error
+            });
+        }
+
+        const { record, vigenciaAnual, auditEntry } = plan.value;
+        const batch = db.batch();
+        batch.set(db.collection(`clientes/${client.id}/ejercicios`).doc(String(record.anio)), record, { merge: true });
+        batch.set(db.collection('clientes').doc(client.id), {
+            tasaPPM: record.tasaPPM,
+            ultimoEjercicioAbierto: record.anio,
+            actualizadoEn: record.actualizadoEn
+        }, { merge: true });
+        const auditRef = db.collection(`clientes/${client.id}/auditoriaPeriodos`).doc();
+        batch.set(auditRef, { id: auditRef.id, ...auditEntry });
+        await batch.commit();
+
+        res.json({
+            success: true,
+            data: record,
+            vigenciaAnual,
+            auditoria: auditEntry,
+            message: `Ejercicio comercial ${record.anio} (AT ${record.anioTributario}) abierto correctamente para ${client.data.razonSocial || client.id}.`
+        });
+    } catch (error) {
+        console.error('Error abriendo ejercicio anual:', errorSanitizer.sanitizeForLog(error));
+        res.status(500).json({ success: false, error: 'No se pudo abrir el ejercicio anual.' });
     }
 });
 

@@ -2619,16 +2619,17 @@
 
                 <div class="module-card" style="margin-top: 20px;">
                     <h3 style="margin-top: 0; border-bottom: 1px solid rgba(255,255,255,0.1); padding-bottom: 10px;">Parámetros Legales (Remuneraciones)</h3>
-                    <div style="display: flex; gap: 10px; align-items: center; margin-top: 15px; margin-bottom: 20px;">
-                        <label style="color: #aaa; font-size: 14px;">Ao Comercial:</label>
+                    <div style="display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-top: 15px; margin-bottom: 20px;">
+                        <label for="config-anio" style="color: #aaa; font-size: 14px;">Año Comercial:</label>
                         <select id="config-anio" class="form-input" style="padding: 8px; width: 120px;" onchange="loadParametrosLegales()">
+                            <option value="2027">2027</option>
                             <option value="2026" selected>2026</option>
                             <option value="2025">2025</option>
                             <option value="2024">2024</option>
                         </select>
-                        <div style="margin-left: auto; display: flex; gap: 10px;">
-                            <button id="btn-edit-params" class="btn-secondary" onclick="unlockParametrosLegales()" style="padding: 8px 16px;">Editar Parámetros</button>
-                            <button id="btn-save-params" class="btn-primary" onclick="saveParametrosLegales()" style="padding: 8px 16px; display: none;">Guardar Parámetros</button>
+                        <div style="margin-left: auto; display: flex; gap: 10px; flex-wrap: wrap;">
+                            <button type="button" id="btn-edit-params" class="btn-secondary" onclick="unlockParametrosLegales()" style="padding: 8px 16px;">Editar Parámetros</button>
+                            <button type="button" id="btn-save-params" class="btn-primary" onclick="saveParametrosLegales()" style="padding: 8px 16px; display: none;">Guardar Parámetros</button>
                         </div>
                     </div>
 
@@ -2659,15 +2660,15 @@
                         </div>
                     </div>
 
-                    <div style="display: flex; justify-content: space-between; align-items: flex-end; margin-top: 30px; margin-bottom: 5px;">
+                    <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin-top: 30px; margin-bottom: 5px;">
                         <h4 style="color: #4ade80; margin: 0;">Tabla de Impuesto Único de Segunda Categoría</h4>
-                        <span style="font-size: 11px; color: #4ade80; background: rgba(74,222,128,0.1); padding: 4px 8px; border-radius: 4px; border: 1px solid rgba(74,222,128,0.2);">
-                            <i class="fas fa-check-circle"></i> Valores verificados — Junio/Julio 2026
+                        <span id="impuesto-unico-vigencia-badge" style="font-size: 11px; color: #4ade80; background: rgba(74,222,128,0.1); padding: 4px 10px; border-radius: 4px; border: 1px solid rgba(74,222,128,0.2); white-space: nowrap;">
+                            <i class="fas fa-check-circle"></i> Art. 43 LIR · Año 2026 (Tramos legales en UTM)
                         </span>
                     </div>
-                    <p style="font-size: 12px; color: #aaa;">Estos tramos en UTM son <b>fijos por ley (Art. 43 LIR)</b> y no requieren edición mensual (la UTM se actualiza sola vía API). Solo debes modificarlos si el SII anuncia oficialmente una reforma a la estructura del Impuesto Único.</p>
-                    <div style="background: rgba(0,0,0,0.3); border: 1px solid var(--color-glass-border); border-radius: 8px; padding: 15px; overflow-x: auto;">
-                        <table class="editable-table" style="width: 100%; min-width: 600px; text-align: left;">
+                    <p style="font-size: 12px; color: #aaa;">Estos tramos en UTM son <b>fijos por ley (Art. 43 LIR)</b> y se comparten entre el cálculo de Remuneraciones y el Cód. 48 del F29 (la UTM se actualiza vía API). Solo debes modificarlos si el SII anuncia oficialmente una reforma.</p>
+                    <div style="background: rgba(0,0,0,0.3); border: 1px solid var(--color-glass-border); border-radius: 8px; padding: 15px; overflow-x: auto; max-width: 100%;">
+                        <table class="editable-table" style="width: 100%; min-width: 580px; text-align: left;">
                             <thead>
                                 <tr>
                                     <th>Desde (UTM)</th>
@@ -2678,10 +2679,122 @@
                                 </tr>
                             </thead>
                             <tbody id="table-impuesto-body">
-                                <!-- Filas generadas por JS -->
+                                <!-- Filas generadas por JS desde SVTaxParameters / API -->
                             </tbody>
                         </table>
-                        <button id="btn-add-tramo" class="btn-secondary" onclick="addTramoImpuesto()" style="margin-top: 15px; padding: 6px 12px; font-size: 12px; display: none;">+ Agregar Tramo</button>
+                        <div style="display: flex; gap: 10px; flex-wrap: wrap; margin-top: 12px;">
+                            <button type="button" id="btn-add-tramo" class="btn-secondary" onclick="addTramoImpuesto()" style="padding: 6px 12px; font-size: 12px; display: none;">+ Agregar Tramo</button>
+                            <button type="button" id="btn-reset-tramos" class="btn-secondary" onclick="resetTramosImpuestoArt43()" style="padding: 6px 12px; font-size: 12px; display: none; border-color: rgba(96,165,250,0.4); color: #93c5fd;">Restaurar Art. 43 LIR</button>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- SECCIÓN APERTURA DE EJERCICIO / AÑO TRIBUTARIO POR CLIENTE -->
+                <div class="module-card" id="card-apertura-ejercicio" style="margin-top: 24px;">
+                    <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; border-bottom: 1px solid rgba(255,255,255,0.1); padding-bottom: 10px;">
+                        <div>
+                            <h3 style="margin: 0;">Apertura de Año Comercial / Ejercicio Tributario</h3>
+                            <p style="margin: 4px 0 0 0; font-size: 12px; color: #aaa;">Arrastra remanente de crédito fiscal (Cód. 77 dic.), saldos iniciales y tasas vigentes (PPM / Honorarios / UTM) de forma aislada por RUT.</p>
+                        </div>
+                        <span id="ej-status-badge" class="badge" style="background: rgba(148,163,184,0.16); color: #cbd5e1;">Sin consultar</span>
+                    </div>
+
+                    <div class="f29-compact-bar">
+                        <div>
+                            <label for="ej-cliente-select" style="color: #aaa; font-size: 12px; display: block; margin-bottom: 4px;">Cliente (RUT)</label>
+                            <select id="ej-cliente-select" class="form-input" style="width: 100%; height: 38px; padding: 0 10px;" onchange="loadEjerciciosAnualesAdmin()">
+                                <option value="">Seleccione un cliente...</option>
+                            </select>
+                        </div>
+                        <div>
+                            <label for="ej-anio-select" style="color: #aaa; font-size: 12px; display: block; margin-bottom: 4px;">Año Comercial Destino</label>
+                            <select id="ej-anio-select" class="form-input" style="width: 100%; height: 38px; padding: 0 10px;" onchange="loadEjerciciosAnualesAdmin()">
+                                <option value="2028">2028 (AT 2029)</option>
+                                <option value="2027" selected>2027 (AT 2028)</option>
+                                <option value="2026">2026 (AT 2027)</option>
+                                <option value="2025">2025 (AT 2026)</option>
+                            </select>
+                        </div>
+                        <button type="button" class="btn-secondary" style="height: 38px; padding: 0 14px; white-space: nowrap;" onclick="loadEjerciciosAnualesAdmin()">
+                            <i class="fas fa-sync-alt"></i> Cargar Sugerencia
+                        </button>
+                    </div>
+
+                    <!-- Banner de verificación explícita de vigencia anual y origen de parámetros -->
+                    <div id="ej-vigencia-banner" style="padding: 12px 14px; border-radius: 8px; background: rgba(245, 158, 11, 0.10); border: 1px solid rgba(245, 158, 11, 0.35); color: #fde68a; font-size: 12px; display: flex; flex-direction: column; gap: 8px; min-width: 0; max-width: 100%; box-sizing: border-box;">
+                        <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 10px 18px;">
+                            <span><strong>Año destino:</strong> <span id="ej-vigencia-anio">2027 (AT 2028)</span></span>
+                            <span><strong>Retención Hon. (Ley 21.133):</strong> <span id="ej-vigencia-retencion">16.00%</span></span>
+                            <span><strong>Parámetros legales:</strong> <span id="ej-vigencia-origen">Respaldo/fallback por defecto (sin confirmar en Firestore)</span></span>
+                        </div>
+                        <div id="ej-vigencia-warning-row" style="display: flex; flex-direction: column; gap: 6px; padding-top: 6px; border-top: 1px solid rgba(245, 158, 11, 0.25);">
+                            <div id="ej-vigencia-warning-text" style="color: #fde68a;">Los parámetros legales del año seleccionado aún no están guardados/confirmados en Firestore.</div>
+                            <label style="display: inline-flex; align-items: center; gap: 8px; cursor: pointer; color: #fff; font-weight: 500;">
+                                <input type="checkbox" id="ej-confirm-default-params">
+                                <span id="ej-confirm-default-label">Confirmo abrir el ejercicio usando parámetros legales por defecto (respaldo Art. 43 LIR)</span>
+                            </label>
+                        </div>
+                    </div>
+
+                    <div class="op-modal-grid cols-4">
+                        <div class="op-modal-field">
+                            <label for="ej-remanente-inicial" title="Arrastre automático desde Cód. 77 de diciembre del año anterior">Remanente Cód. 77 Inicial ($)</label>
+                            <input type="number" min="0" id="ej-remanente-inicial" class="form-input" value="0">
+                        </div>
+                        <div class="op-modal-field">
+                            <label for="ej-tasa-ppm" title="Tasa PPM vigente para el nuevo ejercicio (%)">Tasa PPM (%)</label>
+                            <input type="number" step="0.01" min="0" id="ej-tasa-ppm" class="form-input" value="0.25">
+                        </div>
+                        <div class="op-modal-field">
+                            <label for="ej-tasa-honorarios" title="Tasa legal Ley 21.133 para el año comercial destino (%)">Retención Honorarios (%)</label>
+                            <input type="number" step="0.01" min="0" id="ej-tasa-honorarios" class="form-input" value="16.00">
+                        </div>
+                        <div class="op-modal-field">
+                            <label for="ej-utm-apertura" title="Valor UTM de apertura para conversión de remanente">UTM Apertura ($)</label>
+                            <input type="number" min="0" id="ej-utm-apertura" class="form-input" value="0">
+                        </div>
+                        <div class="op-modal-field">
+                            <label for="ej-saldo-banco">Saldo Inicial Banco ($)</label>
+                            <input type="number" id="ej-saldo-banco" class="form-input" value="0">
+                        </div>
+                        <div class="op-modal-field">
+                            <label for="ej-saldo-clientes">Clientes por Cobrar ($)</label>
+                            <input type="number" min="0" id="ej-saldo-clientes" class="form-input" value="0">
+                        </div>
+                        <div class="op-modal-field">
+                            <label for="ej-saldo-proveedores">Proveedores por Pagar ($)</label>
+                            <input type="number" min="0" id="ej-saldo-proveedores" class="form-input" value="0">
+                        </div>
+                        <div class="op-modal-field">
+                            <label for="ej-perdida-arrastre">Pérdida Trib. Arrastre ($)</label>
+                            <input type="number" min="0" id="ej-perdida-arrastre" class="form-input" value="0">
+                        </div>
+                    </div>
+
+                    <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
+                        <span id="ej-status-info" style="font-size: 12px; color: #94a3b8;">Selecciona un cliente para previsualizar el arrastre desde diciembre del año anterior.</span>
+                        <button type="button" id="btn-abrir-ejercicio" class="btn-primary" style="padding: 9px 18px;" onclick="abrirEjercicioAnualAdmin()">
+                            <i class="fas fa-calendar-plus"></i> Abrir Ejercicio
+                        </button>
+                    </div>
+
+                    <div class="table-container" style="overflow-x: auto;">
+                        <table>
+                            <thead>
+                                <tr>
+                                    <th>Año Comercial</th>
+                                    <th>AT</th>
+                                    <th>Estado</th>
+                                    <th style="text-align: right;">Remanente Inicial</th>
+                                    <th style="text-align: right;">Tasa PPM</th>
+                                    <th style="text-align: right;">Ret. Hon.</th>
+                                    <th>Actualizado</th>
+                                </tr>
+                            </thead>
+                            <tbody id="table-ejercicios-body">
+                                <tr><td colspan="7" style="text-align: center; color: #888; padding: 14px;">Selecciona un cliente para consultar sus ejercicios abiertos.</td></tr>
+                            </tbody>
+                        </table>
                     </div>
                 </div>
 
@@ -2907,6 +3020,7 @@
 
     <script src="./js/errorSanitizer.js"></script>
     <script src="./honorariosDomain.js"></script>
+    <script src="./taxParametersDomain.js"></script>
     <script src="./js/tenantContext.js"></script>
     <script src="./js/clientDirectory.js"></script>
     <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-app-compat.js"></script>
@@ -3154,6 +3268,9 @@
             } else if (viewId === 'view-configuracion') {
                 document.getElementById('topbar-title').innerText = "Configuración del Sistema";
                 if (typeof loadAdminIndicadores === 'function') loadAdminIndicadores(false);
+                if (typeof loadParametrosLegales === 'function') loadParametrosLegales();
+                if (typeof loadEjerciciosAnualesAdmin === 'function') loadEjerciciosAnualesAdmin();
+                if (typeof loadMaestroCuentas === 'function') loadMaestroCuentas();
             } else if (viewId === 'view-reportes') {
                 document.getElementById('topbar-title').innerText = "Reportes Generales";
             } else if (viewId === 'view-mi-negocio') {
@@ -3402,6 +3519,51 @@
                 <button type="button" id="btn-submit-resp-alerta" class="btn-primary" onclick="submitResolveAlertModal()">
                     <i class="fas fa-paper-plane"></i> Guardar y Enviar
                 </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Modal Guiado: Reapertura Auditada de Período (auditoriaPeriodos) -->
+    <div id="modal-reabrir-periodo" class="modal-overlay" style="display: none;">
+        <div class="modal-content" style="max-width: 540px;">
+            <div class="modal-header">
+                <div style="min-width: 0;">
+                    <h3 style="margin: 0; font-size: 18px;"><i class="fas fa-unlock-alt" style="color: #60a5fa; margin-right: 8px;"></i>Reabrir Período (Auditoría)</h3>
+                    <div id="reopen-period-meta" style="font-size: 12px; color: #94a3b8; margin-top: 4px;">Período bloqueado</div>
+                </div>
+                <button type="button" class="close-modal" onclick="closeReabrirPeriodoModal()" aria-label="Cerrar"><i class="fas fa-times"></i></button>
+            </div>
+            <div class="modal-body" style="padding: 20px; display: flex; flex-direction: column; gap: 14px;">
+                <input type="hidden" id="reopen-period-rut" value="">
+                <input type="hidden" id="reopen-period-ym" value="">
+                <input type="hidden" id="reopen-period-origin" value="f29">
+
+                <div style="padding: 10px 12px; border-radius: 8px; background: rgba(96, 165, 250, 0.10); border: 1px solid rgba(96, 165, 250, 0.28); color: #bfdbfe; font-size: 12px; line-height: 1.45;">
+                    Esta reapertura quedará registrada de forma inmutable en <code>auditoriaPeriodos</code> con tu usuario, fecha y motivo.
+                </div>
+
+                <div>
+                    <div style="font-size: 12px; color: #94a3b8; margin-bottom: 6px;">Motivos sugeridos (haz clic para completar):</div>
+                    <div id="reopen-reason-chips" style="display: flex; flex-wrap: wrap; gap: 6px;">
+                        <button type="button" class="btn-secondary" style="padding: 5px 10px; font-size: 11px; border-radius: 999px;" onclick="applyReopenReasonSuggestion('Rectificatoria SII por NC tardía')">Rectificatoria SII por NC tardía</button>
+                        <button type="button" class="btn-secondary" style="padding: 5px 10px; font-size: 11px; border-radius: 999px;" onclick="applyReopenReasonSuggestion('Ajuste remuneraciones')">Ajuste remuneraciones</button>
+                        <button type="button" class="btn-secondary" style="padding: 5px 10px; font-size: 11px; border-radius: 999px;" onclick="applyReopenReasonSuggestion('Corrección DTE/honorarios')">Corrección DTE/honorarios</button>
+                        <button type="button" class="btn-secondary" style="padding: 5px 10px; font-size: 11px; border-radius: 999px;" onclick="applyReopenReasonSuggestion('Ajuste remanente crédito fiscal (Cód. 77)')">Ajuste remanente Cód. 77</button>
+                    </div>
+                </div>
+
+                <div>
+                    <label for="reopen-period-motivo" style="display: block; font-size: 12px; color: #cbd5e1; margin-bottom: 6px;">Motivo de auditoría (obligatorio, mín. 5 caracteres)</label>
+                    <textarea id="reopen-period-motivo" class="form-input" rows="3" style="width: 100%; padding: 8px 10px; resize: vertical;" placeholder="Ej: Rectificatoria SII por NC tardía folio 452..." oninput="updateReopenMotivoHint()"></textarea>
+                    <div id="reopen-motivo-hint" style="font-size: 11px; color: #94a3b8; margin-top: 4px;">Mínimo 5 caracteres para habilitar la reapertura.</div>
+                </div>
+
+                <div style="display: flex; justify-content: flex-end; gap: 10px; padding-top: 10px; border-top: 1px solid var(--color-glass-border);">
+                    <button type="button" class="btn-secondary" onclick="closeReabrirPeriodoModal()" style="padding: 8px 16px;">Cancelar</button>
+                    <button type="button" id="btn-confirm-reopen-period" class="btn-primary" onclick="submitReabrirPeriodoModal()" style="padding: 8px 18px;">
+                        <i class="fas fa-unlock"></i> Confirmar Reapertura
+                    </button>
+                </div>
             </div>
         </div>
     </div>

@@ -457,7 +457,8 @@ function populateClientSelects(clientes) {
         document.getElementById('admin-rcv-rut'),
         document.getElementById('admin-contabilidad-rut'),
         document.getElementById('admin-honorarios-rut'),
-        document.getElementById('filtro-doc-cliente')
+        document.getElementById('filtro-doc-cliente'),
+        document.getElementById('ej-cliente-select')
     ];
 
     selects.forEach(select => {
@@ -4418,14 +4419,15 @@ function renderF29Workspace(data, preserveParamInputs = false) {
     const lockBadge = document.getElementById('f29-periodo-lock-badge');
     const btnCerrar = document.getElementById('btn-f29-cerrar-periodo');
     const btnReabrir = document.getElementById('btn-f29-reabrir-periodo');
-    const isClosed = estadoPeriodo === 'CERRADO';
+    const isLocked = estadoPeriodo === 'CERRADO' || estadoPeriodo === 'DECLARADO';
+    const isClosed = isLocked;
     if (lockBadge) {
-        lockBadge.textContent = isClosed ? '🔒 Período CERRADO' : 'Período ABIERTO';
-        lockBadge.style.background = isClosed ? 'rgba(248,113,113,0.2)' : 'rgba(74,222,128,0.18)';
-        lockBadge.style.color = isClosed ? '#f87171' : '#4ade80';
+        lockBadge.textContent = isLocked ? `🔒 Período ${estadoPeriodo}` : 'Período ABIERTO';
+        lockBadge.style.background = isLocked ? 'rgba(248,113,113,0.2)' : 'rgba(74,222,128,0.18)';
+        lockBadge.style.color = isLocked ? '#f87171' : '#4ade80';
     }
-    if (btnCerrar) btnCerrar.style.display = isClosed ? 'none' : 'inline-block';
-    if (btnReabrir) btnReabrir.style.display = isClosed ? 'inline-block' : 'none';
+    if (btnCerrar) btnCerrar.style.display = isLocked ? 'none' : 'inline-block';
+    if (btnReabrir) btnReabrir.style.display = isLocked ? 'inline-block' : 'none';
 
     const estadoBadge = document.getElementById('f29-estado-actual-badge');
     if (estadoBadge) {
@@ -4575,32 +4577,133 @@ window.cerrarPeriodoContable = async function() {
     }
 };
 
-window.reabrirPeriodoContable = async function() {
-    const rut = document.getElementById('imp-rut-cliente')?.value;
-    const periodo = document.getElementById('f29-periodo')?.value;
-    if (!rut || !periodo) return;
-    const motivo = prompt(`Motivo OBLIGATORIO de auditoría para reabrir el período cerrado ${periodo}:`, '');
-    if (motivo === null) return;
-    if (motivo.trim().length < 5) {
-        alert('Debes ingresar un motivo de al menos 5 caracteres para auditar la reapertura.');
-        return;
+window.openReabrirPeriodoModal = function({ rutCliente, periodo, origin = 'f29' } = {}) {
+    if (!rutCliente || !periodo) return;
+    const modal = document.getElementById('modal-reabrir-periodo');
+    if (!modal) {
+        const motivo = prompt(`Motivo OBLIGATORIO de auditoría para reabrir el período cerrado ${periodo}:`, '');
+        if (motivo === null) return;
+        if (motivo.trim().length < 5) {
+            alert('Debes ingresar un motivo de al menos 5 caracteres para auditar la reapertura.');
+            return;
+        }
+        return executePeriodReopenRequest({ rutCliente, periodo, motivo: motivo.trim(), origin });
+    }
+
+    const cliName = typeof findAdminClientDisplayName === 'function' ? findAdminClientDisplayName(rutCliente) : '';
+    const modLabel = origin === 'honorarios' ? 'Honorarios (2ª Categoría)' : 'Impuestos / F29';
+    const metaEl = document.getElementById('reopen-period-meta');
+    if (metaEl) {
+        metaEl.textContent = `${cliName ? `${cliName} (${rutCliente})` : rutCliente} · Período ${periodo} · ${modLabel}`;
+    }
+
+    const rutInput = document.getElementById('reopen-period-rut');
+    const ymInput = document.getElementById('reopen-period-ym');
+    const originInput = document.getElementById('reopen-period-origin');
+    const motivoInput = document.getElementById('reopen-period-motivo');
+    if (rutInput) rutInput.value = rutCliente;
+    if (ymInput) ymInput.value = periodo;
+    if (originInput) originInput.value = origin;
+    if (motivoInput) motivoInput.value = '';
+    window.updateReopenMotivoHint();
+    modal.style.display = 'flex';
+    if (motivoInput) motivoInput.focus();
+};
+
+window.closeReabrirPeriodoModal = function() {
+    const modal = document.getElementById('modal-reabrir-periodo');
+    if (modal) modal.style.display = 'none';
+};
+
+window.applyReopenReasonSuggestion = function(suggestion) {
+    const input = document.getElementById('reopen-period-motivo');
+    if (!input) return;
+    const presets = (window.SVTaxParameters && Array.isArray(window.SVTaxParameters.PERIOD_REOPEN_SUGGESTIONS))
+        ? window.SVTaxParameters.PERIOD_REOPEN_SUGGESTIONS
+        : [
+            'Rectificatoria SII por NC tardía',
+            'Ajuste remuneraciones',
+            'Corrección DTE/honorarios',
+            'Ajuste remanente crédito fiscal (Cód. 77)'
+        ];
+    const current = input.value.trim();
+    if (!current || presets.includes(current)) {
+        input.value = suggestion;
+    } else if (!current.toLowerCase().includes(suggestion.toLowerCase())) {
+        input.value = `${suggestion} — ${current}`;
+    }
+    window.updateReopenMotivoHint();
+    input.focus();
+};
+
+window.updateReopenMotivoHint = function() {
+    const input = document.getElementById('reopen-period-motivo');
+    const hint = document.getElementById('reopen-motivo-hint');
+    const btn = document.getElementById('btn-confirm-reopen-period');
+    const len = input ? input.value.trim().length : 0;
+    const valid = len >= 5;
+    if (hint) {
+        hint.textContent = valid
+            ? `Listo para registrar en auditoriaPeriodos (${len} caracteres).`
+            : `Faltan ${Math.max(0, 5 - len)} caracter(es) para cumplir el mínimo obligatorio de auditoría.`;
+        hint.style.color = valid ? '#4ade80' : '#fbbf24';
+    }
+    if (btn) btn.disabled = !valid;
+};
+
+async function executePeriodReopenRequest({ rutCliente, periodo, motivo, origin = 'f29' }) {
+    const btn = document.getElementById('btn-confirm-reopen-period');
+    const prevHtml = btn ? btn.innerHTML : '';
+    if (btn) {
+        btn.disabled = true;
+        btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Reabriendo...';
     }
     try {
         const res = await fetch(`${API_BASE_URL}/admin/periodos/reabrir`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', ...await adminAuthHeaders() },
-            body: JSON.stringify({ rutCliente: rut, periodo, motivo: motivo.trim() })
+            body: JSON.stringify({ rutCliente, periodo, motivo })
         });
         const result = await res.json();
         if (res.ok && result.success) {
-            alert(result.message || 'Período reabierto con auditoría.');
-            await calcularF29DesdeRegistros(true);
+            window.closeReabrirPeriodoModal();
+            alert(result.message || 'Período reabierto con registro de auditoría.');
+            if (origin === 'honorarios' && typeof loadHonorariosAdmin === 'function') {
+                await loadHonorariosAdmin();
+            } else if (typeof calcularF29DesdeRegistros === 'function') {
+                await calcularF29DesdeRegistros(true);
+            }
         } else {
             alert(safeAdminError(result.error, 'No se pudo reabrir el período.', res.status));
         }
     } catch (e) {
         alert(safeAdminError(e, 'Error de conexión al reabrir período.'));
+    } finally {
+        if (btn) {
+            btn.disabled = false;
+            btn.innerHTML = prevHtml;
+        }
     }
+}
+
+window.submitReabrirPeriodoModal = async function() {
+    const rutCliente = document.getElementById('reopen-period-rut')?.value || '';
+    const periodo = document.getElementById('reopen-period-ym')?.value || '';
+    const origin = document.getElementById('reopen-period-origin')?.value || 'f29';
+    const motivo = (document.getElementById('reopen-period-motivo')?.value || '').trim();
+    if (!rutCliente || !periodo) return;
+    if (motivo.length < 5) {
+        alert('Debes ingresar un motivo de al menos 5 caracteres para auditar la reapertura.');
+        return;
+    }
+    await executePeriodReopenRequest({ rutCliente, periodo, motivo, origin });
+};
+
+window.reabrirPeriodoContable = async function() {
+    const rut = document.getElementById('imp-rut-cliente')?.value;
+    const periodo = document.getElementById('f29-periodo')?.value;
+    if (!rut || !periodo) return;
+    window.openReabrirPeriodoModal({ rutCliente: rut, periodo, origin: 'f29' });
 };
 
 window.openDeclararF29Modal = function() {
@@ -4676,6 +4779,17 @@ window.guardarF29Admin = async function() {
         return;
     }
 
+    let confirmarDiferenciasSii = false;
+    const contrasteBadgeText = String(document.getElementById('f29-contraste-badge')?.textContent || '');
+    if (['declarado', 'pagado'].includes(estado) && contrasteBadgeText.toLowerCase().includes('diferencia')) {
+        const proceedDiff = confirm(
+            `⚠️ El contraste con la Propuesta F29 del SII presenta diferencias (${contrasteBadgeText}).\n\n` +
+            `¿Deseas declarar el período de todas formas? (Recomendado: dejar constancia en Observaciones).`
+        );
+        if (!proceedDiff) return;
+        confirmarDiferenciasSii = true;
+    }
+
     if (rut && typeof confirmWriteAgainstActiveContext === 'function' && !confirmWriteAgainstActiveContext(rut, '', 'el guardado/declaración del F29')) {
         return;
     }
@@ -4701,6 +4815,7 @@ window.guardarF29Admin = async function() {
                 observaciones,
                 ppmValidado,
                 remanenteValidado,
+                confirmarDiferenciasSii,
                 notificarCliente
             })
         });
@@ -5751,6 +5866,462 @@ window.viewDocument = async function(documentoId) {
 }
 
 // ==========================================
+// PARÁMETROS LEGALES (ART. 43 LIR) Y APERTURA DE EJERCICIO ANUAL
+// ==========================================
+
+window.currentLegalParamsState = null;
+window.isLegalParamsEditing = false;
+
+function getFallbackLegalParamsForYear(anio) {
+    if (window.SVTaxParameters && typeof window.SVTaxParameters.getDefaultLegalParameters === 'function') {
+        return window.SVTaxParameters.getDefaultLegalParameters(anio);
+    }
+    return {
+        anio: Number(anio) || new Date().getFullYear(),
+        tasasAFP: { Capital: 11.44, Cuprum: 11.44, Habitat: 11.27, Modelo: 10.58, PlanVital: 11.16, ProVida: 11.45, Uno: 10.49 },
+        topeImponibleUF: 90.0,
+        tasaSalud: 7.0,
+        tasaCesantiaIndefinido: 0.6,
+        tasaCesantiaPlazoFijo: 3.0,
+        tablaImpuestoUnico: [
+            { desdeUTM: 0, hastaUTM: 13.5, factor: 0, rebajaUTM: 0 },
+            { desdeUTM: 13.5, hastaUTM: 30, factor: 0.04, rebajaUTM: 0.54 },
+            { desdeUTM: 30, hastaUTM: 50, factor: 0.08, rebajaUTM: 1.74 },
+            { desdeUTM: 50, hastaUTM: 70, factor: 0.135, rebajaUTM: 4.49 },
+            { desdeUTM: 70, hastaUTM: 90, factor: 0.23, rebajaUTM: 11.14 },
+            { desdeUTM: 90, hastaUTM: 120, factor: 0.304, rebajaUTM: 17.80 },
+            { desdeUTM: 120, hastaUTM: 310, factor: 0.35, rebajaUTM: 23.32 },
+            { desdeUTM: 310, hastaUTM: null, factor: 0.40, rebajaUTM: 38.82 }
+        ],
+        source: 'default_art43'
+    };
+}
+
+function renderTablaImpuestoUnico(tramos, editable) {
+    const tbody = document.getElementById('table-impuesto-body');
+    if (!tbody) return;
+    const rows = Array.isArray(tramos) && tramos.length > 0
+        ? tramos
+        : getFallbackLegalParamsForYear(document.getElementById('config-anio')?.value).tablaImpuestoUnico;
+
+    tbody.innerHTML = '';
+    rows.forEach((tramo, idx) => {
+        const tr = document.createElement('tr');
+        const hastaVal = (tramo.hastaUTM === null || tramo.hastaUTM === undefined || Number(tramo.hastaUTM) >= 90000)
+            ? ''
+            : String(tramo.hastaUTM);
+        const disabledAttr = editable ? '' : 'disabled';
+        const removeBtn = editable
+            ? `<button type="button" class="btn-secondary" style="padding: 4px 8px; font-size: 11px; color: #f87171; border-color: rgba(248,113,113,0.35);" onclick="removeTramoImpuesto(${idx})"><i class="fas fa-trash"></i></button>`
+            : `<span style="font-size: 11px; color: #94a3b8;">${idx === 0 ? 'Exento' : `Tramo ${idx + 1}`}</span>`;
+
+        tr.innerHTML = `
+            <td><input type="number" step="0.01" min="0" class="form-input iu-desde" value="${Number(tramo.desdeUTM) || 0}" ${disabledAttr} style="width: 100%; min-width: 85px; padding: 6px 8px;"></td>
+            <td><input type="number" step="0.01" min="0" class="form-input iu-hasta" value="${hastaVal}" placeholder="En adelante" ${disabledAttr} style="width: 100%; min-width: 95px; padding: 6px 8px;"></td>
+            <td><input type="number" step="0.001" min="0" max="0.6" class="form-input iu-factor" value="${Number(tramo.factor) || 0}" ${disabledAttr} style="width: 100%; min-width: 80px; padding: 6px 8px;"></td>
+            <td><input type="number" step="0.01" min="0" class="form-input iu-rebaja" value="${Number(tramo.rebajaUTM) || 0}" ${disabledAttr} style="width: 100%; min-width: 85px; padding: 6px 8px;"></td>
+            <td>${removeBtn}</td>
+        `;
+        tbody.appendChild(tr);
+    });
+}
+
+function setLegalParamsEditMode(editable) {
+    window.isLegalParamsEditing = Boolean(editable);
+    const inputIds = [
+        'afp-Capital', 'afp-Cuprum', 'afp-Habitat', 'afp-Modelo', 'afp-PlanVital', 'afp-ProVida', 'afp-Uno',
+        'param-topeImponibleUF', 'param-tasaSalud', 'param-cesantiaIndefinido', 'param-cesantiaFijo'
+    ];
+    inputIds.forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.disabled = !editable;
+    });
+    const btnEdit = document.getElementById('btn-edit-params');
+    const btnSave = document.getElementById('btn-save-params');
+    const btnAdd = document.getElementById('btn-add-tramo');
+    const btnReset = document.getElementById('btn-reset-tramos');
+    if (btnEdit) btnEdit.style.display = editable ? 'none' : 'inline-block';
+    if (btnSave) btnSave.style.display = editable ? 'inline-block' : 'none';
+    if (btnAdd) btnAdd.style.display = editable ? 'inline-block' : 'none';
+    if (btnReset) btnReset.style.display = editable ? 'inline-block' : 'none';
+}
+
+function renderParametrosLegales(params, editable = false) {
+    const anio = document.getElementById('config-anio')?.value || (params && params.anio) || new Date().getFullYear();
+    const norm = (window.SVTaxParameters && typeof window.SVTaxParameters.normalizeLegalParameters === 'function')
+        ? window.SVTaxParameters.normalizeLegalParameters(params, anio)
+        : (params || getFallbackLegalParamsForYear(anio));
+    window.currentLegalParamsState = norm;
+
+    const afpMap = norm.tasasAFP || {};
+    ['Capital', 'Cuprum', 'Habitat', 'Modelo', 'PlanVital', 'ProVida', 'Uno'].forEach(name => {
+        const el = document.getElementById(`afp-${name}`);
+        if (el) el.value = afpMap[name] !== undefined ? afpMap[name] : '';
+    });
+
+    const setVal = (id, val) => {
+        const el = document.getElementById(id);
+        if (el) el.value = val !== undefined && val !== null ? val : '';
+    };
+    setVal('param-topeImponibleUF', norm.topeImponibleUF);
+    setVal('param-tasaSalud', norm.tasaSalud);
+    setVal('param-cesantiaIndefinido', norm.tasaCesantiaIndefinido);
+    setVal('param-cesantiaFijo', norm.tasaCesantiaPlazoFijo);
+
+    const badge = document.getElementById('impuesto-unico-vigencia-badge');
+    if (badge) {
+        const label = (window.SVTaxParameters && typeof window.SVTaxParameters.buildVigenciaBadgeText === 'function')
+            ? window.SVTaxParameters.buildVigenciaBadgeText({ anio: norm.anio, source: norm.source, actualizadoEn: norm.actualizadoEn })
+            : `Art. 43 LIR · Año ${norm.anio} (Tramos legales en UTM)`;
+        badge.innerHTML = `<i class="fas fa-check-circle"></i> ${escapeDocHtml(label)}`;
+    }
+
+    setLegalParamsEditMode(editable);
+    renderTablaImpuestoUnico(norm.tablaImpuestoUnico, editable);
+}
+
+window.loadParametrosLegales = async function() {
+    const anio = document.getElementById('config-anio')?.value || new Date().getFullYear();
+    // Render inmediato determinista para que la tabla nunca aparezca vacía
+    renderParametrosLegales(getFallbackLegalParamsForYear(anio), false);
+
+    try {
+        const headers = await adminAuthHeaders();
+        const res = await fetch(`${API_BASE_URL}/admin/parametros-legales?anio=${encodeURIComponent(anio)}`, { headers });
+        const json = await res.json().catch(() => null);
+        if (res.ok && json && json.success && json.data) {
+            renderParametrosLegales(json.data, false);
+        }
+    } catch (err) {
+        console.warn('No se pudieron cargar parámetros legales desde API; usando respaldo Art. 43 LIR.');
+    }
+};
+
+window.unlockParametrosLegales = function() {
+    const state = window.currentLegalParamsState || getFallbackLegalParamsForYear(document.getElementById('config-anio')?.value);
+    renderParametrosLegales(state, true);
+};
+
+function readTramosFromTable() {
+    const rows = Array.from(document.querySelectorAll('#table-impuesto-body tr'));
+    return rows.map(tr => {
+        const desde = Number(tr.querySelector('.iu-desde')?.value);
+        const hastaRaw = String(tr.querySelector('.iu-hasta')?.value ?? '').trim();
+        const factor = Number(tr.querySelector('.iu-factor')?.value);
+        const rebaja = Number(tr.querySelector('.iu-rebaja')?.value);
+        return {
+            desdeUTM: Number.isFinite(desde) ? desde : 0,
+            hastaUTM: hastaRaw === '' ? null : Number(hastaRaw),
+            factor: Number.isFinite(factor) ? factor : 0,
+            rebajaUTM: Number.isFinite(rebaja) ? rebaja : 0
+        };
+    });
+}
+
+window.addTramoImpuesto = function() {
+    const tramos = readTramosFromTable();
+    const last = tramos[tramos.length - 1];
+    const nextDesde = last && last.hastaUTM ? Number(last.hastaUTM) : (last ? Number(last.desdeUTM) + 10 : 0);
+    tramos.push({ desdeUTM: nextDesde, hastaUTM: null, factor: 0.4, rebajaUTM: 0 });
+    renderTablaImpuestoUnico(tramos, true);
+};
+
+window.removeTramoImpuesto = function(index) {
+    const tramos = readTramosFromTable();
+    if (tramos.length <= 2) {
+        alert('La tabla de Impuesto Único debe conservar al menos 2 tramos.');
+        return;
+    }
+    tramos.splice(index, 1);
+    renderTablaImpuestoUnico(tramos, true);
+};
+
+window.resetTramosImpuestoArt43 = function() {
+    const anio = document.getElementById('config-anio')?.value || new Date().getFullYear();
+    const def = getFallbackLegalParamsForYear(anio);
+    renderTablaImpuestoUnico(def.tablaImpuestoUnico, true);
+};
+
+window.saveParametrosLegales = async function() {
+    const anio = document.getElementById('config-anio')?.value || new Date().getFullYear();
+    const tasasAFP = {};
+    ['Capital', 'Cuprum', 'Habitat', 'Modelo', 'PlanVital', 'ProVida', 'Uno'].forEach(name => {
+        tasasAFP[name] = Number(document.getElementById(`afp-${name}`)?.value);
+    });
+
+    const payload = {
+        anio: Number(anio),
+        tasasAFP,
+        topeImponibleUF: Number(document.getElementById('param-topeImponibleUF')?.value),
+        tasaSalud: Number(document.getElementById('param-tasaSalud')?.value),
+        tasaCesantiaIndefinido: Number(document.getElementById('param-cesantiaIndefinido')?.value),
+        tasaCesantiaPlazoFijo: Number(document.getElementById('param-cesantiaFijo')?.value),
+        tablaImpuestoUnico: readTramosFromTable()
+    };
+
+    if (window.SVTaxParameters && typeof window.SVTaxParameters.validateLegalParametersPayload === 'function') {
+        const check = window.SVTaxParameters.validateLegalParametersPayload(payload, anio);
+        if (!check.valid) {
+            alert(check.error);
+            return;
+        }
+    }
+
+    const btn = document.getElementById('btn-save-params');
+    const prevTxt = btn ? btn.textContent : 'Guardar Parámetros';
+    if (btn) { btn.disabled = true; btn.textContent = 'Guardando...'; }
+
+    try {
+        const res = await fetch(`${API_BASE_URL}/admin/parametros-legales/${encodeURIComponent(anio)}`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json', ...await adminAuthHeaders() },
+            body: JSON.stringify(payload)
+        });
+        const json = await res.json().catch(() => ({}));
+        if (!res.ok || !json.success) {
+            alert(safeAdminError(json.error, 'No se pudieron guardar los parámetros legales.', res.status));
+            return;
+        }
+        renderParametrosLegales(json.data, false);
+        alert(json.message || 'Parámetros legales guardados correctamente.');
+    } catch (err) {
+        console.error('Error guardando parámetros legales:', window.SVErrorSanitizer ? window.SVErrorSanitizer.sanitizeForLog(err) : 'save_params_error');
+        alert(safeAdminError(err, 'Error de conexión al guardar parámetros legales.'));
+    } finally {
+        if (btn) { btn.disabled = false; btn.textContent = prevTxt; }
+    }
+};
+
+window.currentEjercicioVigencia = null;
+
+function renderEjercicioVigenciaBanner(vigencia) {
+    const banner = document.getElementById('ej-vigencia-banner');
+    const anioEl = document.getElementById('ej-vigencia-anio');
+    const retEl = document.getElementById('ej-vigencia-retencion');
+    const origenEl = document.getElementById('ej-vigencia-origen');
+    const warnRow = document.getElementById('ej-vigencia-warning-row');
+    const warnTxt = document.getElementById('ej-vigencia-warning-text');
+    const confirmChk = document.getElementById('ej-confirm-default-params');
+    const confirmLbl = document.getElementById('ej-confirm-default-label');
+    if (!banner || !vigencia) return;
+
+    window.currentEjercicioVigencia = vigencia;
+    if (anioEl) anioEl.textContent = `${vigencia.anio} (AT ${vigencia.anioTributario})`;
+    if (retEl) retEl.textContent = `${Number(vigencia.tasaRetencionHonorariosPct || 0).toFixed(2)}%`;
+    if (origenEl) origenEl.textContent = vigencia.origenLabel || (vigencia.parametrosConfirmadosEnFirestore ? 'Guardado en Firestore' : 'Respaldo por defecto');
+
+    if (vigencia.requiereConfirmacionExplicita) {
+        banner.style.background = 'rgba(245, 158, 11, 0.10)';
+        banner.style.borderColor = 'rgba(245, 158, 11, 0.35)';
+        banner.style.color = '#fde68a';
+        if (warnRow) warnRow.style.display = 'flex';
+        if (warnTxt) warnTxt.textContent = vigencia.advertencia || `Los parámetros legales del año ${vigencia.anio} aún no están confirmados en Firestore.`;
+        if (confirmLbl) confirmLbl.textContent = `Confirmo abrir el ejercicio ${vigencia.anio} usando parámetros legales por defecto (respaldo Art. 43 LIR)`;
+        if (confirmChk) confirmChk.checked = false;
+    } else {
+        banner.style.background = 'rgba(74, 222, 128, 0.08)';
+        banner.style.borderColor = 'rgba(74, 222, 128, 0.30)';
+        banner.style.color = '#bbf7d0';
+        if (warnRow) warnRow.style.display = 'none';
+        if (confirmChk) confirmChk.checked = false;
+    }
+}
+
+window.loadEjerciciosAnualesAdmin = async function() {
+    const cliSel = document.getElementById('ej-cliente-select');
+    const anioSel = document.getElementById('ej-anio-select');
+    const badge = document.getElementById('ej-status-badge');
+    const info = document.getElementById('ej-status-info');
+    const tbody = document.getElementById('table-ejercicios-body');
+    if (!cliSel || !anioSel) return;
+
+    const anio = Number(anioSel.value || new Date().getFullYear());
+    if (window.SVTaxParameters && typeof window.SVTaxParameters.evaluateFiscalYearParametersStatus === 'function') {
+        const localVigencia = window.SVTaxParameters.evaluateFiscalYearParametersStatus({ anioDestino: anio, parametrosLegalesDoc: null });
+        renderEjercicioVigenciaBanner(localVigencia);
+        const honEl = document.getElementById('ej-tasa-honorarios');
+        if (honEl) honEl.value = localVigencia.tasaRetencionHonorariosPct.toFixed(2);
+    }
+
+    if (!cliSel.value) {
+        const active = typeof getActiveGlobalClientContext === 'function' ? getActiveGlobalClientContext() : { clientId: '' };
+        if (active.clientId && typeof selectOptionByClientRut === 'function') {
+            selectOptionByClientRut(cliSel, active.clientId);
+        }
+    }
+
+    const rutCliente = String(cliSel.value || '').trim();
+    if (!rutCliente) {
+        if (badge) { badge.textContent = 'Selecciona cliente'; badge.style.background = 'rgba(148,163,184,0.16)'; badge.style.color = '#cbd5e1'; }
+        if (info) info.textContent = 'Selecciona un cliente para consultar sus ejercicios y previsualizar el arrastre.';
+        if (tbody) tbody.innerHTML = '<tr><td colspan="7" style="text-align:center; color:#888; padding:14px;">Selecciona un cliente para consultar sus ejercicios abiertos.</td></tr>';
+        return;
+    }
+
+    try {
+        const res = await fetch(`${API_BASE_URL}/admin/ejercicios?rutCliente=${encodeURIComponent(rutCliente)}&anio=${encodeURIComponent(anio)}`, {
+            headers: await adminAuthHeaders()
+        });
+        const json = await res.json().catch(() => ({}));
+        if (!res.ok || !json.success) {
+            if (info) info.textContent = safeAdminError(json.error, 'No se pudieron consultar los ejercicios anuales.', res.status);
+            return;
+        }
+
+        if (json.vigenciaAnual) {
+            renderEjercicioVigenciaBanner(json.vigenciaAnual);
+        }
+
+        const src = json.ejercicioExistente || json.sugerenciaApertura || {};
+        const setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = v; };
+        setVal('ej-remanente-inicial', Math.round(Number(src.remanenteCreditoFiscalInicial) || 0));
+        setVal('ej-tasa-ppm', Number(((Number(src.tasaPPM) || 0) * 100).toFixed(2)));
+        setVal('ej-tasa-honorarios', Number(((Number(src.tasaRetencionHonorarios) || 0) * 100).toFixed(2)));
+        setVal('ej-utm-apertura', Math.round(Number(src.utmApertura) || 0));
+        setVal('ej-saldo-banco', Math.round(Number(src.saldosIniciales?.banco) || 0));
+        setVal('ej-saldo-clientes', Math.round(Number(src.saldosIniciales?.clientesPorCobrar) || 0));
+        setVal('ej-saldo-proveedores', Math.round(Number(src.saldosIniciales?.proveedoresPorPagar) || 0));
+        setVal('ej-perdida-arrastre', Math.round(Number(src.saldosIniciales?.perdidaTributariaArrastre) || 0));
+
+        if (badge) {
+            if (json.ejercicioExistente) {
+                badge.textContent = `Ejercicio ${anio}: ABIERTO`;
+                badge.style.background = 'rgba(74,222,128,0.18)';
+                badge.style.color = '#4ade80';
+            } else {
+                badge.textContent = `Ejercicio ${anio}: Pendiente apertura`;
+                badge.style.background = 'rgba(245,158,11,0.18)';
+                badge.style.color = '#fbbf24';
+            }
+        }
+        if (info) {
+            info.textContent = json.ejercicioExistente
+                ? `Ejercicio ${anio} ya abierto el ${String(json.ejercicioExistente.abiertoEn || '').slice(0, 10)}. Actualizarlo requerirá motivo de auditoría.`
+                : `Sugerencia calculada desde cierre ${anio - 1}-12 (${src.origenRemanente || 'sin remanente previo'}).`;
+        }
+
+        if (tbody) {
+            const list = Array.isArray(json.ejercicios) ? json.ejercicios : [];
+            if (list.length === 0) {
+                tbody.innerHTML = '<tr><td colspan="7" style="text-align:center; color:#888; padding:14px;">Sin ejercicios abiertos aún para este cliente.</td></tr>';
+            } else {
+                tbody.innerHTML = list.map(e => `
+                    <tr>
+                        <td style="font-weight:700;">${escapeDocHtml(e.anio || e.id)}</td>
+                        <td>AT ${escapeDocHtml(e.anioTributario || (Number(e.anio) + 1))}</td>
+                        <td><span class="badge badge-success">${escapeDocHtml(e.estado || 'ABIERTO')}</span></td>
+                        <td style="text-align:right;">$${Math.round(Number(e.remanenteCreditoFiscalInicial) || 0).toLocaleString('es-CL')}</td>
+                        <td style="text-align:right;">${((Number(e.tasaPPM) || 0) * 100).toFixed(2)}%</td>
+                        <td style="text-align:right;">${((Number(e.tasaRetencionHonorarios) || 0) * 100).toFixed(2)}%</td>
+                        <td style="font-size:12px; color:#94a3b8;">${escapeDocHtml(String(e.actualizadoEn || e.abiertoEn || '').slice(0, 10))}</td>
+                    </tr>
+                `).join('');
+            }
+        }
+    } catch (err) {
+        console.error('Error cargando ejercicios:', window.SVErrorSanitizer ? window.SVErrorSanitizer.sanitizeForLog(err) : 'load_ejercicios_error');
+    }
+};
+
+window.abrirEjercicioAnualAdmin = async function(extra = {}) {
+    const rutCliente = String(document.getElementById('ej-cliente-select')?.value || '').trim();
+    const anioDestino = Number(document.getElementById('ej-anio-select')?.value || 0);
+    if (!rutCliente || !anioDestino) {
+        alert('Selecciona un cliente y un año comercial destino.');
+        return;
+    }
+
+    const confirmDefaultChk = document.getElementById('ej-confirm-default-params');
+    const requiereConfirmacion = Boolean(window.currentEjercicioVigencia && window.currentEjercicioVigencia.requiereConfirmacionExplicita);
+    let confirmarParametrosPorDefecto = Boolean(extra.confirmarParametrosPorDefecto || (confirmDefaultChk && confirmDefaultChk.checked));
+    if (requiereConfirmacion && !confirmarParametrosPorDefecto) {
+        alert(
+            `⚠️ Los parámetros legales del año ${anioDestino} no están guardados/confirmados en Firestore.\n\n` +
+            `Guárdalos primero en "Parámetros Legales" o marca la casilla de confirmación explícita para continuar con el respaldo por defecto.`
+        );
+        if (confirmDefaultChk) confirmDefaultChk.focus();
+        return;
+    }
+
+    if (typeof confirmWriteAgainstActiveContext === 'function' && !confirmWriteAgainstActiveContext(rutCliente, '', `la apertura del ejercicio ${anioDestino}`)) {
+        return;
+    }
+
+    const payload = {
+        rutCliente,
+        anioDestino,
+        remanenteCreditoFiscalInicial: Number(document.getElementById('ej-remanente-inicial')?.value) || 0,
+        tasaPPM: Number(document.getElementById('ej-tasa-ppm')?.value) || 0,
+        tasaRetencionHonorarios: Number(document.getElementById('ej-tasa-honorarios')?.value) || 0,
+        utmApertura: Number(document.getElementById('ej-utm-apertura')?.value) || 0,
+        saldosIniciales: {
+            banco: Number(document.getElementById('ej-saldo-banco')?.value) || 0,
+            clientesPorCobrar: Number(document.getElementById('ej-saldo-clientes')?.value) || 0,
+            proveedoresPorPagar: Number(document.getElementById('ej-saldo-proveedores')?.value) || 0,
+            perdidaTributariaArrastre: Number(document.getElementById('ej-perdida-arrastre')?.value) || 0
+        },
+        forceUpdate: Boolean(extra.forceUpdate),
+        confirmarParametrosPorDefecto,
+        motivo: extra.motivo || ''
+    };
+
+    const btn = document.getElementById('btn-abrir-ejercicio');
+    const prevHtml = btn ? btn.innerHTML : '';
+    if (btn) { btn.disabled = true; btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Guardando...'; }
+
+    try {
+        const res = await fetch(`${API_BASE_URL}/admin/ejercicios/abrir`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', ...await adminAuthHeaders() },
+            body: JSON.stringify(payload)
+        });
+        const json = await res.json().catch(() => ({}));
+        if (res.status === 428 && json.code === 'LEGAL_PARAMS_CONFIRMATION_REQUIRED' && !confirmarParametrosPorDefecto) {
+            if (json.vigenciaAnual) renderEjercicioVigenciaBanner(json.vigenciaAnual);
+            const ok = confirm(`${json.error}\n\n¿Confirmas explícitamente abrir el ejercicio ${anioDestino} usando parámetros por defecto?`);
+            if (!ok) return;
+            if (confirmDefaultChk) confirmDefaultChk.checked = true;
+            if (btn) { btn.disabled = false; btn.innerHTML = prevHtml; }
+            return window.abrirEjercicioAnualAdmin({ ...extra, confirmarParametrosPorDefecto: true });
+        }
+        if (res.status === 409 && json.code === 'EXERCISE_ALREADY_OPEN' && !extra.forceUpdate) {
+            const motivo = prompt(
+                `El ejercicio ${anioDestino} ya está abierto para este cliente.\n` +
+                `Si deseas actualizar los saldos/parámetros de apertura, ingresa un motivo de auditoría (mín. 5 caracteres):`,
+                ''
+            );
+            if (motivo === null) return;
+            if (motivo.trim().length < 5) {
+                alert('Debes ingresar un motivo de al menos 5 caracteres.');
+                return;
+            }
+            if (btn) { btn.disabled = false; btn.innerHTML = prevHtml; }
+            return window.abrirEjercicioAnualAdmin({ ...extra, forceUpdate: true, confirmarParametrosPorDefecto, motivo: motivo.trim() });
+        }
+        if (!res.ok || !json.success) {
+            alert(safeAdminError(json.error, 'No se pudo abrir el ejercicio anual.', res.status));
+            return;
+        }
+        alert(json.message || `Ejercicio ${anioDestino} abierto correctamente.`);
+        await window.loadEjerciciosAnualesAdmin();
+    } catch (err) {
+        console.error('Error abriendo ejercicio:', window.SVErrorSanitizer ? window.SVErrorSanitizer.sanitizeForLog(err) : 'open_ejercicio_error');
+        alert(safeAdminError(err, 'Error de conexión al abrir el ejercicio anual.'));
+    } finally {
+        if (btn) { btn.disabled = false; btn.innerHTML = prevHtml; }
+    }
+};
+
+// Sembrar inmediatamente tramos Art. 43 LIR en UI al cargar el DOM para nunca mostrar tabla vacía
+document.addEventListener('DOMContentLoaded', () => {
+    const tbody = document.getElementById('table-impuesto-body');
+    if (tbody && tbody.children.length === 0) {
+        const anio = document.getElementById('config-anio')?.value || new Date().getFullYear();
+        renderParametrosLegales(getFallbackLegalParamsForYear(anio), false);
+    }
+});
+
+// ==========================================
 // MAESTRO DE CUENTAS (PLAN DE CUENTAS)
 // ==========================================
 
@@ -5969,7 +6540,8 @@ function syncAllShortcutSelectValues(rut) {
         'admin-contabilidad-rut',
         'admin-rem-filter-cliente',
         'admin-rem-empresa',
-        'admin-honorarios-rut'
+        'admin-honorarios-rut',
+        'ej-cliente-select'
     ];
     ids.forEach(id => {
         const el = document.getElementById(id);
@@ -6531,26 +7103,7 @@ window.reabrirPeriodoHonorarios = async function() {
     if (!check.allowed) return alert(check.error);
     const periodo = document.getElementById('hon-periodo')?.value;
     if (!periodo) return;
-    const motivo = prompt(`Motivo OBLIGATORIO de auditoría para reabrir ${periodo}:`, '');
-    if (motivo === null) return;
-    if (motivo.trim().length < 5) return alert('Debes ingresar un motivo de al menos 5 caracteres.');
-
-    try {
-        const res = await fetch(`${API_BASE_URL}/admin/periodos/reabrir`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', ...await adminAuthHeaders() },
-            body: JSON.stringify({ rutCliente: check.clientId, periodo, motivo: motivo.trim() })
-        });
-        const result = await res.json();
-        if (!res.ok || !result.success) {
-            alert(safeAdminError(result.error, 'No se pudo reabrir el período.', res.status));
-            return;
-        }
-        alert(result.message || 'Período reabierto.');
-        await loadHonorariosAdmin();
-    } catch (e) {
-        alert(safeAdminError(e, 'Error de conexión al reabrir período.'));
-    }
+    window.openReabrirPeriodoModal({ rutCliente: check.clientId, periodo, origin: 'honorarios' });
 };
 
 // ==========================================
