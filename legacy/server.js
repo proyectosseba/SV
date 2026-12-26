@@ -137,6 +137,7 @@ const mcpRateLimiter = httpSecurity.createRateLimiter({
 const firebaseAdminManager = firebaseAdminBootstrap.createFirebaseAdminManager({
     admin,
     getFirestore,
+    getAuth,
     env: process.env,
     baseDir: __dirname,
     errorSanitizer,
@@ -174,14 +175,19 @@ async function verifyMcpAdminBearer(authHeader) {
         return { ok: false, status: 401, error: 'Se requiere sesión de administrador.' };
     }
     const initState = firebaseAdminManager.ensureInitialized();
-    if (!initState.ready) {
-        console.error(`[mcp][oauth] Firebase Admin no disponible (reason=${initState.reason || 'unknown'} source=${initState.source || 'none'})`);
+    const authClient = initState && initState.auth
+        ? initState.auth
+        : (initState && initState.app && typeof admin.auth === 'function' ? admin.auth(initState.app) : null);
+
+    if (!initState.ready || !authClient) {
+        console.error(`[mcp][oauth] Firebase Admin no disponible (reason=${initState.reason || 'auth_unavailable'} source=${initState.source || 'none'})`);
         return { ok: false, status: 503, error: 'Firebase Admin no inicializado.' };
     }
-    db = initState.db;
+    db = initState.db || db;
     try {
-        const decoded = await getAuth().verifyIdToken(match[1].trim());
+        const decoded = await authClient.verifyIdToken(match[1].trim());
         if (!isAdminUser(decoded)) {
+            console.warn('[mcp][oauth] Acceso denegado en consentimiento OAuth (reason=not_admin_user)');
             return { ok: false, status: 403, error: 'Solo el contador administrador puede autorizar el acceso MCP.' };
         }
         return {
@@ -190,7 +196,11 @@ async function verifyMcpAdminBearer(authHeader) {
             uid: decoded.uid
         };
     } catch (err) {
-        console.warn('[mcp][oauth] Error verificando token de administrador:', errorSanitizer.sanitizeForLog(err));
+        const errCode = (err && typeof err.code === 'string' && err.code) || 'unknown';
+        console.warn(`[mcp][oauth] verifyIdToken falló (code=${errCode})`);
+        if (errCode === 'app/no-app' || errCode === 'app/invalid-credential') {
+            return { ok: false, status: 503, error: 'Firebase Admin no disponible para verificar sesión.' };
+        }
         return { ok: false, status: 401, error: 'Sesión de administrador inválida o expirada.' };
     }
 }

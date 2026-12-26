@@ -729,6 +729,50 @@ test('5. firebaseAdminBootstrap soporta inicialización compartida/perezosa por 
     assert.equal(second.source, 'FIREBASE_SERVICE_ACCOUNT_JSON');
     assert.deepEqual(mgr.getDb(), { _firestore: true });
 
+    // 5f. Compatibilidad firebase-admin v14 modular (admin.apps === undefined, solo getApps()/getApp())
+    // Llamar ensureInitialized() múltiples veces jamás debe re-invocar initializeApp() ni devolver ready:false
+    let initCalls = 0;
+    const modularApps = [];
+    const modularAdmin = {
+        // Sin propiedad `.apps` (comportamiento real de firebase-admin@14.7.0)
+        cert: (sa) => ({ _sa: sa }),
+        getApps: () => modularApps,
+        getApp: () => {
+            if (!modularApps.length) throw Object.assign(new Error('no app'), { code: 'app/no-app' });
+            return modularApps[0];
+        },
+        initializeApp(cfg) {
+            initCalls += 1;
+            if (modularApps.length > 0) {
+                throw Object.assign(new Error('The default Firebase app already exists.'), { code: 'app/duplicate-app' });
+            }
+            const created = { name: '[DEFAULT]', options: cfg };
+            modularApps.push(created);
+            return created;
+        }
+    };
+    const modularMgr = firebaseAdminBootstrap.createFirebaseAdminManager({
+        admin: modularAdmin,
+        getFirestore: (appArg) => ({ _firestoreFor: appArg && appArg.name }),
+        getAuth: (appArg) => ({
+            _authFor: appArg && appArg.name,
+            verifyIdToken: async () => ({ email: 'admin@sv.cl' })
+        }),
+        env: { FIREBASE_SERVICE_ACCOUNT_JSON: JSON.stringify(sampleSa) },
+        baseDir: null,
+        errorSanitizer,
+        logger: fakeLogger
+    });
+
+    const m1 = modularMgr.ensureInitialized();
+    const m2 = modularMgr.ensureInitialized();
+    assert.equal(m1.ready, true);
+    assert.equal(m2.ready, true);
+    assert.equal(initCalls, 1, 'initializeApp debe invocarse una sola vez en firebase-admin v14');
+    assert.equal(m2.app.name, '[DEFAULT]');
+    assert.equal(m2.auth._authFor, '[DEFAULT]');
+    assert.equal(m2.db._firestoreFor, '[DEFAULT]');
+
     // Los logs jamás deben contener la llave privada ni el correo de la cuenta de servicio
     const allLogs = logs.join('\n');
     assert.equal(/BEGIN PRIVATE KEY|MIIEvTESTKEYLINE1|firebase-adminsdk@/i.test(allLogs), false);

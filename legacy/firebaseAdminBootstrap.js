@@ -2,8 +2,11 @@
  * @module firebaseAdminBootstrap
  * @description Inicialización compartida y perezosa de Firebase Admin SDK para SV Contabilidades.
  *
+ * Compatible tanto con `firebase-admin` modular v14+ (`admin.getApps()` / `getFirestore(app)` / `getAuth(app)`)
+ * como con el formato clásico (`admin.apps` / `admin.auth(app)`).
+ *
  * Soporta en orden de prioridad:
- * 1. Reutilización de instancia ya inicializada (`admin.apps.length > 0`).
+ * 1. Reutilización de instancia ya inicializada (`getApps()` / `admin.apps`).
  * 2. Emulador local (`FIRESTORE_EMULATOR_HOST`).
  * 3. `FIREBASE_SERVICE_ACCOUNT_JSON` / `FIREBASE_SERVICE_ACCOUNT_BASE64` / `FIREBASE_SERVICE_ACCOUNT`
  *    (acepta JSON crudo, JSON envuelto en comillas, JSON con saltos de línea literales en `private_key`,
@@ -200,42 +203,95 @@ function resolveFirebaseServiceAccount(env = process.env, baseDir = __dirname) {
     return { ok: false, reason: 'missing_credentials', source: 'none' };
 }
 
+function getExistingFirebaseApp(admin) {
+    if (!admin) return null;
+    if (typeof admin.getApps === 'function') {
+        try {
+            const apps = admin.getApps();
+            if (Array.isArray(apps) && apps.length > 0) {
+                return apps[0];
+            }
+        } catch (_) { /* noop */ }
+    }
+    if (Array.isArray(admin.apps) && admin.apps.length > 0) {
+        return admin.apps[0];
+    }
+    if (typeof admin.getApp === 'function') {
+        try {
+            return admin.getApp();
+        } catch (_) { /* noop */ }
+    }
+    return null;
+}
+
 function createFirebaseAdminManager({
     admin,
     getFirestore,
+    getAuth = null,
     env = process.env,
     baseDir = __dirname,
     errorSanitizer = null,
     logger = console
 }) {
+    let cachedApp = null;
     let cachedDb = null;
     let cachedSource = null;
     let lastReason = null;
     let lastLoggedUnavailableKey = null;
 
+    function resolveFirestoreInstance(appInstance) {
+        if (typeof getFirestore !== 'function') return null;
+        return appInstance ? getFirestore(appInstance) : getFirestore();
+    }
+
+    function resolveAuthInstance(appInstance) {
+        if (typeof getAuth === 'function') {
+            return appInstance ? getAuth(appInstance) : getAuth();
+        }
+        if (admin && typeof admin.auth === 'function') {
+            return appInstance ? admin.auth(appInstance) : admin.auth();
+        }
+        if (appInstance && typeof appInstance.auth === 'function') {
+            return appInstance.auth();
+        }
+        return null;
+    }
+
     function logSafeError(prefix, err) {
+        const code = err && typeof err.code === 'string' ? err.code : 'unknown';
         const safeMsg = errorSanitizer && typeof errorSanitizer.sanitizeForLog === 'function'
             ? errorSanitizer.sanitizeForLog(err)
             : 'firebase_admin_init_error';
         if (logger && typeof logger.error === 'function') {
-            logger.error(`${prefix} ${safeMsg}`);
+            logger.error(`${prefix} code=${code} detail=${safeMsg}`);
         }
+    }
+
+    function buildReadyState(appInstance, source) {
+        cachedApp = appInstance || cachedApp || getExistingFirebaseApp(admin);
+        if (!cachedDb) {
+            cachedDb = resolveFirestoreInstance(cachedApp);
+        }
+        const authInstance = resolveAuthInstance(cachedApp);
+        cachedSource = source || cachedSource || 'existing_app';
+        lastReason = null;
+        lastLoggedUnavailableKey = null;
+        return {
+            ready: Boolean(cachedApp || cachedDb),
+            app: cachedApp,
+            db: cachedDb,
+            auth: authInstance,
+            source: cachedSource,
+            reason: null
+        };
     }
 
     function ensureInitialized() {
         const currentEnv = env || process.env;
 
-        if (admin && Array.isArray(admin.apps) && admin.apps.length > 0) {
-            if (!cachedDb && typeof getFirestore === 'function') {
-                cachedDb = getFirestore();
-            }
-            lastReason = null;
-            return {
-                ready: Boolean(cachedDb),
-                db: cachedDb,
-                source: cachedSource || 'existing_app',
-                reason: null
-            };
+        const existingApp = cachedApp || getExistingFirebaseApp(admin);
+        if (existingApp) {
+            return buildReadyState(existingApp, cachedSource || 'existing_app');
         }
 
         const storageBucket = String(currentEnv.FIREBASE_STORAGE_BUCKET || DEFAULT_STORAGE_BUCKET).trim();
@@ -243,17 +299,15 @@ function createFirebaseAdminManager({
         try {
             if (currentEnv.FIRESTORE_EMULATOR_HOST) {
                 const projectId = currentEnv.FIREBASE_EMULATOR_PROJECT_ID || 'demo-sv-local';
-                admin.initializeApp({
+                const createdApp = admin.initializeApp({
                     projectId,
                     storageBucket: `${projectId}.firebasestorage.app`
                 });
-                cachedDb = getFirestore();
-                cachedSource = 'emulator';
-                lastReason = null;
+                const state = buildReadyState(createdApp || getExistingFirebaseApp(admin), 'emulator');
                 if (logger && typeof logger.log === 'function') {
                     logger.log(`[firebaseAdmin] status=ready source=emulator projectId=${projectId}`);
                 }
-                return { ready: true, db: cachedDb, source: cachedSource, reason: null };
+                return state;
             }
 
             const resolved = resolveFirebaseServiceAccount(currentEnv, baseDir);
@@ -264,32 +318,40 @@ function createFirebaseAdminManager({
                     lastLoggedUnavailableKey = dedupKey;
                     logger.warn(`[firebaseAdmin] status=unavailable reason=${resolved.reason} source=${resolved.source}`);
                 }
-                return { ready: false, db: null, source: resolved.source, reason: resolved.reason };
+                return { ready: false, app: null, db: null, auth: null, source: resolved.source, reason: resolved.reason };
             }
 
-            admin.initializeApp({
+            const createdApp = admin.initializeApp({
                 credential: admin.cert(resolved.serviceAccount),
                 storageBucket
             });
-            cachedDb = getFirestore();
-            cachedSource = resolved.source;
-            lastReason = null;
-            lastLoggedUnavailableKey = null;
+            const state = buildReadyState(createdApp || getExistingFirebaseApp(admin), resolved.source);
             if (logger && typeof logger.log === 'function') {
                 logger.log(`[firebaseAdmin] status=ready source=${resolved.source}`);
             }
-            return { ready: true, db: cachedDb, source: cachedSource, reason: null };
+            return state;
         } catch (err) {
-            lastReason = 'init_exception';
+            // Recuperación segura si otra ruta inicializó la app por defecto previamente
+            const recoveredApp = getExistingFirebaseApp(admin);
+            if (recoveredApp) {
+                return buildReadyState(recoveredApp, cachedSource || 'existing_app');
+            }
+            lastReason = (err && typeof err.code === 'string' && err.code) || 'init_exception';
             logSafeError('[firebaseAdmin] status=error reason=init_exception', err);
-            return { ready: false, db: null, source: 'exception', reason: 'init_exception' };
+            return { ready: false, app: null, db: null, auth: null, source: 'exception', reason: lastReason };
         }
     }
 
     return {
         ensureInitialized,
+        getApp() {
+            return ensureInitialized().app;
+        },
         getDb() {
             return ensureInitialized().db;
+        },
+        getAuth() {
+            return ensureInitialized().auth;
         },
         isReady() {
             return ensureInitialized().ready;
@@ -307,5 +369,6 @@ module.exports = {
     parseJsonTolerant,
     normalizeServiceAccountObject,
     resolveFirebaseServiceAccount,
+    getExistingFirebaseApp,
     createFirebaseAdminManager
 };
