@@ -32,7 +32,10 @@ function evaluateClientPeriodCuadratura({
     f29Previo = null,
     tasaPPM,
     remanenteAnterior,
-    factorUsoComun = 1
+    remanenteEsManual = false,
+    utmActual = 0,
+    utmAnterior = 0,
+    factorUsoComun
 } = {}) {
     const periodoNorm = accounting.normalizePeriodo(periodo);
     if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(periodoNorm)) {
@@ -90,9 +93,13 @@ function evaluateClientPeriodCuadratura({
     };
 
     // 2. RCV / DTEs VS LIBRO MAYOR (ASIENTOS) VS F29
-    const remAplicado = (remanenteAnterior !== undefined && remanenteAnterior !== null && remanenteAnterior !== '')
+    const hasExplicitRem = remanenteAnterior !== undefined && remanenteAnterior !== null && remanenteAnterior !== '';
+    const remAplicado = hasExplicitRem
         ? Number(remanenteAnterior)
         : Number(f29Guardado?.remanenteAnterior ?? f29Previo?.remanenteSiguiente ?? 0);
+    const remEsManual = Boolean(remanenteEsManual || hasExplicitRem || (f29Guardado && f29Guardado.remanenteAnterior !== undefined && f29Guardado.remanenteAnterior !== null));
+    const utmCurr = Number(utmActual) || Number(f29Guardado?.utmActual) || 0;
+    const utmPrev = Number(utmAnterior) || Number(f29Previo?.utmActual) || 0;
 
     const calcF29Res = f29Engine.calculateF29FromRecords({
         periodo: periodoNorm,
@@ -101,6 +108,10 @@ function evaluateClientPeriodCuadratura({
         liquidaciones,
         tasaPPM: tasaPPM !== undefined ? tasaPPM : f29Guardado?.tasaPPM,
         remanenteAnterior: remAplicado,
+        remanenteAnteriorUtm: remEsManual ? 0 : Number(f29Previo?.remanenteSiguienteUtm || 0),
+        remanenteEsManual: remEsManual,
+        utmAnterior: remEsManual ? 0 : utmPrev,
+        utmActual: utmCurr,
         factorUsoComun
     });
     const calcF29 = calcF29Res.value;
@@ -175,7 +186,15 @@ function evaluateClientPeriodCuadratura({
     // 3. CUENTAS CORRIENTES / SALDOS A FAVOR Y VALIDACIÓN PPM/REMANENTE
     const saldosActivos = saldosFavor.filter(s => String(s.estado || 'DISPONIBLE').toUpperCase() === 'DISPONIBLE');
     const totalSaldosFavor = roundMoney(saldosActivos.reduce((acc, s) => acc + (Number(s.saldoDisponible ?? s.saldoAFavorGenerado) || 0), 0));
-    const remPrevEsperado = Number(f29Previo?.remanenteSiguiente || 0);
+    const remPrevEsperado = f29Previo
+        ? f29Engine.resolveReadjustedRemanente({
+            remanenteAnterior: Number(f29Previo.remanenteSiguiente || 0),
+            remanenteAnteriorUtm: Number(f29Previo.remanenteSiguienteUtm || 0),
+            utmAnterior: utmPrev,
+            utmActual: utmCurr,
+            remanenteEsManual: false
+        })
+        : 0;
     const diffRemanente = f29Previo ? Math.round(calcF29.remanenteAnterior - remPrevEsperado) : 0;
     const ppmRemValidados = !f29Guardado || ['borrador'].includes(String(f29Guardado.estado || 'borrador').toLowerCase())
         ? true

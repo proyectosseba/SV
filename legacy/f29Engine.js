@@ -18,8 +18,11 @@
  * Efectos secundarios: Ninguno (módulo puro; persistencia en `clientes/{id}/impuestos/{YYYY-MM}` ocurre en `server.js`).
  */
 const accounting = require('./accountingDomain');
+const honorariosDomain = require('./honorariosDomain');
+const taxParametersDomain = require('./taxParametersDomain');
 
-const DEFAULT_HONORARIOS_RATE_2026 = 0.1525; // Retención boletas de honorarios Chile 2026 (15,25%)
+const DEFAULT_HONORARIOS_RATE_2026 = 0.1525; // Mantenido por compatibilidad; el motor usa Ley 21.133 por año
+const EXCLUDED_RECORD_STATES = new Set(['anulado', 'anulada', 'borrador', 'rechazado', 'rechazada']);
 
 function roundPesos(value) {
     return Math.round(Number(value) || 0);
@@ -42,7 +45,14 @@ function previousPeriodo(periodo) {
     return `${year}-${String(month).padStart(2, '0')}`;
 }
 
+function isSegundaCategoriaHonorarios(cliente = {}) {
+    return honorariosDomain.normalizeRegimenTributario(
+        cliente.regimenTributario || cliente.REGIMEN_TRIBUTARIO
+    ) === honorariosDomain.REGIMEN_HONORARIOS;
+}
+
 function inferDefaultPpmRate(cliente = {}) {
+    if (isSegundaCategoriaHonorarios(cliente)) return 0;
     const explicit = cliente.tasaPPM ?? cliente.TASA_PPM;
     if (explicit !== undefined && explicit !== null && explicit !== '') {
         const num = Number(explicit);
@@ -57,9 +67,47 @@ function inferDefaultPpmRate(cliente = {}) {
     return 0.0025;
 }
 
+function isExcludedRecordStatus(record = {}) {
+    if (!record || typeof record !== 'object') return false;
+    if (record.anulada === true || record.anulado === true) return true;
+    const estado = String(record.estado || record.ESTADO || '').trim().toLowerCase();
+    return EXCLUDED_RECORD_STATES.has(estado);
+}
+
 function isCancelledInvoice(factura = {}) {
-    const estado = String(factura.estado || factura.ESTADO || '').trim().toLowerCase();
-    return estado === 'anulado' || estado === 'anulada';
+    return isExcludedRecordStatus(factura);
+}
+
+/**
+ * Resuelve el Remanente de Crédito Fiscal del período anterior (Cód. 504) evitando doble reajuste UTM
+ * y división por cero.
+ * - Si `remanenteEsManual === true`, respeta exactamente el monto ingresado en pesos del período actual.
+ * - Si proviene del período anterior, prioriza `remanenteAnteriorUtm * utmActual` (norma SII Cód. 77)
+ *   y como respaldo reajusta `(remanenteAnterior / utmAnterior) * utmActual`.
+ */
+function resolveReadjustedRemanente({
+    remanenteAnterior = 0,
+    remanenteAnteriorUtm = 0,
+    utmAnterior = 0,
+    utmActual = 0,
+    remanenteEsManual = false
+} = {}) {
+    const remPesos = Math.max(0, roundPesos(remanenteAnterior));
+    if (remanenteEsManual) {
+        return remPesos;
+    }
+    const remUtm = Number(remanenteAnteriorUtm) || 0;
+    const utmPrev = Number(utmAnterior) || 0;
+    const utmCurr = Number(utmActual) || 0;
+
+    if (remUtm > 0 && utmCurr > 0) {
+        return roundPesos(remUtm * utmCurr);
+    }
+    if (remPesos > 0 && utmPrev > 0 && utmCurr > 0 && utmPrev !== utmCurr) {
+        const utmBase = roundUtm(remPesos / utmPrev);
+        return roundPesos(utmBase * utmCurr);
+    }
+    return remPesos;
 }
 
 function calculateF29FromRecords({
@@ -70,9 +118,10 @@ function calculateF29FromRecords({
     tasaPPM,
     remanenteAnterior = 0,
     remanenteAnteriorUtm = 0,
+    remanenteEsManual = false,
     utmAnterior = 0,
     utmActual = 0,
-    factorUsoComun = 1,
+    factorUsoComun,
     impuestoUnicoManual = null,
     retencionHonorariosManual = null
 } = {}) {
@@ -81,9 +130,16 @@ function calculateF29FromRecords({
         return { success: false, error: 'El período debe tener formato YYYY-MM.' };
     }
 
-    const ppmRate = (tasaPPM !== undefined && tasaPPM !== null && tasaPPM !== '')
-        ? (Number(tasaPPM) > 1 ? Number(tasaPPM) / 100 : Math.max(0, Number(tasaPPM) || 0))
-        : inferDefaultPpmRate(cliente);
+    const anioPeriodo = Number(periodoNormalizado.slice(0, 4));
+    const statutoryHonorariosRate = taxParametersDomain.getStatutoryHonorariosRate(anioPeriodo);
+    const esSegundaCategoria = isSegundaCategoriaHonorarios(cliente);
+
+    const ppmRate = esSegundaCategoria
+        ? 0
+        : ((tasaPPM !== undefined && tasaPPM !== null && tasaPPM !== '')
+            ? (Number(tasaPPM) > 1 ? Number(tasaPPM) / 100 : Math.max(0, Number(tasaPPM) || 0))
+            : inferDefaultPpmRate(cliente));
+    const hasExplicitPeriodFactor = factorUsoComun !== undefined && factorUsoComun !== null && factorUsoComun !== '';
     const factorPeriodo = accounting.clampFactor(factorUsoComun, 1);
 
     let ventasNetasAfectas = 0;
@@ -133,7 +189,11 @@ function calculateF29FromRecords({
         const total = Math.abs(roundPesos(doc.TOTAL || (neto + iva)));
 
         if (tipoDoc === 'BH') {
-            const retencion = iva > 0 ? iva : roundPesos(total * DEFAULT_HONORARIOS_RATE_2026);
+            // Cód. 151 corresponde exclusivamente a retenciones practicadas en BH recibidas (COMPRA), no a BH emitidas (VENTA)
+            if (tipo === 'VENTA') {
+                continue;
+            }
+            const retencion = iva > 0 ? iva : roundPesos(total * statutoryHonorariosRate);
             retencionHonorariosCalc += retencion;
             cantidadHonorarios++;
             documentosIncluidos.push({
@@ -205,7 +265,9 @@ function calculateF29FromRecords({
                 ivaEfectivoCredito = 0;
                 ivaNoRecDoc = iva;
             } else if (tratamientoIva === 'uso_comun') {
-                const factorDoc = accounting.clampFactor(rawDoc.factorUsoComun ?? rawDoc.factorProporcionalidad, factorPeriodo);
+                const factorDoc = hasExplicitPeriodFactor
+                    ? factorPeriodo
+                    : accounting.clampFactor(rawDoc.factorUsoComun ?? rawDoc.factorProporcionalidad, factorPeriodo);
                 ivaEfectivoCredito = roundPesos(iva * factorDoc);
                 ivaNoRecDoc = Math.max(0, iva - ivaEfectivoCredito);
                 ivaUsoComunTotal += (tipoDoc === '61' ? -ivaEfectivoCredito : ivaEfectivoCredito);
@@ -247,48 +309,60 @@ function calculateF29FromRecords({
         }
     }
 
-    // Impuesto Único 2da Categoría desde liquidaciones del período
+    // Impuesto Único 2da Categoría desde liquidaciones del período (excluyendo anuladas/borradores/rechazadas)
     let impuestoUnicoCalc = 0;
     let cantidadLiquidaciones = 0;
     for (const liqDoc of liquidaciones) {
         const liqPeriodo = accounting.normalizePeriodo(liqDoc.periodo || liqDoc.mesAno || liqDoc.MES_AÑO || '');
         if (liqPeriodo !== periodoNormalizado) continue;
-        cantidadLiquidaciones++;
         const liq = liqDoc.liquidacion || liqDoc;
+        if (isExcludedRecordStatus(liqDoc) || isExcludedRecordStatus(liq)) continue;
+        cantidadLiquidaciones++;
         impuestoUnicoCalc += Math.max(0, roundPesos(
             liq.impuesto_unico ?? liq.impuestoUnico ?? liq.desc_impuesto ?? 0
         ));
     }
 
-    // Remanente crédito fiscal período anterior (con soporte de reajuste UTM si existe)
-    let remanenteAplicado = Math.max(0, roundPesos(remanenteAnterior));
-    if (remanenteAplicado === 0 && Number(remanenteAnteriorUtm) > 0 && Number(utmActual) > 0) {
-        remanenteAplicado = roundPesos(Number(remanenteAnteriorUtm) * Number(utmActual));
-    } else if (remanenteAplicado > 0 && Number(utmAnterior) > 0 && Number(utmActual) > 0 && utmAnterior !== utmActual) {
-        const utmBase = roundUtm(remanenteAplicado / Number(utmAnterior));
-        remanenteAplicado = roundPesos(utmBase * Number(utmActual));
+    // Remanente crédito fiscal período anterior (prioriza UTM oficial y evita doble reajuste si es manual)
+    const remanenteAplicado = esSegundaCategoria
+        ? 0
+        : resolveReadjustedRemanente({
+            remanenteAnterior,
+            remanenteAnteriorUtm,
+            utmAnterior,
+            utmActual,
+            remanenteEsManual
+        });
+
+    const ventasNetas = esSegundaCategoria ? 0 : Math.max(0, ventasNetasAfectas + ndVentasNeto - ncVentasNeto);
+    const comprasNetas = esSegundaCategoria ? 0 : Math.max(0, comprasNetasAfectas + ndComprasNeto - ncComprasNeto);
+    const baseImponiblePpm = esSegundaCategoria ? 0 : Math.max(0, ventasNetas + ventasExentas);
+
+    const rawDebitoFiscal = ivaVentasAfectas + ndVentasIva - ncVentasIva;
+    const rawCreditoFiscalMes = ivaComprasAfectas + ndComprasIva - ncComprasIva;
+    if (!esSegundaCategoria && rawDebitoFiscal < 0) {
+        advertencias.push(`Las Notas de Crédito de venta superan el Débito Fiscal del período por $${Math.abs(rawDebitoFiscal).toLocaleString('es-CL')}; revisa el saldo en la propuesta del SII.`);
+    }
+    if (!esSegundaCategoria && rawCreditoFiscalMes < 0) {
+        advertencias.push(`Las Notas de Crédito de compra superan el Crédito Fiscal del período por $${Math.abs(rawCreditoFiscalMes).toLocaleString('es-CL')}; revisa el ajuste en el RCV/SII.`);
     }
 
-    const ventasNetas = Math.max(0, ventasNetasAfectas + ndVentasNeto - ncVentasNeto);
-    const comprasNetas = Math.max(0, comprasNetasAfectas + ndComprasNeto - ncComprasNeto);
-    const baseImponiblePpm = Math.max(0, ventasNetas + ventasExentas);
+    const debitoFiscal = esSegundaCategoria ? 0 : Math.max(0, rawDebitoFiscal);
+    const creditoFiscalMes = esSegundaCategoria ? 0 : Math.max(0, rawCreditoFiscalMes);
+    const creditoFiscalTotal = esSegundaCategoria ? 0 : (creditoFiscalMes + remanenteAplicado);
 
-    const debitoFiscal = Math.max(0, ivaVentasAfectas + ndVentasIva - ncVentasIva);
-    const creditoFiscalMes = Math.max(0, ivaComprasAfectas + ndComprasIva - ncComprasIva);
-    const creditoFiscalTotal = creditoFiscalMes + remanenteAplicado;
-
-    let ivaAPagar = debitoFiscal - creditoFiscalTotal;
+    let ivaAPagar = esSegundaCategoria ? 0 : (debitoFiscal - creditoFiscalTotal);
     let remanenteSiguiente = 0;
     if (ivaAPagar < 0) {
         remanenteSiguiente = Math.abs(ivaAPagar);
         ivaAPagar = 0;
     }
 
-    const remanenteSiguienteUtm = Number(utmActual) > 0
+    const remanenteSiguienteUtm = (!esSegundaCategoria && Number(utmActual) > 0)
         ? roundUtm(remanenteSiguiente / Number(utmActual))
         : 0;
 
-    const ppm = roundPesos(baseImponiblePpm * ppmRate);
+    const ppm = esSegundaCategoria ? 0 : roundPesos(baseImponiblePpm * ppmRate);
     const impuestoUnico = impuestoUnicoManual !== null && impuestoUnicoManual !== undefined && impuestoUnicoManual !== ''
         ? Math.max(0, roundPesos(impuestoUnicoManual))
         : impuestoUnicoCalc;
@@ -298,11 +372,15 @@ function calculateF29FromRecords({
 
     const totalPagarF29 = ivaAPagar + ppm + impuestoUnico + retencionHonorarios;
 
-    if (cantidadVentas === 0 && cantidadCompras === 0) {
-        advertencias.push(`No existen DTEs registrados en el sistema para el período ${periodoNormalizado}.`);
-    }
-    if (ventasNetas > 0 && ppmRate === 0) {
-        advertencias.push('La tasa de PPM está en 0%. Verifica la tasa vigente en el SII para este contribuyente.');
+    if (esSegundaCategoria) {
+        advertencias.push('El contribuyente pertenece al régimen SEGUNDA_CATEGORIA_HONORARIOS: no aplica IVA ni PPM de Primera Categoría en F29.');
+    } else {
+        if (cantidadVentas === 0 && cantidadCompras === 0) {
+            advertencias.push(`No existen DTEs registrados en el sistema para el período ${periodoNormalizado}.`);
+        }
+        if (ventasNetas > 0 && ppmRate === 0) {
+            advertencias.push('La tasa de PPM está en 0%. Verifica la tasa vigente en el SII para este contribuyente.');
+        }
     }
 
     const codigos = {
@@ -436,8 +514,12 @@ function contrastWithSiiProposal(calculado, propuestaSii = {}, { tolerance = 10 
 
 module.exports = {
     DEFAULT_HONORARIOS_RATE_2026,
+    EXCLUDED_RECORD_STATES,
     previousPeriodo,
+    isSegundaCategoriaHonorarios,
+    isExcludedRecordStatus,
     inferDefaultPpmRate,
+    resolveReadjustedRemanente,
     calculateF29FromRecords,
     contrastWithSiiProposal
 };
