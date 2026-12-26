@@ -2,7 +2,7 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "version": 2,
   "framework": null,
-  "installCommand": "npm install --omit=dev --ignore-scripts",
+  "installCommand": "rm -rf node_modules legacy/node_modules && npm install --omit=dev --ignore-scripts",
   "functions": {
     "api/index.js": {
       "includeFiles": "legacy/{index.html,login.html,admin.html,cliente.html,onboarding.html,style.CSS,honorariosDomain.js,taxParametersDomain.js,js/**,img/**}",
