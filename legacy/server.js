@@ -1212,6 +1212,7 @@ app.post('/api/remuneraciones/trabajadores/guardar', async (req, res) => {
         }
         
         const trabajadorData = {
+            RUT_TRABAJADOR: rutTrabajador,
             NOMBRES: nombre.split(' ')[0] || '',
             APELLIDO_PATERNO: nombre.split(' ').slice(1).join(' ') || '',
             FECHA_CONTRATO: fechaContrato || '',
@@ -1378,6 +1379,9 @@ app.get('/api/remuneraciones/trabajadores', async (req, res) => {
 // POST /api/remuneraciones/preview — cálculo dry-run (SIN escribir en Firestore)
 app.post('/api/remuneraciones/preview', async (req, res) => {
     try {
+        if (!req.isAdmin) {
+            return res.status(403).json({ success: false, error: 'Solo el contador puede calcular liquidaciones de remuneraciones.' });
+        }
         const { clienteId, trabajadorId, variables, periodo } = req.body;
         if (!clienteId || !trabajadorId || !variables) {
             return res.status(400).json({ error: 'Se requieren clienteId, trabajadorId y variables.' });
@@ -1392,7 +1396,19 @@ app.post('/api/remuneraciones/preview', async (req, res) => {
         if (!trabajadorDoc.exists) {
             return res.status(404).json({ error: 'Trabajador no encontrado.' });
         }
-        const trabajador = { id: trabajadorDoc.id, ...trabajadorDoc.data() };
+        const rawWorker = trabajadorDoc.data() || {};
+        const trabajador = {
+            id: trabajadorDoc.id,
+            ...rawWorker,
+            RUT_TRABAJADOR: rawWorker.RUT_TRABAJADOR || trabajadorDoc.id
+        };
+        if (trabajador.ACTIVO === false || ['pendiente_validacion', 'observado'].includes(String(trabajador.estadoValidacion || '').toLowerCase())) {
+            return res.status(422).json({
+                success: false,
+                code: 'WORKER_NOT_APPROVED',
+                error: 'El trabajador está inactivo o pendiente de validación. Apruébalo antes de calcular su liquidación.'
+            });
+        }
 
         // Leer parámetros legales e indicadores económicos (respetando snapshots históricos para períodos pasados)
         const anio = periodo ? periodo.split('-')[0] : new Date().getFullYear().toString();
@@ -1445,17 +1461,77 @@ app.post('/api/remuneraciones/preview', async (req, res) => {
     }
 });
 
-// POST /api/remuneraciones/generar-pdf — genera PDF, sube a Storage y guarda en Firestore
+// POST /api/remuneraciones/generar-pdf — recalcula/valida en servidor, genera PDF, sube a Storage y guarda en Firestore
 app.post('/api/remuneraciones/generar-pdf', async (req, res) => {
     try {
-        const { clienteId, trabajadorId, periodo, liquidacion, trabajadorNombre } = req.body;
-        if (!clienteId || !trabajadorId || !periodo || !liquidacion) {
+        if (!req.isAdmin) {
+            return res.status(403).json({ success: false, error: 'Solo el contador puede emitir liquidaciones.' });
+        }
+        const { clienteId, trabajadorId, periodo, variables, liquidacion: clientLiquidacion, trabajadorNombre } = req.body;
+        if (!clienteId || !trabajadorId || !periodo || (!clientLiquidacion && !variables)) {
             return res.status(400).json({ error: 'Faltan datos obligatorios.' });
         }
+
+        let liquidacion = clientLiquidacion || {};
+        let resolvedTrabajadorNombre = trabajadorNombre || '';
+
         if (db) {
             const resolvedClient = await findClientByIdentifier(clienteId);
             if (resolvedClient) {
                 await assertClientPeriodOpen(resolvedClient.id, periodo);
+            }
+            const workerSnap = await db.collection(`clientes/${clienteId}/trabajadores`).doc(trabajadorId).get();
+            if (workerSnap.exists) {
+                const rawW = workerSnap.data() || {};
+                const trabajador = {
+                    id: workerSnap.id,
+                    ...rawW,
+                    RUT_TRABAJADOR: rawW.RUT_TRABAJADOR || workerSnap.id
+                };
+                if (trabajador.ACTIVO === false || ['pendiente_validacion', 'observado'].includes(String(trabajador.estadoValidacion || '').toLowerCase())) {
+                    return res.status(422).json({
+                        success: false,
+                        code: 'WORKER_NOT_APPROVED',
+                        error: 'El trabajador está inactivo o pendiente de validación. Apruébalo antes de emitir su liquidación.'
+                    });
+                }
+                if (!resolvedTrabajadorNombre) {
+                    resolvedTrabajadorNombre = `${trabajador.NOMBRES || ''} ${trabajador.APELLIDO_PATERNO || ''}`.trim() || trabajadorId;
+                }
+
+                // Recalcular en servidor para garantizar consistencia con Art. 43 LIR, topes UF/AFC y Cód. 48 F29
+                const anio = periodo ? String(periodo).split('-')[0] : String(new Date().getFullYear());
+                let parametrosLegales = taxParametersDomain.getDefaultLegalParameters(anio);
+                let indicadores = { uf: 40800, utm: 71500 };
+                try {
+                    const [paramDoc, resolvedInd] = await Promise.all([
+                        db.collection('parametrosLegales').doc(anio).get(),
+                        resolveServerIndicators({ periodo })
+                    ]);
+                    parametrosLegales = taxParametersDomain.normalizeLegalParameters(paramDoc.exists ? paramDoc.data() : null, anio);
+                    if (resolvedInd && (resolvedInd.uf || resolvedInd.utm)) {
+                        indicadores = {
+                            uf: Number(resolvedInd.uf) || indicadores.uf,
+                            utm: Number(resolvedInd.utm) || indicadores.utm
+                        };
+                    }
+                } catch (indErr) {
+                    console.warn('Error leyendo parámetros en generar-pdf, usando respaldo:', errorSanitizer.sanitizeForLog(indErr));
+                }
+
+                const varsParaCalculo = variables && typeof variables === 'object'
+                    ? { ...variables, RUT_TRABAJADOR: trabajador.RUT_TRABAJADOR }
+                    : {
+                        RUT_TRABAJADOR: trabajador.RUT_TRABAJADOR,
+                        DIAS_AUSENTES: Math.max(0, 30 - (Number(clientLiquidacion?.dias_trabajados) || 30)),
+                        HORAS_EXTRAS: 0,
+                        BONOS: Number(clientLiquidacion?.bonos) || 0,
+                        ANTICIPOS: Number(clientLiquidacion?.anticipos) || 0
+                    };
+                const [recalc] = procesarNomina([trabajador], [varsParaCalculo], parametrosLegales, indicadores);
+                if (recalc) {
+                    liquidacion = recalc;
+                }
             }
         }
 
@@ -1528,6 +1604,9 @@ app.post('/api/remuneraciones/generar-pdf', async (req, res) => {
         if ((liquidacion.gratificacion || 0) > 0) lineRow('Gratificación Legal', fmt(liquidacion.gratificacion));
         separator();
         lineRow('TOTAL HABERES (IMPONIBLE)', fmt(liquidacion.total_imponible), true);
+        if ((liquidacion.asignacion_familiar || 0) > 0) {
+            lineRow('Asignación Familiar (No Imponible)', fmt(liquidacion.asignacion_familiar));
+        }
 
         y += 10;
 
@@ -1624,8 +1703,10 @@ app.post('/api/remuneraciones/generar-pdf', async (req, res) => {
         await db.collection(`clientes/${clienteId}/liquidaciones`).doc(`${periodo}_${trabajadorId}`).set({
             periodo,
             trabajadorId,
-            trabajadorNombre: trabajadorNombre || '',
+            trabajadorNombre: resolvedTrabajadorNombre || trabajadorNombre || '',
             clienteId,
+            estado: 'emitida',
+            emitidoPor: (req.authUser && req.authUser.email) || 'contador',
             storagePath: urlPDF || paths.storagePath,
             nombreArchivoLocal,
             contenidoHash,
@@ -2184,7 +2265,7 @@ app.get('/api/admin/honorarios', async (req, res) => {
             boletas,
             movimientosBanco: movimientos,
             periodo: periodoNorm,
-            anioTributario: anioNorm
+            anioComercial: anioNorm
         });
 
         const abonosDisponibles = movimientos
@@ -2205,13 +2286,14 @@ app.get('/api/admin/honorarios', async (req, res) => {
             clienteId: client.id,
             regimenTributario: honorariosDomain.normalizeRegimenTributario(client.data.regimenTributario),
             periodo: periodoNorm,
-            anioTributario: anioNorm,
+            anioComercial: summary.anioComercial,
+            anioTributario: summary.anioTributario,
             estadoPeriodo: periodLock.normalizePeriodState(periodRecord && periodRecord.estado),
             periodRecord: periodRecord || { periodo: periodoNorm, estado: 'ABIERTO' },
             tasaLegalAnio: summary.tasaLegalAnio,
             resumen: summary,
             boletas: boletas.filter(b => !periodo || b.periodo === periodoNorm),
-            boletasAnio: boletas.filter(b => Number(b.anioTributario || String(b.periodo || '').slice(0, 4)) === anioNorm),
+            boletasAnio: boletas.filter(b => Number(b.anioComercial || String(b.periodo || '').slice(0, 4)) === anioNorm),
             abonosDisponibles
         });
     } catch (error) {
@@ -2472,13 +2554,14 @@ app.get('/api/cliente/honorarios', async (req, res) => {
             boletas: aprobadas,
             movimientosBanco: [],
             periodo: periodoNorm,
-            anioTributario: anioNorm
+            anioComercial: anioNorm
         });
 
         res.json({
             success: true,
             periodo: periodoNorm,
-            anioTributario: anioNorm,
+            anioComercial: summary.anioComercial,
+            anioTributario: summary.anioTributario,
             resumen: {
                 mensual: {
                     cantidad: summary.mensual.cantidad,
@@ -2486,7 +2569,9 @@ app.get('/api/cliente/honorarios', async (req, res) => {
                     retencion: summary.mensual.retencion,
                     liquido: summary.mensual.liquido,
                     cobrado: summary.mensual.cobrado,
-                    pendiente: summary.mensual.pendiente
+                    pendiente: summary.mensual.pendiente,
+                    devengado: summary.mensual.devengado,
+                    percibido: summary.mensual.percibido
                 },
                 anual: {
                     cantidad: summary.anual.cantidad,
@@ -2494,7 +2579,9 @@ app.get('/api/cliente/honorarios', async (req, res) => {
                     retencion: summary.anual.retencion,
                     liquido: summary.anual.liquido,
                     cobrado: summary.anual.cobrado,
-                    pendiente: summary.anual.pendiente
+                    pendiente: summary.anual.pendiente,
+                    devengado: summary.anual.devengado,
+                    percibido: summary.anual.percibido
                 }
             },
             data: aprobadas.filter(b => !req.query.periodo || b.periodo === periodoNorm)
@@ -2540,6 +2627,7 @@ app.post('/api/admin/f29/calcular', async (req, res) => {
             periodo,
             tasaPPM,
             remanenteAnterior,
+            remanenteEsManual = false,
             utmActual,
             utmAnterior,
             factorUsoComun,
@@ -2554,6 +2642,14 @@ app.post('/api/admin/f29/calcular', async (req, res) => {
 
         const client = await findClientByIdentifier(rutCliente);
         if (!client) return res.status(404).json({ success: false, error: 'Cliente no encontrado.' });
+
+        if (f29Engine.isSegundaCategoriaHonorarios(client.data)) {
+            return res.status(422).json({
+                success: false,
+                code: 'F29_NOT_APPLICABLE_HONORARIOS',
+                error: 'El contribuyente pertenece al régimen SEGUNDA_CATEGORIA_HONORARIOS. No corresponde calcular F29 de Primera Categoría (IVA/PPM); gestiona sus boletas en el módulo Honorarios.'
+            });
+        }
 
         const periodoNormalizado = accounting.normalizePeriodo(periodo);
         const periodoPrevio = f29Engine.previousPeriodo(periodoNormalizado);
@@ -2582,10 +2678,16 @@ app.post('/api/admin/f29/calcular', async (req, res) => {
         const remAperturaEneroUtm = (mesPeriodoStr === '01' && ejercicioActual)
             ? Number(ejercicioActual.remanenteInicialUtm || 0)
             : 0;
-        const remanenteSugerido = (remanenteAnterior !== undefined && remanenteAnterior !== null && remanenteAnterior !== '')
+        const hasExplicitRemanente = remanenteAnterior !== undefined && remanenteAnterior !== null && remanenteAnterior !== '';
+        const isManualRemanente = Boolean(remanenteEsManual || hasExplicitRemanente);
+        const remanenteSugerido = hasExplicitRemanente
             ? Number(remanenteAnterior)
             : Number(f29Previo?.remanenteSiguiente || remAperturaEnero || f29Guardado?.remanenteAnterior || 0);
-        const remanenteUtmSugerido = Number(f29Previo?.remanenteSiguienteUtm || remAperturaEneroUtm || 0);
+        const fromCurrentSavedOnly = !isManualRemanente && !f29Previo?.remanenteSiguiente && !remAperturaEnero && Boolean(f29Guardado?.remanenteAnterior);
+        const skipUtmReadjustment = isManualRemanente || fromCurrentSavedOnly;
+        const remanenteUtmSugerido = skipUtmReadjustment
+            ? 0
+            : Number(f29Previo?.remanenteSiguienteUtm || remAperturaEneroUtm || 0);
 
         const calcResult = f29Engine.calculateF29FromRecords({
             periodo: periodoNormalizado,
@@ -2595,7 +2697,8 @@ app.post('/api/admin/f29/calcular', async (req, res) => {
             tasaPPM: (tasaPPM !== undefined && tasaPPM !== null && tasaPPM !== '') ? tasaPPM : (ejercicioActual?.tasaPPM ?? undefined),
             remanenteAnterior: remanenteSugerido,
             remanenteAnteriorUtm: remanenteUtmSugerido,
-            utmAnterior: Number(utmAnterior) || Number(f29Previo?.utmActual || (mesPeriodoStr === '01' ? ejercicioActual?.utmApertura : 0) || 0),
+            remanenteEsManual: skipUtmReadjustment,
+            utmAnterior: skipUtmReadjustment ? 0 : (Number(utmAnterior) || Number(f29Previo?.utmActual || (mesPeriodoStr === '01' ? ejercicioActual?.utmApertura : 0) || 0)),
             utmActual: utmDetectada,
             factorUsoComun,
             impuestoUnicoManual,
@@ -2678,6 +2781,14 @@ app.post('/api/admin/f29/guardar', async (req, res) => {
 
         const client = await findClientByIdentifier(rutCliente);
         if (!client) return res.status(404).json({ success: false, error: 'Cliente no encontrado.' });
+
+        if (f29Engine.isSegundaCategoriaHonorarios(client.data)) {
+            return res.status(422).json({
+                success: false,
+                code: 'F29_NOT_APPLICABLE_HONORARIOS',
+                error: 'El contribuyente pertenece al régimen SEGUNDA_CATEGORIA_HONORARIOS. No corresponde declarar F29 de Primera Categoría (IVA/PPM).'
+            });
+        }
 
         const periodoNormalizado = accounting.normalizePeriodo(periodo);
         await assertClientPeriodOpen(client.id, periodoNormalizado);
@@ -3337,7 +3448,7 @@ app.post('/api/admin/cuadratura', async (req, res) => {
         if (!req.isAdmin) return res.status(403).json({ success: false, error: 'Solo el contador puede ejecutar cuadraturas.' });
         if (!db) return res.status(503).json({ success: false, error: 'Firestore no está disponible.' });
 
-        const { rutCliente, periodo, tasaPPM, remanenteAnterior, factorUsoComun } = req.body || {};
+        const { rutCliente, periodo, tasaPPM, remanenteAnterior, remanenteEsManual = false, utmActual, factorUsoComun } = req.body || {};
         if (!rutCliente || !periodo) {
             return res.status(400).json({ success: false, error: 'Se requiere rutCliente y período (YYYY-MM).' });
         }
@@ -3356,7 +3467,8 @@ app.post('/api/admin/cuadratura', async (req, res) => {
             liqsSnap,
             saldosSnap,
             f29ActualSnap,
-            f29PrevioSnap
+            f29PrevioSnap,
+            indicadores
         ] = await Promise.all([
             db.collection(`clientes/${client.id}/facturas`).get(),
             db.collection(`clientes/${client.id}/asientos`).get(),
@@ -3365,8 +3477,13 @@ app.post('/api/admin/cuadratura', async (req, res) => {
             db.collection(`clientes/${client.id}/liquidaciones`).get(),
             db.collection(`clientes/${client.id}/saldosFavor`).get(),
             db.collection(`clientes/${client.id}/impuestos`).doc(periodoNorm).get(),
-            periodoPrevio ? db.collection(`clientes/${client.id}/impuestos`).doc(periodoPrevio).get() : Promise.resolve(null)
+            periodoPrevio ? db.collection(`clientes/${client.id}/impuestos`).doc(periodoPrevio).get() : Promise.resolve(null),
+            resolveServerIndicators({ periodo: periodoNorm })
         ]);
+
+        const f29GuardadoData = f29ActualSnap.exists ? f29ActualSnap.data() : null;
+        const f29PrevioData = f29PrevioSnap && f29PrevioSnap.exists ? f29PrevioSnap.data() : null;
+        const utmDetectada = Number(utmActual) || Number(f29GuardadoData?.utmActual) || Number(indicadores?.utm) || 0;
 
         const result = cuadraturaEngine.evaluateClientPeriodCuadratura({
             clienteId: client.id,
@@ -3378,10 +3495,13 @@ app.post('/api/admin/cuadratura', async (req, res) => {
             cartolas: cartolasSnap.docs.map(d => ({ id: d.id, ...d.data() })),
             liquidaciones: liqsSnap.docs.map(d => ({ id: d.id, ...d.data() })),
             saldosFavor: saldosSnap.docs.map(d => ({ id: d.id, ...d.data() })),
-            f29Guardado: f29ActualSnap.exists ? f29ActualSnap.data() : null,
-            f29Previo: f29PrevioSnap && f29PrevioSnap.exists ? f29PrevioSnap.data() : null,
+            f29Guardado: f29GuardadoData,
+            f29Previo: f29PrevioData,
             tasaPPM,
             remanenteAnterior,
+            remanenteEsManual: Boolean(remanenteEsManual),
+            utmActual: utmDetectada,
+            utmAnterior: Number(f29PrevioData?.utmActual || 0),
             factorUsoComun
         });
 

@@ -41,7 +41,22 @@
         2028: 0.17
     };
 
-    const VALID_BOLETA_STATES = ['PENDIENTE', 'PARCIAL', 'COBRADO'];
+    const VALID_BOLETA_STATES = ['PENDIENTE', 'PARCIAL', 'COBRADO', 'ANULADA'];
+    const EXCLUDED_BOLETA_STATES = ['ANULADA', 'ANULADO', 'RECHAZADA', 'RECHAZADO', 'BORRADOR'];
+
+    function normalizeBoletaStateInput(value) {
+        const raw = String(value || 'PENDIENTE').trim().toUpperCase();
+        if (raw === 'PAGADA' || raw === 'PAGADO' || raw === 'COBRADA') return 'COBRADO';
+        if (raw === 'ANULADO') return 'ANULADA';
+        return raw;
+    }
+
+    function isExcludedBoleta(boleta) {
+        if (!boleta || typeof boleta !== 'object') return true;
+        if (boleta.anulada === true || boleta.anulado === true) return true;
+        const estado = String(boleta.estado || boleta.ESTADO || '').trim().toUpperCase();
+        return EXCLUDED_BOLETA_STATES.includes(estado);
+    }
 
     function normalizeRegimenTributario(value) {
         const raw = String(value || '').trim();
@@ -158,8 +173,9 @@
         }
 
         const periodo = normalizePeriodo(raw.periodo || raw.PERIODO, fecha);
-        const anioTributario = Number(raw.anioTributario || raw.anio_tributario || periodo.slice(0, 4));
-        const defaultRate = getDefaultRetentionRate(anioTributario, options.ratesByYear);
+        const anioComercial = Number(raw.anioComercial || raw.anio_comercial || periodo.slice(0, 4));
+        const anioTributario = anioComercial + 1;
+        const defaultRate = getDefaultRetentionRate(anioComercial, options.ratesByYear);
         const parsedRate = parseRateInput(
             raw.tasaRetencion ?? raw.tasa_retencion ?? raw.retencionPct,
             defaultRate
@@ -173,30 +189,41 @@
             raw.excepcionRetencion || Math.abs(amounts.tasaRetencion - defaultRate) > 0.00001
         );
 
-        const rawEstado = String(raw.estado || raw.ESTADO || 'PENDIENTE').trim().toUpperCase();
+        const rawEstado = normalizeBoletaStateInput(raw.estado || raw.ESTADO || 'PENDIENTE');
         if (!VALID_BOLETA_STATES.includes(rawEstado)) {
-            return { success: false, error: 'El estado de la boleta debe ser PENDIENTE, PARCIAL o COBRADO.' };
+            return { success: false, error: 'El estado de la boleta debe ser PENDIENTE, PARCIAL, COBRADO o ANULADA.' };
         }
 
-        let montoCobrado = raw.montoCobrado !== undefined && raw.montoCobrado !== '' && raw.montoCobrado !== null
-            ? parseAmount(raw.montoCobrado)
-            : (rawEstado === 'COBRADO' ? amounts.montoLiquido : 0);
-
-        if (!Number.isFinite(montoCobrado) || montoCobrado < 0) {
-            return { success: false, error: 'El monto cobrado no puede ser negativo.' };
-        }
-        if (montoCobrado > amounts.montoLiquido) {
-            montoCobrado = amounts.montoLiquido;
-        }
-
-        const saldoPendiente = Math.max(0, amounts.montoLiquido - montoCobrado);
+        let montoCobrado = 0;
+        let saldoPendiente = 0;
         let estado = rawEstado;
-        if (saldoPendiente === 0 && amounts.montoLiquido > 0) {
-            estado = 'COBRADO';
-        } else if (montoCobrado > 0 && saldoPendiente > 0) {
-            estado = 'PARCIAL';
+        let aprobada = Boolean(raw.aprobada);
+
+        if (rawEstado === 'ANULADA') {
+            montoCobrado = 0;
+            saldoPendiente = 0;
+            estado = 'ANULADA';
+            aprobada = false;
         } else {
-            estado = 'PENDIENTE';
+            montoCobrado = raw.montoCobrado !== undefined && raw.montoCobrado !== '' && raw.montoCobrado !== null
+                ? parseAmount(raw.montoCobrado)
+                : (rawEstado === 'COBRADO' ? amounts.montoLiquido : 0);
+
+            if (!Number.isFinite(montoCobrado) || montoCobrado < 0) {
+                return { success: false, error: 'El monto cobrado no puede ser negativo.' };
+            }
+            if (montoCobrado > amounts.montoLiquido) {
+                montoCobrado = amounts.montoLiquido;
+            }
+
+            saldoPendiente = Math.max(0, amounts.montoLiquido - montoCobrado);
+            if (saldoPendiente === 0 && amounts.montoLiquido > 0) {
+                estado = 'COBRADO';
+            } else if (montoCobrado > 0 && saldoPendiente > 0) {
+                estado = 'PARCIAL';
+            } else {
+                estado = 'PENDIENTE';
+            }
         }
 
         const boletaKey = `${periodo}_${folio.replace(/[^a-zA-Z0-9]/g, '')}_${normalizeRutCompact(rutReceptor)}`;
@@ -208,6 +235,7 @@
                 boletaKey,
                 fecha,
                 periodo,
+                anioComercial,
                 anioTributario,
                 folio,
                 rutReceptor,
@@ -221,7 +249,7 @@
                 montoCobrado,
                 saldoPendiente,
                 estado,
-                aprobada: Boolean(raw.aprobada),
+                aprobada,
                 comprobanteRef: String(raw.comprobanteRef || raw.comprobante_ref || '').trim(),
                 notaInterna: String(raw.notaInterna || raw.nota_interna || '').trim(),
                 movimientosConciliados: Array.isArray(raw.movimientosConciliados) ? raw.movimientosConciliados : []
@@ -328,18 +356,51 @@
     }
 
     function aggregateBoletas(boletas, movimientosBanco) {
-        const totals = boletas.reduce((acc, b) => {
-            acc.cantidad += 1;
-            acc.bruto += Math.round(Number(b.montoBruto) || 0);
-            acc.retencion += Math.round(Number(b.montoRetencion) || 0);
-            acc.liquido += Math.round(Number(b.montoLiquido) || 0);
-            acc.cobrado += Math.round(Number(b.montoCobrado) || 0);
-            acc.pendiente += Math.round(Number(b.saldoPendiente) || 0);
-            return acc;
-        }, { cantidad: 0, bruto: 0, retencion: 0, liquido: 0, cobrado: 0, pendiente: 0 });
+        const list = Array.isArray(boletas) ? boletas : [];
+        let excluidas = 0;
 
+        const totals = list.reduce((acc, b) => {
+            if (isExcludedBoleta(b)) {
+                excluidas += 1;
+                return acc;
+            }
+            const bruto = Math.round(Number(b.montoBruto) || 0);
+            const retencion = Math.round(Number(b.montoRetencion) || 0);
+            const liquido = Math.round(Number(b.montoLiquido) || 0);
+            const cobrado = Math.round(Number(b.montoCobrado) || 0);
+            const pendiente = Math.round(Number(b.saldoPendiente) || 0);
+
+            acc.cantidad += 1;
+            acc.bruto += bruto;
+            acc.retencion += retencion;
+            acc.liquido += liquido;
+            acc.cobrado += cobrado;
+            acc.pendiente += pendiente;
+
+            // Base percibida (Art. 42 N° 2 LIR): solo porción efectivamente cobrada
+            if (cobrado > 0) {
+                acc.percibido.cantidad += 1;
+                const fullPaid = String(b.estado || '').toUpperCase() === 'COBRADO' || (liquido > 0 && cobrado >= liquido);
+                const ratio = liquido > 0 ? Math.min(1, cobrado / liquido) : 0;
+                acc.percibido.bruto += fullPaid ? bruto : Math.round(bruto * ratio);
+                acc.percibido.retencion += fullPaid ? retencion : Math.round(retencion * ratio);
+                acc.percibido.liquido += cobrado;
+            }
+            return acc;
+        }, {
+            cantidad: 0,
+            bruto: 0,
+            retencion: 0,
+            liquido: 0,
+            cobrado: 0,
+            pendiente: 0,
+            percibido: { cantidad: 0, bruto: 0, retencion: 0, liquido: 0 }
+        });
+
+        // Restringe abonos conciliados estrictamente a movimientos vinculados a honorarios
         const abonosConciliadosBanco = (movimientosBanco || []).reduce((sum, m) => {
-            if (m.conciliado === false && !m.boletaId && !m.matchHonorarios) return sum;
+            if (!m || typeof m !== 'object') return sum;
+            if (!m.matchHonorarios && !m.boletaId) return sum;
             return sum + extractPositiveBankAbono(m);
         }, 0);
 
@@ -347,7 +408,20 @@
         const diferenciaCajaVsCobrado = abonosConciliadosBanco - totals.cobrado;
 
         return {
-            ...totals,
+            cantidad: totals.cantidad,
+            excluidas,
+            bruto: totals.bruto,
+            retencion: totals.retencion,
+            liquido: totals.liquido,
+            cobrado: totals.cobrado,
+            pendiente: totals.pendiente,
+            devengado: {
+                cantidad: totals.cantidad,
+                bruto: totals.bruto,
+                retencion: totals.retencion,
+                liquido: totals.liquido
+            },
+            percibido: totals.percibido,
             abonosConciliadosBanco,
             diferenciaCajaVsLiquido,
             diferenciaCajaVsCobrado,
@@ -355,27 +429,35 @@
         };
     }
 
-    function calculateHonorariosSummary({ boletas = [], movimientosBanco = [], periodo, anioTributario } = {}) {
+    function calculateHonorariosSummary({ boletas = [], movimientosBanco = [], periodo, anioComercial, anioTributario } = {}) {
         const periodoNorm = normalizePeriodo(periodo);
-        const anioNorm = Number(anioTributario || (periodoNorm ? periodoNorm.slice(0, 4) : new Date().getFullYear()));
+        const anioComercialNorm = Number(
+            anioComercial ||
+            (periodoNorm ? periodoNorm.slice(0, 4) : (anioTributario || new Date().getFullYear()))
+        );
+        const anioTributarioNorm = anioComercialNorm + 1;
 
         const boletasMensuales = periodoNorm
             ? boletas.filter(b => normalizePeriodo(b.periodo, b.fecha) === periodoNorm)
             : boletas;
-        const boletasAnuales = boletas.filter(b => Number(b.anioTributario || normalizePeriodo(b.periodo, b.fecha).slice(0, 4)) === anioNorm);
+        const boletasAnuales = boletas.filter(b => {
+            const bAnio = Number(b.anioComercial || normalizePeriodo(b.periodo, b.fecha).slice(0, 4));
+            return bAnio === anioComercialNorm;
+        });
 
         const movsMensuales = periodoNorm
             ? movimientosBanco.filter(m => normalizePeriodo(m.periodo, m.fecha) === periodoNorm)
             : movimientosBanco;
         const movsAnuales = movimientosBanco.filter(m => {
             const p = normalizePeriodo(m.periodo, m.fecha);
-            return p && Number(p.slice(0, 4)) === anioNorm;
+            return p && Number(p.slice(0, 4)) === anioComercialNorm;
         });
 
         return {
             periodo: periodoNorm,
-            anioTributario: anioNorm,
-            tasaLegalAnio: getDefaultRetentionRate(anioNorm),
+            anioComercial: anioComercialNorm,
+            anioTributario: anioTributarioNorm,
+            tasaLegalAnio: getDefaultRetentionRate(anioComercialNorm),
             mensual: aggregateBoletas(boletasMensuales, movsMensuales),
             anual: aggregateBoletas(boletasAnuales, movsAnuales)
         };
@@ -383,12 +465,14 @@
 
     function sanitizeBoletaForClient(boleta) {
         if (!boleta || typeof boleta !== 'object') return null;
-        if (!boleta.aprobada) return null;
+        if (!boleta.aprobada || isExcludedBoleta(boleta)) return null;
+        const anioComercial = Number(boleta.anioComercial || normalizePeriodo(boleta.periodo, boleta.fecha).slice(0, 4)) || 0;
         return {
             id: boleta.id || boleta.boletaKey,
             fecha: boleta.fecha || '',
             periodo: boleta.periodo || '',
-            anioTributario: Number(boleta.anioTributario) || 0,
+            anioComercial,
+            anioTributario: anioComercial ? anioComercial + 1 : (Number(boleta.anioTributario) || 0),
             folio: boleta.folio || '',
             rutReceptor: boleta.rutReceptor || '',
             nombreReceptor: boleta.nombreReceptor || '',
@@ -408,9 +492,11 @@
         REGIMEN_HONORARIOS,
         STATUTORY_RETENTION_RATES,
         VALID_BOLETA_STATES,
+        EXCLUDED_BOLETA_STATES,
         normalizeRegimenTributario,
         getRegimenDisplayLabel,
         getDefaultRetentionRate,
+        isExcludedBoleta,
         computeBoletaAmounts,
         normalizeBoletaHonorarios,
         applyBankAbonoToBoleta,

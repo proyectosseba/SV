@@ -46,6 +46,32 @@
         2028: 90.0
     });
 
+    // Tope imponible Seguro de Cesantía (AFC) fijado anualmente por Superintendencia de Pensiones
+    const DEFAULT_TOPE_CESANTIA_UF_BY_YEAR = Object.freeze({
+        2024: 126.6,
+        2025: 131.9,
+        2026: 135.2,
+        2027: 135.2,
+        2028: 135.2
+    });
+
+    // Ingreso Mínimo Mensual (IMM) referencial por año (base tope Gratificación Art. 50: 4.75 IMM / 12)
+    const DEFAULT_SUELDO_MINIMO_BY_YEAR = Object.freeze({
+        2024: 500000,
+        2025: 510636,
+        2026: 529000,
+        2027: 539000,
+        2028: 539000
+    });
+
+    // Tramos referenciales de Asignación Familiar (Ley 18.987 — haber no imponible / no tributable)
+    const DEFAULT_ASIGNACION_FAMILIAR_TRAMOS = Object.freeze([
+        Object.freeze({ tramo: 'A', hastaPesos: 586227, montoPorCarga: 21243 }),
+        Object.freeze({ tramo: 'B', hastaPesos: 856247, montoPorCarga: 13036 }),
+        Object.freeze({ tramo: 'C', hastaPesos: 1335450, montoPorCarga: 4119 }),
+        Object.freeze({ tramo: 'D', hastaPesos: null, montoPorCarga: 0 })
+    ]);
+
     // Tasas legales de retención de boletas de honorarios (Ley 21.133)
     const STATUTORY_HONORARIOS_RATES = Object.freeze({
         2024: 0.1375,
@@ -128,14 +154,19 @@
     function getDefaultLegalParameters(anio) {
         const year = normalizeYear(anio);
         const tope = DEFAULT_TOPES_UF_BY_YEAR[year] ?? 90.0;
+        const topeCesantiaUF = DEFAULT_TOPE_CESANTIA_UF_BY_YEAR[year] ?? 135.2;
+        const sueldoMinimo = DEFAULT_SUELDO_MINIMO_BY_YEAR[year] ?? 529000;
         return {
             anio: year,
             tasasAFP: { ...DEFAULT_TASAS_AFP },
             topeImponibleUF: tope,
+            topeCesantiaUF,
+            sueldoMinimo,
             tasaSalud: 7.0,
             tasaCesantiaIndefinido: 0.6,
             tasaCesantiaPlazoFijo: 3.0,
             tablaImpuestoUnico: cloneDefaultTramos(),
+            tramosAsignacionFamiliar: DEFAULT_ASIGNACION_FAMILIAR_TRAMOS.map(t => ({ ...t })),
             source: 'default_art43',
             actualizadoEn: null,
             actualizadoPor: null
@@ -162,22 +193,48 @@
         const tablaImpuestoUnico = normalizeImpuestoUnicoTramos(raw.tablaImpuestoUnico);
 
         const tope = Number(raw.topeImponibleUF);
+        const topeCes = Number(raw.topeCesantiaUF);
+        const imm = Number(raw.sueldoMinimo);
         const salud = Number(raw.tasaSalud);
         const cesInd = Number(raw.tasaCesantiaIndefinido);
         const cesFijo = Number(raw.tasaCesantiaPlazoFijo);
+        const tramosAsig = Array.isArray(raw.tramosAsignacionFamiliar) && raw.tramosAsignacionFamiliar.length > 0
+            ? raw.tramosAsignacionFamiliar
+            : defaults.tramosAsignacionFamiliar;
 
         return {
             anio: year,
             tasasAFP,
             topeImponibleUF: Number.isFinite(tope) && tope > 0 ? Number(tope.toFixed(2)) : defaults.topeImponibleUF,
+            topeCesantiaUF: Number.isFinite(topeCes) && topeCes > 0 ? Number(topeCes.toFixed(2)) : defaults.topeCesantiaUF,
+            sueldoMinimo: Number.isFinite(imm) && imm > 0 ? Math.round(imm) : defaults.sueldoMinimo,
             tasaSalud: Number.isFinite(salud) && salud > 0 && salud <= 30 ? Number(salud.toFixed(2)) : defaults.tasaSalud,
             tasaCesantiaIndefinido: Number.isFinite(cesInd) && cesInd >= 0 && cesInd <= 15 ? Number(cesInd.toFixed(2)) : defaults.tasaCesantiaIndefinido,
             tasaCesantiaPlazoFijo: Number.isFinite(cesFijo) && cesFijo >= 0 && cesFijo <= 15 ? Number(cesFijo.toFixed(2)) : defaults.tasaCesantiaPlazoFijo,
             tablaImpuestoUnico,
+            tramosAsignacionFamiliar: tramosAsig,
             source: hasCustomTramos ? (raw.source || 'firestore') : 'default_art43',
             actualizadoEn: raw.actualizadoEn || null,
             actualizadoPor: raw.actualizadoPor || null
         };
+    }
+
+    /**
+     * Calcula la Asignación Familiar (haber no imponible / no tributable) según tramo de ingreso y número de cargas.
+     */
+    function calculateAsignacionFamiliar(ingresoBase, cargasFamiliares, tramos) {
+        const cargas = Math.max(0, Math.floor(Number(cargasFamiliares) || 0));
+        const ingreso = Math.max(0, Number(ingresoBase) || 0);
+        if (cargas <= 0 || ingreso <= 0) return 0;
+
+        const pool = Array.isArray(tramos) && tramos.length > 0 ? tramos : DEFAULT_ASIGNACION_FAMILIAR_TRAMOS;
+        for (const t of pool) {
+            const limit = t.hastaPesos === null || t.hastaPesos === undefined ? Infinity : Number(t.hastaPesos);
+            if (ingreso <= limit) {
+                return Math.max(0, Math.round(Number(t.montoPorCarga) || 0)) * cargas;
+            }
+        }
+        return 0;
     }
 
     function validateLegalParametersPayload(payload, anio) {
@@ -456,6 +513,9 @@
         DEFAULT_IMPUESTO_UNICO_TRAMOS,
         DEFAULT_TASAS_AFP,
         DEFAULT_TOPES_UF_BY_YEAR,
+        DEFAULT_TOPE_CESANTIA_UF_BY_YEAR,
+        DEFAULT_SUELDO_MINIMO_BY_YEAR,
+        DEFAULT_ASIGNACION_FAMILIAR_TRAMOS,
         STATUTORY_HONORARIOS_RATES,
         PERIOD_REOPEN_SUGGESTIONS,
         normalizeYear,
@@ -465,6 +525,7 @@
         normalizeLegalParameters,
         validateLegalParametersPayload,
         calculateImpuestoUnico,
+        calculateAsignacionFamiliar,
         buildVigenciaBadgeText,
         getStatutoryHonorariosRate,
         evaluateFiscalYearParametersStatus,

@@ -156,3 +156,117 @@ test('Importación CSV de honorarios y bloqueo HTTP 423 en período CERRADO con 
     const allowedAgain = periodLock.assertPeriodEditable(reopenOk.value, '2026-12');
     assert.equal(allowedAgain.allowed, true);
 });
+
+test('5. Estado ANULADA (y alias PAGADA) excluido de totales y de Portal Cliente junto a RECHAZADA/BORRADOR', () => {
+    const pagada = honorarios.normalizeBoletaHonorarios({
+        fecha: '2026-12-03',
+        folio: '401',
+        rutReceptor: '76.111.222-3',
+        montoBruto: 500000,
+        estado: 'PAGADA',
+        aprobada: true
+    });
+    assert.equal(pagada.success, true);
+    assert.equal(pagada.value.estado, 'COBRADO');
+    assert.equal(pagada.value.montoCobrado, pagada.value.montoLiquido);
+
+    const anulada = honorarios.normalizeBoletaHonorarios({
+        fecha: '2026-12-04',
+        folio: '402',
+        rutReceptor: '76.111.222-3',
+        montoBruto: 900000,
+        estado: 'ANULADA',
+        aprobada: true
+    });
+    assert.equal(anulada.success, true);
+    assert.equal(anulada.value.estado, 'ANULADA');
+    assert.equal(anulada.value.aprobada, false);
+    assert.equal(anulada.value.montoCobrado, 0);
+    assert.equal(anulada.value.saldoPendiente, 0);
+
+    const rechazadaRaw = { ...pagada.value, id: '403', folio: '403', estado: 'RECHAZADA', aprobada: true };
+    const borradorRaw = { ...pagada.value, id: '404', folio: '404', estado: 'BORRADOR', aprobada: true };
+
+    const resumen = honorarios.calculateHonorariosSummary({
+        boletas: [pagada.value, anulada.value, rechazadaRaw, borradorRaw],
+        movimientosBanco: [],
+        periodo: '2026-12',
+        anioComercial: 2026
+    });
+
+    assert.equal(resumen.mensual.cantidad, 1);
+    assert.equal(resumen.mensual.excluidas, 3);
+    assert.equal(resumen.mensual.bruto, 500000);
+
+    // Portal Cliente no recibe ANULADA, RECHAZADA ni BORRADOR
+    const visibles = [pagada.value, anulada.value, rechazadaRaw, borradorRaw]
+        .map(honorarios.sanitizeBoletaForClient)
+        .filter(Boolean);
+    assert.equal(visibles.length, 1);
+    assert.equal(visibles[0].folio, '401');
+});
+
+test('6. Métricas separadas devengado vs. percibido y año comercial vs. año tributario (AT = año + 1)', () => {
+    const cobrada = honorarios.normalizeBoletaHonorarios({
+        fecha: '2026-12-05',
+        folio: '501',
+        rutReceptor: '76.111.222-3',
+        montoBruto: 1000000,
+        estado: 'COBRADO'
+    }).value;
+    const pendiente = honorarios.normalizeBoletaHonorarios({
+        fecha: '2026-12-20',
+        folio: '502',
+        rutReceptor: '76.111.222-3',
+        montoBruto: 1000000,
+        estado: 'PENDIENTE'
+    }).value;
+
+    assert.equal(cobrada.anioComercial, 2026);
+    assert.equal(cobrada.anioTributario, 2027);
+
+    const resumen = honorarios.calculateHonorariosSummary({
+        boletas: [cobrada, pendiente],
+        movimientosBanco: [],
+        periodo: '2026-12',
+        anioComercial: 2026
+    });
+
+    assert.equal(resumen.anioComercial, 2026);
+    assert.equal(resumen.anioTributario, 2027);
+    // Devengado suma ambas boletas emitidas ($2.000.000); Percibido suma solo la cobrada ($1.000.000)
+    assert.equal(resumen.mensual.devengado.bruto, 2000000);
+    assert.equal(resumen.mensual.devengado.retencion, 305000);
+    assert.equal(resumen.mensual.percibido.cantidad, 1);
+    assert.equal(resumen.mensual.percibido.bruto, 1000000);
+    assert.equal(resumen.mensual.percibido.retencion, 152500);
+    assert.equal(resumen.mensual.percibido.liquido, 847500);
+});
+
+test('7. abonosConciliadosBanco ignora abonos bancarios sin vínculo de honorarios (matchHonorarios / boletaId)', () => {
+    const boleta = honorarios.normalizeBoletaHonorarios({
+        fecha: '2026-12-05',
+        folio: '601',
+        rutReceptor: '76.111.222-3',
+        montoBruto: 1000000,
+        estado: 'COBRADO'
+    }).value;
+
+    const movimientosBanco = [
+        { fecha: '2026-12-06', periodo: '2026-12', abono: 847500, conciliado: true, matchHonorarios: true },
+        // Abono de otra operación (sin matchHonorarios ni boletaId) -> NO debe inflar cruce
+        { fecha: '2026-12-07', periodo: '2026-12', abono: 500000, conciliado: true },
+        { fecha: '2026-12-08', periodo: '2026-12', abono: 250000 }
+    ];
+
+    const resumen = honorarios.calculateHonorariosSummary({
+        boletas: [boleta],
+        movimientosBanco,
+        periodo: '2026-12',
+        anioComercial: 2026
+    });
+
+    assert.equal(resumen.mensual.abonosConciliadosBanco, 847500);
+    assert.equal(resumen.mensual.diferenciaCajaVsLiquido, 0);
+    assert.equal(resumen.mensual.cuadradoCaja, true);
+});

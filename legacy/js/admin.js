@@ -3318,7 +3318,7 @@ async function previewNomina() {
     try {
         const response = await fetch('/api/remuneraciones/preview', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: { 'Content-Type': 'application/json', ...await adminAuthHeaders() },
             body: JSON.stringify({ clienteId, trabajadorId, variables, periodo })
         });
 
@@ -3329,11 +3329,12 @@ async function previewNomina() {
             return;
         }
 
-        // Guardar para usar en generarPDFFinal
+        // Guardar para usar en generarPDFFinal (incluye variables para recálculo autoritativo en servidor)
         window.currentPreviewData = {
             clienteId,
             trabajadorId,
             periodo,
+            variables,
             liquidacion: result.liquidacion,
             trabajadorNombre: result.trabajador?.nombre || trabajadorId,
             parametrosUsados: result.parametrosUsados
@@ -3380,6 +3381,7 @@ function renderPreview(result) {
             ${liq.bonos > 0 ? row('Bonos / Comisiones', fmt(liq.bonos)) : ''}
             ${liq.gratificacion > 0 ? row('Gratificación Legal', fmt(liq.gratificacion)) : ''}
             ${row('TOTAL IMPONIBLE', fmt(liq.total_imponible), true)}
+            ${liq.asignacion_familiar > 0 ? row(`Asignación Familiar (${liq.cargas_familiares || 0} carga/s · no imponible)`, fmt(liq.asignacion_familiar)) : ''}
         </div>
 
         <!-- Descuentos -->
@@ -3387,6 +3389,7 @@ function renderPreview(result) {
             <div style="font-size:11px; font-weight:700; color:#e74c3c; letter-spacing:1px; margin-bottom:6px;">▸ DESCUENTOS LEGALES</div>
             ${row('AFP', fmt(liq.desc_afp))}
             ${row('Salud (FONASA / ISAPRE)', fmt(liq.desc_salud))}
+            ${liq.adicional_isapre > 0 ? row('  ↳ Adicional Isapre (no rebaja Imp. Único)', fmt(liq.adicional_isapre)) : ''}
             ${liq.desc_cesantia > 0 ? row('Seguro de Cesantía', fmt(liq.desc_cesantia)) : ''}
             ${liq.impuesto_unico > 0 ? row('Impuesto Único 2ª Cat.', fmt(liq.impuesto_unico)) : ''}
         </div>
@@ -3413,25 +3416,8 @@ function renderPreview(result) {
 
 function cerrarPreview() {
     document.getElementById('modal-preview-nomina').style.display = 'none';
-    // Reabrir modal de variables para poder editar
+    // Reabrir modal de variables conservando los valores actuales en edición
     document.getElementById('modal-variables-nomina').style.display = 'flex';
-
-    // Si el cliente envió variables para este trabajador y período, precargarlas automáticamente
-    const periodoActualVal = document.getElementById('var-periodo').value;
-    if (t.clienteId && t.id && periodoActualVal) {
-        fetch(`${API_BASE_URL}/admin/variables-cliente?clienteId=${encodeURIComponent(t.clienteId)}&periodo=${encodeURIComponent(periodoActualVal)}&rutTrabajador=${encodeURIComponent(t.id)}`)
-            .then(r => r.json())
-            .then(res => {
-                if (res.success && Array.isArray(res.data) && res.data.length > 0) {
-                    const v = res.data[0];
-                    document.getElementById('var-dias').value = Math.max(0, 30 - (Number(v.ausencias) || 0));
-                    document.getElementById('var-he').value = Number(v.horas_extras) || 0;
-                    document.getElementById('var-bonos').value = Number(v.bonos) || 0;
-                    document.getElementById('var-anticipos').value = Number(v.anticipos) || 0;
-                }
-            })
-            .catch(() => {});
-    }
 }
 
 async function generarPDFFinal() {
@@ -3450,7 +3436,7 @@ async function generarPDFFinal() {
     try {
         const response = await fetch('/api/remuneraciones/generar-pdf', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: { 'Content-Type': 'application/json', ...await adminAuthHeaders() },
             body: JSON.stringify(window.currentPreviewData)
         });
 
@@ -4344,7 +4330,10 @@ window.calcularF29DesdeRegistros = async function(useCustomParams = false) {
         const utmVal = document.getElementById('f29-param-utm')?.value;
         const usoComunVal = document.getElementById('f29-param-uso-comun')?.value;
         if (ppmVal !== '' && ppmVal !== undefined) body.tasaPPM = Number(ppmVal) / 100;
-        if (remVal !== '' && remVal !== undefined) body.remanenteAnterior = Number(remVal);
+        if (remVal !== '' && remVal !== undefined) {
+            body.remanenteAnterior = Number(remVal);
+            body.remanenteEsManual = true;
+        }
         if (impUnicoVal !== '' && impUnicoVal !== undefined) body.impuestoUnicoManual = Number(impUnicoVal);
         if (honVal !== '' && honVal !== undefined) body.retencionHonorariosManual = Number(honVal);
         if (utmVal !== '' && utmVal !== undefined) body.utmActual = Number(utmVal);
@@ -4849,6 +4838,7 @@ window.ejecutarCuadraturaIntegral = async function() {
 
     const ppmVal = document.getElementById('f29-param-ppm')?.value;
     const remVal = document.getElementById('f29-param-remanente')?.value;
+    const utmVal = document.getElementById('f29-param-utm')?.value;
     const usoVal = document.getElementById('f29-param-uso-comun')?.value;
     try {
         const res = await fetch(`${API_BASE_URL}/admin/cuadratura`, {
@@ -4859,6 +4849,8 @@ window.ejecutarCuadraturaIntegral = async function() {
                 periodo,
                 tasaPPM: ppmVal !== '' ? Number(ppmVal) / 100 : undefined,
                 remanenteAnterior: remVal !== '' ? Number(remVal) : undefined,
+                remanenteEsManual: remVal !== '',
+                utmActual: utmVal !== '' ? Number(utmVal) : undefined,
                 factorUsoComun: usoVal !== '' ? Number(usoVal) / 100 : 1
             })
         });
@@ -6796,8 +6788,22 @@ function formatHonMoney(n) {
 }
 
 window.actualizarPreviewBoletaHonorarios = function() {
+    const fechaVal = String(document.getElementById('hon-fecha')?.value || '').trim();
+    const tasaEl = document.getElementById('hon-tasa');
+    // Sincronizar tasa legal Ley 21.133 cuando cambia el año de #hon-fecha
+    if (tasaEl && /^\d{4}-\d{2}-\d{2}$/.test(fechaVal)) {
+        const fechaYear = fechaVal.slice(0, 4);
+        if (tasaEl.dataset.syncedYear !== fechaYear) {
+            const statutoryRate = window.SVHonorariosDomain
+                ? window.SVHonorariosDomain.getDefaultRetentionRate(Number(fechaYear))
+                : (window.SVTaxParameters ? window.SVTaxParameters.getStatutoryHonorariosRate(Number(fechaYear)) : 0.1525);
+            tasaEl.value = String(Number((statutoryRate * 100).toFixed(2)));
+            tasaEl.dataset.syncedYear = fechaYear;
+        }
+    }
+
     const bruto = Number(document.getElementById('hon-bruto')?.value) || 0;
-    const tasaPct = Number(document.getElementById('hon-tasa')?.value);
+    const tasaPct = Number(tasaEl?.value);
     const estado = document.getElementById('hon-estado')?.value || 'PENDIENTE';
     const preview = document.getElementById('hon-preview-calc');
     const tasaDecimal = Number.isFinite(tasaPct) ? (tasaPct > 1 ? tasaPct / 100 : tasaPct) : 0.1525;
@@ -6852,7 +6858,8 @@ window.loadHonorariosAdmin = async function() {
 };
 
 function renderHonorariosWorkspace(data) {
-    const isClosed = data.estadoPeriodo === 'CERRADO';
+    const estadoPer = String(data.estadoPeriodo || 'ABIERTO').toUpperCase();
+    const isClosed = estadoPer === 'CERRADO' || estadoPer === 'DECLARADO';
     const badge = document.getElementById('hon-periodo-estado-badge');
     const btnCerrar = document.getElementById('btn-hon-cerrar-periodo');
     const btnReabrir = document.getElementById('btn-hon-reabrir-periodo');
@@ -6861,28 +6868,31 @@ function renderHonorariosWorkspace(data) {
     const tasaInput = document.getElementById('hon-tasa');
 
     if (badge) {
-        badge.textContent = isClosed ? `PERÍODO ${data.periodo} CERRADO` : `PERÍODO ${data.periodo} ABIERTO`;
+        badge.textContent = isClosed ? `PERÍODO ${data.periodo} ${estadoPer}` : `PERÍODO ${data.periodo} ABIERTO`;
         badge.className = isClosed ? 'badge badge-warning' : 'badge badge-success';
     }
     if (btnCerrar) btnCerrar.style.display = isClosed ? 'none' : 'inline-flex';
     if (btnReabrir) btnReabrir.style.display = isClosed ? 'inline-flex' : 'none';
     if (btnGuardar) btnGuardar.disabled = isClosed;
 
+    const anioCom = Number(data.anioComercial || String(data.periodo || '').slice(0, 4)) || new Date().getFullYear();
+    const anioTrib = Number(data.anioTributario || (anioCom + 1));
     const tasaPct = Number(((Number(data.tasaLegalAnio) || 0.1525) * 100).toFixed(2));
-    if (tasaInfo) tasaInfo.textContent = `Tasa retención legal AT ${data.anioTributario}: ${tasaPct}%`;
+    if (tasaInfo) tasaInfo.textContent = `Tasa retención legal Año ${anioCom} (AT ${anioTrib}): ${tasaPct}%`;
     if (tasaInput && (!window.adminTenantContext || !window.adminTenantContext.hasUnsavedChanges())) {
         tasaInput.value = String(tasaPct);
+        tasaInput.dataset.syncedYear = String(anioCom);
     }
 
     const m = data.resumen?.mensual || {};
     const a = data.resumen?.anual || {};
     const setTxt = (id, val) => { const el = document.getElementById(id); if (el) el.textContent = val; };
     setTxt('hon-kpi-bruto-mes', formatHonMoney(m.bruto));
-    setTxt('hon-kpi-bruto-anio', `Anual (${data.anioTributario}): ${formatHonMoney(a.bruto)}`);
+    setTxt('hon-kpi-bruto-anio', `Anual ${anioCom} (AT ${anioTrib}): ${formatHonMoney(a.bruto)} · Percibido: ${formatHonMoney(a.percibido?.bruto)}`);
     setTxt('hon-kpi-ret-mes', formatHonMoney(m.retencion));
-    setTxt('hon-kpi-ret-anio', `Anual (${data.anioTributario}): ${formatHonMoney(a.retencion)}`);
+    setTxt('hon-kpi-ret-anio', `Anual ${anioCom}: ${formatHonMoney(a.retencion)} · Percibida: ${formatHonMoney(a.percibido?.retencion)}`);
     setTxt('hon-kpi-liq-mes', formatHonMoney(m.liquido));
-    setTxt('hon-kpi-liq-anio', `Anual (${data.anioTributario}): ${formatHonMoney(a.liquido)}`);
+    setTxt('hon-kpi-liq-anio', `Anual ${anioCom}: ${formatHonMoney(a.liquido)} · Cobrado: ${formatHonMoney(a.percibido?.liquido)}`);
     setTxt('hon-kpi-caja-mes', formatHonMoney(m.abonosConciliadosBanco));
     const diffEl = document.getElementById('hon-kpi-diff-mes');
     if (diffEl) {
