@@ -372,9 +372,11 @@ test('8. Compatibilidad Vercel: vercel.json, api/index.js y require(legacy/serve
     assert.equal(process.listenerCount('uncaughtException'), beforeException, 'Importar server.js no debe registrar uncaughtException');
 
     const serverSrc = fs.readFileSync(path.join(LEGACY_DIR, 'server.js'), 'utf8');
+    const bootstrapSrc = fs.readFileSync(path.join(LEGACY_DIR, 'firebaseAdminBootstrap.js'), 'utf8');
     assert.ok(serverSrc.includes('if (require.main === module)'), 'El arranque de servidor debe estar protegido con require.main === module');
     assert.ok(serverSrc.includes('module.exports = app;'), 'server.js debe exportar app');
-    assert.ok(serverSrc.includes('FIREBASE_SERVICE_ACCOUNT_JSON'), 'server.js debe soportar credenciales Firebase Admin por variable de entorno');
+    assert.ok(serverSrc.includes('firebaseAdminBootstrap'), 'server.js debe usar firebaseAdminBootstrap');
+    assert.ok(bootstrapSrc.includes('FIREBASE_SERVICE_ACCOUNT_JSON'), 'firebaseAdminBootstrap debe soportar credenciales Firebase Admin por variable de entorno');
 });
 
 test('9. Producción Render/Linux: CSP permite Bootstrap y Google Fonts, /favicon.ico y LogoSV.png resuelven con casing exacto', () => {

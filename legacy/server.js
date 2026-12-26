@@ -54,6 +54,7 @@ const documentAccessControl = require('./documentAccessControl.js');
 const documentDeletion = require('./documentDeletion.js');
 const opsHealth = require('./opsHealth.js');
 const httpSecurity = require('./httpSecurity.js');
+const firebaseAdminBootstrap = require('./firebaseAdminBootstrap.js');
 const mcpServer = require('./mcpServer.js');
 const errorSanitizer = require('./js/errorSanitizer.js');
 const clientDirectory = require('./js/clientDirectory.js');
@@ -132,10 +133,29 @@ const mcpRateLimiter = httpSecurity.createRateLimiter({
     message: 'Límite temporal de solicitudes MCP alcanzado. Reintenta en unos minutos.'
 });
 
+// Inicialización compartida y perezosa de Firebase Admin (reutilizada por /api, /health, /oauth y /mcp)
+const firebaseAdminManager = firebaseAdminBootstrap.createFirebaseAdminManager({
+    admin,
+    getFirestore,
+    env: process.env,
+    baseDir: __dirname,
+    errorSanitizer,
+    logger: console
+});
+let db = firebaseAdminManager.ensureInitialized().db;
+
+function getActiveDb() {
+    if (!db) {
+        db = firebaseAdminManager.getDb();
+    }
+    return db;
+}
+
 // Endpoint de salud para reverse proxy / PM2 / systemd (sin autenticación ni exposición de secretos)
 app.get('/health', (req, res) => {
+    const activeDb = getActiveDb();
     const health = opsHealth.buildHealthStatus({
-        db,
+        db: activeDb,
         driveStorageAdapter,
         env: process.env,
         uptimeSec: process.uptime(),
@@ -153,9 +173,12 @@ async function verifyMcpAdminBearer(authHeader) {
     if (!match) {
         return { ok: false, status: 401, error: 'Se requiere sesión de administrador.' };
     }
-    if (!db || !admin.apps || admin.apps.length === 0) {
+    const initState = firebaseAdminManager.ensureInitialized();
+    if (!initState.ready) {
+        console.error(`[mcp][oauth] Firebase Admin no disponible (reason=${initState.reason || 'unknown'} source=${initState.source || 'none'})`);
         return { ok: false, status: 503, error: 'Firebase Admin no inicializado.' };
     }
+    db = initState.db;
     try {
         const decoded = await getAuth().verifyIdToken(match[1].trim());
         if (!isAdminUser(decoded)) {
@@ -166,13 +189,14 @@ async function verifyMcpAdminBearer(authHeader) {
             email: String(decoded.email || '').trim().toLowerCase(),
             uid: decoded.uid
         };
-    } catch (_) {
+    } catch (err) {
+        console.warn('[mcp][oauth] Error verificando token de administrador:', errorSanitizer.sanitizeForLog(err));
         return { ok: false, status: 401, error: 'Sesión de administrador inválida o expirada.' };
     }
 }
 
 mcpServer.mountMcpRoutes(app, {
-    getDb: () => db,
+    getDb: getActiveDb,
     findClientByIdentifier: (...args) => findClientByIdentifier(...args),
     driveStorageAdapter,
     accounting,
@@ -184,75 +208,6 @@ mcpServer.mountMcpRoutes(app, {
 
 // Lista blanca estricta de activos estáticos públicos (sin express.static(__dirname) ni dotfiles)
 app.use(httpSecurity.createStrictStaticMiddleware(__dirname));
-
-function parseServiceAccountFromEnv(env = process.env) {
-    const rawJson = String(env.FIREBASE_SERVICE_ACCOUNT_JSON || '').trim();
-    if (rawJson) {
-        let decoded = rawJson;
-        if (!rawJson.startsWith('{')) {
-            decoded = Buffer.from(rawJson, 'base64').toString('utf8');
-        }
-        const parsed = JSON.parse(decoded);
-        if (parsed && typeof parsed.private_key === 'string') {
-            parsed.private_key = parsed.private_key.replace(/\\n/g, '\n');
-        }
-        return parsed;
-    }
-
-    const projectId = String(env.FIREBASE_PROJECT_ID || '').trim();
-    const clientEmail = String(env.FIREBASE_CLIENT_EMAIL || '').trim();
-    const privateKey = String(env.FIREBASE_PRIVATE_KEY || '').trim();
-    if (projectId && clientEmail && privateKey) {
-        return {
-            project_id: projectId,
-            client_email: clientEmail,
-            private_key: privateKey.replace(/\\n/g, '\n')
-        };
-    }
-
-    return null;
-}
-
-// Inicializar Firebase Admin (soporta emulador local, variables de entorno Vercel y serviceAccountKey.json local)
-let db = null;
-try {
-    const storageBucket = String(process.env.FIREBASE_STORAGE_BUCKET || 'gen-lang-client-0478287028.firebasestorage.app').trim();
-    const serviceAccountPath = path.join(__dirname, 'serviceAccountKey.json');
-
-    if (admin.apps && admin.apps.length > 0) {
-        db = getFirestore();
-    } else if (process.env.FIRESTORE_EMULATOR_HOST) {
-        const projectId = process.env.FIREBASE_EMULATOR_PROJECT_ID || 'demo-sv-local';
-        admin.initializeApp({
-            projectId,
-            storageBucket: `${projectId}.firebasestorage.app`
-        });
-        db = getFirestore();
-        console.log(`🧪 Firebase Emulator conectado: ${projectId}`);
-    } else {
-        const envServiceAccount = parseServiceAccountFromEnv(process.env);
-        if (envServiceAccount) {
-            admin.initializeApp({
-                credential: admin.cert(envServiceAccount),
-                storageBucket
-            });
-            db = getFirestore();
-            console.log("🔥 Firebase Admin inicializado desde variables de entorno.");
-        } else if (fs.existsSync(serviceAccountPath)) {
-            const serviceAccount = require(serviceAccountPath);
-            admin.initializeApp({
-                credential: admin.cert(serviceAccount),
-                storageBucket
-            });
-            db = getFirestore();
-            console.log("🔥 Firebase Admin inicializado correctamente.");
-        } else {
-            console.warn("⚠️ No se encontró credencial de Firebase Admin (FIREBASE_SERVICE_ACCOUNT_JSON o serviceAccountKey.json).");
-        }
-    }
-} catch (e) {
-    console.error("Error al inicializar Firebase Admin:", errorSanitizer.sanitizeForLog(e));
-}
 
 function isAdminUser(decodedToken) {
     const adminEmail = String(process.env.ADMIN_EMAIL || '').trim().toLowerCase();
@@ -266,8 +221,10 @@ function isAdminUser(decodedToken) {
 }
 
 async function findClientByIdentifier(identifier) {
+    const activeDb = getActiveDb();
+    if (!activeDb) return null;
     const normalizedIdentifier = accounting.normalizeRut(identifier);
-    const snapshot = await db.collection('clientes').get();
+    const snapshot = await activeDb.collection('clientes').get();
     const client = snapshot.docs.find(doc =>
         doc.id === identifier ||
         accounting.normalizeRut(doc.id) === normalizedIdentifier ||

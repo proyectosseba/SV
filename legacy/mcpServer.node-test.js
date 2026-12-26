@@ -7,6 +7,7 @@ const http = require('node:http');
 const express = require('express');
 
 const mcpServer = require('./mcpServer.js');
+const firebaseAdminBootstrap = require('./firebaseAdminBootstrap.js');
 const accounting = require('./accountingDomain.js');
 const errorSanitizer = require('./js/errorSanitizer.js');
 
@@ -636,4 +637,99 @@ test('4. Integración en legacy/server.js: endpoints /.well-known/* responden 20
     } finally {
         await new Promise((resolve) => srv.close(resolve));
     }
+});
+
+test('5. firebaseAdminBootstrap soporta inicialización compartida/perezosa por env vars (JSON, comillas, saltos literales, base64, trío y archivo) sin filtrar secretos en logs', () => {
+    const fs = require('node:fs');
+    const os = require('node:os');
+    const path = require('node:path');
+
+    const sampleSa = {
+        type: 'service_account',
+        project_id: 'sv-test-project',
+        client_email: 'firebase-adminsdk@sv-test-project.iam.gserviceaccount.com',
+        private_key: '-----BEGIN PRIVATE KEY-----\nMIIEvTESTKEYLINE1\nMIIEvTESTKEYLINE2\n-----END PRIVATE KEY-----\n'
+    };
+
+    // 5a. JSON envuelto en comillas simples y con saltos de línea literales en private_key (común al pegar en Render)
+    const rawWithLiteralNewlines = `'{"type":"service_account","project_id":"sv-test-project","client_email":"firebase-adminsdk@sv-test-project.iam.gserviceaccount.com","private_key":"-----BEGIN PRIVATE KEY-----\nMIIEvTESTKEYLINE1\n-----END PRIVATE KEY-----\n"}'`;
+    const fromLiteral = firebaseAdminBootstrap.resolveFirebaseServiceAccount(
+        { FIREBASE_SERVICE_ACCOUNT_JSON: rawWithLiteralNewlines },
+        null
+    );
+    assert.equal(fromLiteral.ok, true);
+    assert.equal(fromLiteral.source, 'FIREBASE_SERVICE_ACCOUNT_JSON');
+    assert.equal(fromLiteral.serviceAccount.project_id, 'sv-test-project');
+
+    // 5b. Base64
+    const b64 = Buffer.from(JSON.stringify(sampleSa), 'utf8').toString('base64');
+    const fromB64 = firebaseAdminBootstrap.resolveFirebaseServiceAccount(
+        { FIREBASE_SERVICE_ACCOUNT_BASE64: b64 },
+        null
+    );
+    assert.equal(fromB64.ok, true);
+    assert.equal(fromB64.source, 'FIREBASE_SERVICE_ACCOUNT_BASE64');
+
+    // 5c. Trío individual con comillas y \\n
+    const fromTrio = firebaseAdminBootstrap.resolveFirebaseServiceAccount({
+        FIREBASE_PROJECT_ID: '"sv-test-project"',
+        FIREBASE_CLIENT_EMAIL: '"firebase-adminsdk@sv-test-project.iam.gserviceaccount.com"',
+        FIREBASE_PRIVATE_KEY: '"-----BEGIN PRIVATE KEY-----\\nMIIEvTEST\\n-----END PRIVATE KEY-----\\n"'
+    }, null);
+    assert.equal(fromTrio.ok, true);
+    assert.equal(fromTrio.source, 'FIREBASE_INDIVIDUAL_VARS');
+    assert.ok(fromTrio.serviceAccount.private_key.includes('\nMIIEvTEST\n'));
+
+    // 5d. GOOGLE_APPLICATION_CREDENTIALS apuntando a archivo JSON temporal
+    const tmpFile = path.join(os.tmpdir(), `sv-test-sa-${Date.now()}.json`);
+    fs.writeFileSync(tmpFile, JSON.stringify(sampleSa), 'utf8');
+    try {
+        const fromGac = firebaseAdminBootstrap.resolveFirebaseServiceAccount(
+            { GOOGLE_APPLICATION_CREDENTIALS: tmpFile },
+            null
+        );
+        assert.equal(fromGac.ok, true);
+        assert.equal(fromGac.source, 'GOOGLE_APPLICATION_CREDENTIALS');
+    } finally {
+        fs.rmSync(tmpFile, { force: true });
+    }
+
+    // 5e. Inicialización perezosa: primero sin credenciales (log sin secretos), luego con credenciales
+    const logs = [];
+    const fakeLogger = {
+        log: (m) => logs.push(String(m)),
+        warn: (m) => logs.push(String(m)),
+        error: (m) => logs.push(String(m))
+    };
+    const fakeAdmin = {
+        apps: [],
+        cert: (sa) => ({ _sa: sa }),
+        initializeApp(cfg) {
+            this.apps.push(cfg);
+        }
+    };
+    const mutableEnv = {};
+    const mgr = firebaseAdminBootstrap.createFirebaseAdminManager({
+        admin: fakeAdmin,
+        getFirestore: () => ({ _firestore: true }),
+        env: mutableEnv,
+        baseDir: null,
+        errorSanitizer,
+        logger: fakeLogger
+    });
+
+    const first = mgr.ensureInitialized();
+    assert.equal(first.ready, false);
+    assert.equal(first.reason, 'missing_credentials');
+
+    // Al cargar credencial en env, ensureInitialized() inicializa perezosamente sin reiniciar proceso
+    mutableEnv.FIREBASE_SERVICE_ACCOUNT_JSON = JSON.stringify(sampleSa);
+    const second = mgr.ensureInitialized();
+    assert.equal(second.ready, true);
+    assert.equal(second.source, 'FIREBASE_SERVICE_ACCOUNT_JSON');
+    assert.deepEqual(mgr.getDb(), { _firestore: true });
+
+    // Los logs jamás deben contener la llave privada ni el correo de la cuenta de servicio
+    const allLogs = logs.join('\n');
+    assert.equal(/BEGIN PRIVATE KEY|MIIEvTESTKEYLINE1|firebase-adminsdk@/i.test(allLogs), false);
 });
