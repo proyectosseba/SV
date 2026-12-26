@@ -40,6 +40,11 @@ service firebase.storage {
         firestore.get(/databases/(default)/documents/clientes/$(clienteId)).data.authUid == request.auth.uid;
     }
 
+    function isClienteActivo(clienteId) {
+      return firestore.exists(/databases/(default)/documents/clientes/$(clienteId)) &&
+        firestore.get(/databases/(default)/documents/clientes/$(clienteId)).data.estado != "suspendido";
+    }
+
     function isValidPeriodo(periodo) {
       return periodo is string && periodo.matches('^\\d{4}-(0[1-9]|1[0-2])$');
     }
@@ -47,7 +52,7 @@ service firebase.storage {
     function isPeriodClosed(clienteId, periodo) {
       return isValidPeriodo(periodo) &&
         firestore.exists(/databases/(default)/documents/clientes/$(clienteId)/periodos/$(periodo)) &&
-        firestore.get(/databases/(default)/documents/clientes/$(clienteId)/periodos/$(periodo)).data.estado == "CERRADO";
+        firestore.get(/databases/(default)/documents/clientes/$(clienteId)/periodos/$(periodo)).data.estado in ["CERRADO", "DECLARADO"];
     }
 
     function isAllowedSize() {
@@ -124,6 +129,7 @@ service firebase.storage {
         !isPeriodClosed(clienteId, periodo) && (
           isContador() || (
             isClienteOwner(clienteId) &&
+            isClienteActivo(clienteId) &&
             modulo in ["documentos", "solicitudes", "comprobantes"]
           )
         );

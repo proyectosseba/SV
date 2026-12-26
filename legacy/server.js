@@ -16,6 +16,7 @@
  */
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 const dotenv = require('dotenv');
 const envPath = path.resolve(__dirname, '..', '.env');
 const envResult = dotenv.config({ path: envPath });
@@ -51,6 +52,7 @@ const documentUploadTransaction = require('./documentUploadTransaction.js');
 const documentAccessControl = require('./documentAccessControl.js');
 const documentDeletion = require('./documentDeletion.js');
 const opsHealth = require('./opsHealth.js');
+const httpSecurity = require('./httpSecurity.js');
 const errorSanitizer = require('./js/errorSanitizer.js');
 const clientDirectory = require('./js/clientDirectory.js');
 const { formatRut, validateClientRegistration } = require('./clientRegistration.js');
@@ -82,12 +84,44 @@ function allowClientRegistrationAttempt(ip, now = Date.now()) {
     return true;
 }
 
-// Middleware
+// Middleware de endurecimiento HTTP (P0/P1)
+app.disable('x-powered-by');
 if (process.env.TRUST_PROXY === 'true') {
     app.set('trust proxy', 1);
 }
-app.use(cors()); // Permite peticiones desde el Live Server (Frontend)
-app.use(express.json({ limit: '15mb' })); // Límite ampliado para aceptar archivos Base64 grandes
+app.use(httpSecurity.securityHeadersMiddleware);
+app.use(cors(httpSecurity.buildCorsOptions(process.env)));
+
+const largeBodyPaths = new Set([
+    '/api/documentos/upload',
+    '/api/admin/documentos/upload',
+    '/api/format-cartola',
+    '/api/admin/honorarios/boleta',
+    '/api/facturas/importar',
+    '/api/procesar-facturas',
+    '/api/ai-reconciliation'
+]);
+const defaultJsonParser = express.json({ limit: '256kb' });
+const largeJsonParser = express.json({ limit: '15mb' });
+app.use((req, res, next) => {
+    const cleanPath = (req.originalUrl || req.url || '').split('?')[0];
+    if (largeBodyPaths.has(cleanPath) || /^\/api\/admin\/alertas\/[^/]+\/estado$/.test(cleanPath)) {
+        return largeJsonParser(req, res, next);
+    }
+    return defaultJsonParser(req, res, next);
+});
+
+const chatRateLimiter = httpSecurity.createRateLimiter({
+    windowMs: 15 * 60 * 1000,
+    max: 10,
+    keyGenerator: (req) => req.ip || (req.socket && req.socket.remoteAddress) || 'unknown',
+    message: 'Demasiados mensajes enviados al asistente. Intenta nuevamente en unos minutos.'
+});
+const apiGlobalRateLimiter = httpSecurity.createRateLimiter({
+    windowMs: 15 * 60 * 1000,
+    max: 300,
+    message: 'Se alcanzó el límite temporal de peticiones. Espera unos minutos antes de reintentar.'
+});
 
 // Endpoint de salud para reverse proxy / PM2 / systemd (sin autenticación ni exposición de secretos)
 app.get('/health', (req, res) => {
@@ -102,20 +136,9 @@ app.get('/health', (req, res) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     return res.status(health.httpStatus).json(health.body);
 });
-// Middleware de seguridad para proteger archivos sensibles antes de express.static
-app.use((req, res, next) => {
-    const url = req.url.toLowerCase();
-    if (url.startsWith('/uploads') || 
-        url.startsWith('/server.js') || 
-        url.startsWith('/package') || 
-        url.includes('.env') ||
-        url.startsWith('/serviceaccount')) {
-        return res.status(403).json({ error: "Access Denied" });
-    }
-    next();
-});
 
-app.use(express.static(__dirname)); // Sirve los archivos HTML, CSS y JS
+// Lista blanca estricta de activos estáticos públicos (sin express.static(__dirname) ni dotfiles)
+app.use(httpSecurity.createStrictStaticMiddleware(__dirname));
 
 // Inicializar Firebase Admin
 let db = null;
@@ -760,6 +783,10 @@ app.use('/api', async (req, res, next) => {
     }
 });
 
+// Rate limiting por UID autenticado (o IP en rutas públicas) + guarda global requireAdmin en /api/admin/*
+app.use('/api', apiGlobalRateLimiter.middleware);
+app.use('/api/admin', httpSecurity.requireAdmin);
+
 app.get('/api/auth/session', (req, res) => {
     const isClient = Boolean(req.clientId && req.clientData);
     const clientWithId = isClient ? { ...req.clientData, id: req.clientId } : null;
@@ -909,70 +936,35 @@ Directrices:
 En tu respuesta de texto (fuera del JSON), dile al usuario que el registro fue un éxito y que Sebastián ya lo tiene en su sistema.`
 });
 
-// Mantener un historial básico en memoria para la demostración
-// (En producción real, esto debería ir a una base de datos atada a un SessionID)
-let chatHistory = [];
-
-// Endpoint de Chat
-app.post('/api/chat', async (req, res) => {
+// Endpoint de Chat público endurecido: rate limit por IP, longitud acotada, sin historial global compartido ni webhook automático
+app.post('/api/chat', chatRateLimiter.middleware, async (req, res) => {
     try {
-        const userMessage = req.body.message;
-
-        if (!userMessage) {
-            return res.status(400).json({ error: "No se proporcionó ningún mensaje." });
+        const validation = httpSecurity.validateChatMessage(req.body);
+        if (!validation.valid) {
+            return res.status(validation.status).json({ success: false, error: validation.error });
         }
+        const userMessage = validation.message;
 
         if (!process.env.GEMINI_API_KEY || process.env.GEMINI_API_KEY === 'ACA_VA_TU_API_KEY_DE_GEMINI') {
-            return res.status(500).json({ 
-                error: "El servidor no tiene configurada la API Key de Gemini. Dile al administrador que actualice el archivo .env." 
+            return res.status(503).json({
+                success: false,
+                error: 'El asistente no está disponible temporalmente.'
             });
         }
 
-        // Iniciar un chat enviando el historial previo para contexto
-        const chat = model.startChat({
-            history: chatHistory
-        });
-
-        // Enviar el nuevo mensaje a Gemini
+        // Cada petición anónima inicia un contexto limpio (sin compartir historial entre usuarios)
+        const chat = model.startChat({ history: [] });
         const result = await chat.sendMessage(userMessage);
-        let responseText = result.response.text();
+        let responseText = String(result.response.text() || '');
 
-        // Buscar si hay un bloque JSON oculto en la respuesta
-        const jsonMatch = responseText.match(/```json\n([\s\S]*?)\n```/);
-        
-        if (jsonMatch && googleSheetsWebhookUrl) {
-            try {
-                const extractedData = JSON.parse(jsonMatch[1]);
-                
-                // Enviar el JSON al Google Sheet via Webhook
-                await fetch(googleSheetsWebhookUrl, {
-                    method: 'POST',
-                    headers: {
-                        'Content-Type': 'application/json',
-                    },
-                    body: JSON.stringify(extractedData)
-                });
-                
-                console.log("✅ Datos enviados exitosamente a Google Sheets:", extractedData);
-                
-                // Borrar el bloque JSON del texto para que el usuario no vea código raro
-                responseText = responseText.replace(/```json\n[\s\S]*?\n```/, "").trim();
-            } catch (sheetError) {
-                console.error("❌ Falló el envío a Google Sheets:", sheetError);
-            }
-        }
+        // Nunca disparar escrituras a webhooks desde un endpoint anónimo; limpiar cualquier bloque JSON interno
+        responseText = responseText.replace(/```json\s*[\s\S]*?\s*```/gi, '').trim();
 
-        // Actualizar el historial en memoria
-        chatHistory.push({ role: "user", parts: [{ text: userMessage }] });
-        chatHistory.push({ role: "model", parts: [{ text: responseText }] });
-
-        // Enviar respuesta al frontend
         res.json({ reply: responseText });
-
     } catch (error) {
-        console.error("❌ Error en Gemini:", error);
+        console.error('Error en /api/chat:', errorSanitizer.sanitizeForLog(error));
         const friendlyMessage = getFriendlyGeminiError(error);
-        res.status(500).json({ error: friendlyMessage });
+        res.status(500).json({ success: false, error: friendlyMessage });
     }
 });
 
@@ -1102,7 +1094,8 @@ ${promptReglas}`
 // ==========================================
 
 // POST /api/admin/create-client
-app.post('/api/admin/create-client', async (req, res) => {
+app.post('/api/admin/create-client', httpSecurity.requireAdmin, async (req, res) => {
+    res.set('Cache-Control', 'no-store');
     try {
         let { 
             rutEmpresa, razonSocial, contacto, telefono, email, direccion,
@@ -1116,8 +1109,8 @@ app.post('/api/admin/create-client', async (req, res) => {
 
         if (!db) return res.status(503).json({ error: 'El servicio de datos no está disponible temporalmente.' });
         
-        // Generate random password
-        const tempPassword = Math.random().toString(36).slice(-8) + 'A1!';
+        // Contraseña temporal criptográficamente segura
+        const tempPassword = `${crypto.randomBytes(12).toString('base64url')}A1!`;
         
         // Create user in Auth
         const { getAuth } = require('firebase-admin/auth');
@@ -1169,13 +1162,16 @@ app.post('/api/admin/create-client', async (req, res) => {
         
         res.json({ success: true, tempPassword, clienteId: rutEmpresa });
     } catch (error) {
-        console.error('Error al crear cliente:', error);
-        res.status(500).json({ error: error.message });
+        console.error('Error al crear cliente:', errorSanitizer.sanitizeForLog(error));
+        res.status(error && error.status ? error.status : 500).json({
+            success: false,
+            error: error && error.status ? error.message : 'No se pudo crear el cliente.'
+        });
     }
 });
 
 // POST /api/remuneraciones/trabajadores/guardar
-app.post('/api/remuneraciones/trabajadores/guardar', async (req, res) => {
+app.post('/api/remuneraciones/trabajadores/guardar', httpSecurity.requireAdmin, async (req, res) => {
     try {
         const { clienteId, rutEmpresa, rutTrabajador, nombre, fechaContrato, tipoContrato, sueldoBase, cargasFamiliares, afp, salud, planIsapre } = req.body;
         
@@ -1231,8 +1227,8 @@ app.post('/api/remuneraciones/trabajadores/guardar', async (req, res) => {
         
         res.json({ success: true, targetClientId });
     } catch (error) {
-        console.error('Error al guardar trabajador:', error);
-        res.status(500).json({ error: error.message });
+        console.error('Error al guardar trabajador:', errorSanitizer.sanitizeForLog(error));
+        res.status(500).json({ success: false, error: 'No se pudo guardar el trabajador.' });
     }
 });
 
@@ -1336,7 +1332,7 @@ app.get('/api/admin/variables-cliente', async (req, res) => {
 const { procesarNomina } = require('./remuneraciones');
 
 // GET /api/remuneraciones/trabajadores — lista trabajadores filtrados estrictamente por clienteId / rutCliente (aislamiento por tenant)
-app.get('/api/remuneraciones/trabajadores', async (req, res) => {
+app.get('/api/remuneraciones/trabajadores', httpSecurity.requireAdmin, async (req, res) => {
     if (!db) return res.json({ success: true, data: [] });
     try {
         const clienteParam = String(req.query.clienteId || req.query.rutCliente || '').trim();
@@ -1371,13 +1367,13 @@ app.get('/api/remuneraciones/trabajadores', async (req, res) => {
         });
         res.json({ success: true, clienteId: client.id, data: trabajadores });
     } catch (e) {
-        console.error('Error obteniendo trabajadores:', e);
-        res.status(500).json({ error: e.message });
+        console.error('Error obteniendo trabajadores:', errorSanitizer.sanitizeForLog(e));
+        res.status(500).json({ success: false, error: 'No se pudieron obtener los trabajadores.' });
     }
 });
 
 // POST /api/remuneraciones/preview — cálculo dry-run (SIN escribir en Firestore)
-app.post('/api/remuneraciones/preview', async (req, res) => {
+app.post('/api/remuneraciones/preview', httpSecurity.requireAdmin, async (req, res) => {
     try {
         if (!req.isAdmin) {
             return res.status(403).json({ success: false, error: 'Solo el contador puede calcular liquidaciones de remuneraciones.' });
@@ -1462,7 +1458,7 @@ app.post('/api/remuneraciones/preview', async (req, res) => {
 });
 
 // POST /api/remuneraciones/generar-pdf — recalcula/valida en servidor, genera PDF, sube a Storage y guarda en Firestore
-app.post('/api/remuneraciones/generar-pdf', async (req, res) => {
+app.post('/api/remuneraciones/generar-pdf', httpSecurity.requireAdmin, async (req, res) => {
     try {
         if (!req.isAdmin) {
             return res.status(403).json({ success: false, error: 'Solo el contador puede emitir liquidaciones.' });
@@ -1771,28 +1767,30 @@ app.post('/api/remuneraciones/descargar-pdf', async (req, res) => {
 
             const client = clients.docs[0];
             const clientData = client.data();
-            if (![client.id, clientData.rut].some(value => String(value || '') === String(clienteId))) {
+            if (!isClientIdentifier(clienteId, client.id, clientData)) {
                 return res.status(403).json({ error: 'No tienes permiso para acceder a este documento.' });
             }
             resolvedClientId = client.id;
-
-            const safeFolder = client.id.replace(/[^a-zA-Z0-9]/g, '');
-            const allowedCloudPrefix = filePath.startsWith(`clientes/${client.id}/liquidaciones/`);
-            const allowedLocalPrefix = filePath.startsWith(`uploads/clientes/${safeFolder}/`);
-            if (!allowedCloudPrefix && !allowedLocalPrefix) {
-                return res.status(403).json({ error: 'Ruta de liquidación no autorizada.' });
-            }
         } else if (clienteId && db) {
             const found = await findClientByIdentifier(clienteId);
             resolvedClientId = found ? found.id : clienteId;
         }
 
+        const pathValidation = httpSecurity.validatePayrollFilePath(filePath, {
+            isAdmin: isAdminUser(decodedToken),
+            clientId: resolvedClientId || ''
+        });
+        if (!pathValidation.valid) {
+            return res.status(pathValidation.status).json({ success: false, error: pathValidation.error });
+        }
+        const safeFilePath = pathValidation.normalizedPath;
+
         // 1. Si Firebase Storage nube está activo, intentar Signed URL
         const useCloudStorage = process.env.FIREBASE_STORAGE_ENABLED === 'true' && !process.env.FIRESTORE_EMULATOR_HOST;
-        if (useCloudStorage && !String(filePath).startsWith('uploads/')) {
+        if (useCloudStorage && !safeFilePath.startsWith('uploads/')) {
             try {
                 const bucket = getStorage().bucket();
-                const file = bucket.file(filePath);
+                const file = bucket.file(safeFilePath);
                 const [url] = await file.getSignedUrl({
                     action: 'read',
                     expires: Date.now() + 60 * 60 * 1000 // 1 hora
@@ -1804,8 +1802,8 @@ app.post('/api/remuneraciones/descargar-pdf', async (req, res) => {
         }
 
         // 2. Modo Spark / sin bucket nube: intentar archivo local validado en uploads/ o pdfBase64 de la liquidación
-        if (String(filePath).startsWith('uploads/')) {
-            const safeLocal = fileSecurity.resolveSafeLocalUploadPath(__dirname, filePath);
+        if (safeFilePath.startsWith('uploads/')) {
+            const safeLocal = fileSecurity.resolveSafeLocalUploadPath(__dirname, safeFilePath);
             if (!safeLocal.allowed) {
                 return res.status(403).json({ error: safeLocal.error });
             }
@@ -1820,7 +1818,7 @@ app.post('/api/remuneraciones/descargar-pdf', async (req, res) => {
         }
 
         if (db && resolvedClientId) {
-            const baseName = path.basename(String(filePath), '.pdf');
+            const baseName = path.posix.basename(safeFilePath, '.pdf');
             const liqDoc = await db.collection(`clientes/${resolvedClientId}/liquidaciones`).doc(baseName).get();
             if (liqDoc.exists) {
                 const liqData = liqDoc.data() || {};
@@ -1875,7 +1873,7 @@ app.post('/api/remuneraciones/lista-liquidaciones', async (req, res) => {
 
 
 // POST /api/procesar-facturas — procesar DTEs, guardar en Firestore y calcular F29 básico
-app.post('/api/procesar-facturas', async (req, res) => {
+app.post('/api/procesar-facturas', httpSecurity.requireAdmin, async (req, res) => {
     let facturasRegistradas = 0;
     let asientosCreados = 0;
     try {
@@ -1997,7 +1995,7 @@ app.post('/api/procesar-facturas', async (req, res) => {
 });
 
 // POST /api/facturas/manual - Ingreso manual de un DTE
-app.post('/api/facturas/manual', async (req, res) => {
+app.post('/api/facturas/manual', httpSecurity.requireAdmin, async (req, res) => {
     try {
         const { rutEmpresa, factura } = req.body;
         if (!rutEmpresa || !factura) return res.status(400).json({ error: 'Faltan datos obligatorios.' });
@@ -2031,7 +2029,7 @@ app.post('/api/facturas/manual', async (req, res) => {
 });
 
 // POST /api/facturas/importar - Importar DTEs desde CSV del SII
-app.post('/api/facturas/importar', async (req, res) => {
+app.post('/api/facturas/importar', httpSecurity.requireAdmin, async (req, res) => {
     try {
         const { rutEmpresa, facturas } = req.body;
         if (!rutEmpresa || !Array.isArray(facturas)) {
@@ -3797,7 +3795,7 @@ app.post('/api/onboarding-tributario', async (req, res) => {
 });
 
 // POST /api/ai-reconciliation
-app.post('/api/ai-reconciliation', async (req, res) => {
+app.post('/api/ai-reconciliation', httpSecurity.requireAdmin, async (req, res) => {
     try {
         const {
             rutEmpresa,
@@ -4074,7 +4072,7 @@ ${JSON.stringify(cuentasActivas)}`;
 });
 
 // POST /api/confirm-reconciliation
-app.post('/api/confirm-reconciliation', async (req, res) => {
+app.post('/api/confirm-reconciliation', httpSecurity.requireAdmin, async (req, res) => {
     try {
         const { rutEmpresa, movimientoId, facturaId, action } = req.body;
         if (!rutEmpresa || !movimientoId || !facturaId || !action) return res.status(400).json({ error: 'Faltan datos.' });
@@ -4170,7 +4168,7 @@ app.post('/api/confirm-reconciliation', async (req, res) => {
     }
 });
 // POST /api/manual-reconciliation
-app.post('/api/manual-reconciliation', async (req, res) => {
+app.post('/api/manual-reconciliation', httpSecurity.requireAdmin, async (req, res) => {
     try {
         const { rutEmpresa, movimientoId, categoria, cuentaId, cuentaNombre } = req.body;
         if (!rutEmpresa || !movimientoId) return res.status(400).json({ error: 'Faltan datos.' });
@@ -4234,15 +4232,18 @@ app.post('/api/manual-reconciliation', async (req, res) => {
 // GET /api/movimientos-cartola
 app.get('/api/movimientos-cartola', async (req, res) => {
     try {
-        const { rutCliente } = req.query;
-        if (!rutCliente) return res.status(400).json({ error: 'Falta rutCliente.' });
-
-        const clientesSnap = await db.collection('clientes').get();
+        if (!db) return res.status(503).json({ success: false, error: 'Firestore no está disponible.' });
         let targetClientId = null;
-        clientesSnap.forEach(doc => {
-            if (doc.data().rut === rutCliente || doc.id === rutCliente) targetClientId = doc.id;
-        });
-        if (!targetClientId) return res.status(404).json({ error: 'Cliente no encontrado.' });
+        if (!req.isAdmin) {
+            if (!req.clientId) return res.status(403).json({ success: false, error: 'No autorizado.' });
+            targetClientId = req.clientId;
+        } else {
+            const { rutCliente } = req.query;
+            if (!rutCliente) return res.status(400).json({ error: 'Falta rutCliente.' });
+            const client = await findClientByIdentifier(rutCliente);
+            if (!client) return res.status(404).json({ error: 'Cliente no encontrado.' });
+            targetClientId = client.id;
+        }
 
         const movsRef = db.collection(`clientes/${targetClientId}/movimientos`);
         const snapshot = await movsRef.get();
@@ -4256,8 +4257,8 @@ app.get('/api/movimientos-cartola', async (req, res) => {
 
         res.json({ success: true, movimientos, facturas });
     } catch (e) {
-        console.error(e);
-        res.status(500).json({ error: e.message });
+        console.error('Error en /api/movimientos-cartola:', errorSanitizer.sanitizeForLog(e));
+        res.status(500).json({ success: false, error: 'No se pudieron consultar los movimientos de cartola.' });
     }
 });
 // GET /api/get-vencimientos-globales — lista vencimientos desde Firestore
@@ -4357,16 +4358,18 @@ app.post('/api/admin/asientos/sincronizar-dtes', async (req, res) => {
 // GET /api/asientos - lista asientos contables validados por cliente y periodo opcional
 app.get('/api/asientos', async (req, res) => {
     try {
-        const { rutCliente, periodo } = req.query;
-        if (!rutCliente) return res.status(400).json({ error: 'Falta rutCliente.' });
         if (!db) return res.status(503).json({ success: false, error: 'Firestore no está disponible.' });
-
-        const clientesSnap = await db.collection('clientes').get();
+        const { rutCliente, periodo } = req.query;
         let targetClientId = null;
-        clientesSnap.forEach(doc => {
-            if (doc.data().rut === rutCliente || doc.id === rutCliente) targetClientId = doc.id;
-        });
-        if (!targetClientId) return res.status(404).json({ error: 'Cliente no encontrado.' });
+        if (!req.isAdmin) {
+            if (!req.clientId) return res.status(403).json({ success: false, error: 'No autorizado.' });
+            targetClientId = req.clientId;
+        } else {
+            if (!rutCliente) return res.status(400).json({ error: 'Falta rutCliente.' });
+            const client = await findClientByIdentifier(rutCliente);
+            if (!client) return res.status(404).json({ error: 'Cliente no encontrado.' });
+            targetClientId = client.id;
+        }
 
         const snapshot = await db.collection(`clientes/${targetClientId}/asientos`).orderBy('fecha', 'asc').get();
         const periodoNormalizado = periodo ? accounting.normalizePeriodo(periodo) : null;
@@ -4378,23 +4381,24 @@ app.get('/api/asientos', async (req, res) => {
 
         res.json({ success: true, data });
     } catch (e) {
-        console.error('Error fetching asientos:', e);
-        res.status(500).json({ success: false, error: e.message });
+        console.error('Error fetching asientos:', errorSanitizer.sanitizeForLog(e));
+        res.status(500).json({ success: false, error: 'No se pudieron consultar los asientos contables.' });
     }
 });
 
-app.get('/api/get-vencimientos-globales', async (req, res) => {
+app.get('/api/get-vencimientos-globales', httpSecurity.requireAdmin, async (req, res) => {
     try {
         const snap = await db.collection('vencimientosGlobales').get();
         const data = [];
         snap.forEach(doc => data.push({ id: doc.id, ...doc.data() }));
         res.json({ success: true, data });
     } catch(e) {
-        res.status(500).json({ success: false, error: e.message });
+        console.error('Error en /api/get-vencimientos-globales:', errorSanitizer.sanitizeForLog(e));
+        res.status(500).json({ success: false, error: 'No se pudieron consultar los vencimientos globales.' });
     }
 });
 
-app.get('/api/alertas-globales', async (req, res) => {
+app.get('/api/alertas-globales', httpSecurity.requireAdmin, async (req, res) => {
     if (!db) return res.status(503).json({ success: false, error: 'Firestore no disponible.' });
     try {
         const snapshot = await db.collection('alertas').where('resuelta', '==', false).get();
@@ -4661,22 +4665,29 @@ app.post('/api/cliente/notificaciones/leer-todas', async (req, res) => {
     }
 });
 
-// POST /api/cliente/notificaciones/:notificacionId/leer — marca una notificación del cliente como leída
+// POST /api/cliente/notificaciones/:notificacionId/leer — marca una notificación existente del cliente como leída
 app.post('/api/cliente/notificaciones/:notificacionId/leer', async (req, res) => {
     try {
         if (!db) return res.status(503).json({ success: false, error: 'Firestore no disponible.' });
         if (!req.clientId) return res.status(403).json({ success: false, error: 'Cliente no autenticado.' });
 
-        const { notificacionId } = req.params;
-        if (String(notificacionId).startsWith('venc_')) {
+        const notificacionId = String(req.params.notificacionId || '').trim();
+        if (!/^[a-zA-Z0-9_-]{1,128}$/.test(notificacionId)) {
+            return res.status(400).json({ success: false, error: 'Identificador de notificación inválido.' });
+        }
+        if (notificacionId.startsWith('venc_')) {
             return res.json({ success: true });
         }
         const ref = db.collection(`clientes/${req.clientId}/notificaciones`).doc(notificacionId);
+        const snap = await ref.get();
+        if (!snap.exists) {
+            return res.status(404).json({ success: false, error: 'Notificación no encontrada.' });
+        }
         await ref.set({ leida: true, leidaEn: FieldValue.serverTimestamp() }, { merge: true });
         res.json({ success: true });
     } catch (error) {
-        console.error('Error marcando notificación como leída:', error);
-        res.status(500).json({ success: false, error: error.message });
+        console.error('Error marcando notificación como leída:', errorSanitizer.sanitizeForLog(error));
+        res.status(500).json({ success: false, error: 'No se pudo actualizar la notificación.' });
     }
 });
 
@@ -4786,7 +4797,7 @@ app.post('/api/cliente/solicitudes', async (req, res) => {
 });
 
 // GET /api/get-maestro — lista maestro de cuentas desde Firestore
-app.get('/api/get-maestro', async (req, res) => {
+app.get('/api/get-maestro', httpSecurity.requireAdmin, async (req, res) => {
     try {
         const snap = await db.collection('maestroCuentas').get();
         const data = [];
@@ -5655,7 +5666,7 @@ app.post('/api/admin/documentos/:documentoId/clasificar', async (req, res) => {
 });
 
 // DELETE /api/documentos/:documentoId — elimina del portal por defecto y solo mueve a papelera en Drive si se solicita explícitamente
-app.delete('/api/documentos/:documentoId', async (req, res) => {
+app.delete('/api/documentos/:documentoId', httpSecurity.requireAdmin, async (req, res) => {
     try {
         if (!db) {
             return res.status(503).json({
@@ -5709,7 +5720,7 @@ app.delete('/api/documentos/:documentoId', async (req, res) => {
 });
 
 // GET /api/get-documentos-globales — lista documentos para el contador (opcionalmente filtrado por clienteId)
-app.get('/api/get-documentos-globales', async (req, res) => {
+app.get('/api/get-documentos-globales', httpSecurity.requireAdmin, async (req, res) => {
     try {
         if (!req.isAdmin) {
             return res.status(403).json({ success: false, error: 'Solo el contador puede consultar documentos globales.' });
@@ -5781,7 +5792,7 @@ app.get('/api/mis-documentos', async (req, res) => {
 });
 
 // GET /api/cuentas — lista todas las cuentas del maestro global
-app.get('/api/cuentas', async (req, res) => {
+app.get('/api/cuentas', httpSecurity.requireAdmin, async (req, res) => {
     try {
         const snap = await db.collection('maestroCuentas').orderBy('codigo', 'asc').get();
         const data = [];
@@ -5790,13 +5801,13 @@ app.get('/api/cuentas', async (req, res) => {
         });
         res.json({ success: true, data });
     } catch(e) {
-        console.error('Error fetching maestroCuentas:', e);
-        res.status(500).json({ success: false, error: e.message });
+        console.error('Error fetching maestroCuentas:', errorSanitizer.sanitizeForLog(e));
+        res.status(500).json({ success: false, error: 'No se pudo consultar el plan de cuentas.' });
     }
 });
 
 // POST /api/cuentas — agrega nueva cuenta al maestro
-app.post('/api/cuentas', async (req, res) => {
+app.post('/api/cuentas', httpSecurity.requireAdmin, async (req, res) => {
     try {
         const docRef = db.collection('maestroCuentas').doc();
         const payload = {
@@ -5812,13 +5823,13 @@ app.post('/api/cuentas', async (req, res) => {
         await docRef.set(payload);
         res.json({ success: true, docId: docRef.id, data: payload });
     } catch(e) {
-        console.error('Error adding maestroCuentas:', e);
-        res.status(500).json({ success: false, error: e.message });
+        console.error('Error adding maestroCuentas:', errorSanitizer.sanitizeForLog(e));
+        res.status(500).json({ success: false, error: 'No se pudo guardar la cuenta.' });
     }
 });
 
 // PUT /api/cuentas/:id — actualiza o desactiva cuenta
-app.put('/api/cuentas/:id', async (req, res) => {
+app.put('/api/cuentas/:id', httpSecurity.requireAdmin, async (req, res) => {
     try {
         const { id } = req.params;
         const payload = req.body;
@@ -5831,19 +5842,19 @@ app.put('/api/cuentas/:id', async (req, res) => {
         await db.collection('maestroCuentas').doc(id).update(payload);
         res.json({ success: true });
     } catch(e) {
-        console.error('Error updating maestroCuentas:', e);
-        res.status(500).json({ success: false, error: e.message });
+        console.error('Error updating maestroCuentas:', errorSanitizer.sanitizeForLog(e));
+        res.status(500).json({ success: false, error: 'No se pudo actualizar la cuenta.' });
     }
 });
 
-// Y añadimos un endpoint catch-all para los get- endpoints perdidos que actúan como proxy
+// Y añadimos un endpoint catch-all para los get- endpoints perdidos que actúan como proxy (solo contador)
 function normalizeClientRut(value) {
     const rut = String(value || '').trim();
     if (!rut || /^(undefined|null|nan|n\/a|rut cliente actual)$/i.test(rut)) return '';
     return rut.replace(/[.\-\s]/g, '').toUpperCase();
 }
 
-app.all('/api/:action', async (req, res, next) => {
+app.all('/api/:action', httpSecurity.requireAdmin, async (req, res, next) => {
     const action = req.params.action;
     if (['get-clientes', 'execute-reconciliation', 'get-variables', 'execute-nomina', 'get-liquidaciones', 'get-facturas-pendientes', 'procesar-facturas'].includes(action)) {
         try {
@@ -5898,7 +5909,8 @@ app.all('/api/:action', async (req, res, next) => {
 
             res.json({ success: true, data: webhookData });
         } catch(e) {
-            res.status(500).json({ error: e.toString() });
+            console.error('Error en /api/:action:', errorSanitizer.sanitizeForLog(e));
+            res.status(500).json({ success: false, error: 'No se pudo completar la operación solicitada.' });
         }
     } else {
         next();

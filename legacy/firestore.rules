@@ -7,8 +7,9 @@
 // 2. Separación Back-office / Front-office:
 //    - `impuestos/{docId}` (F29): el cliente solo lee estados `revisado`, `declarado` o `pagado`.
 //    - `honorarios/{docId}` (2ª Categoría): el cliente solo lee boletas con `aprobada == true`.
-// 3. Candado de período (`isPeriodClosed`): bloquea escrituras en `facturas`, `asientos`,
-//    `impuestos` y `honorarios` cuando `clientes/{clienteId}/periodos/{YYYY-MM}.estado == "CERRADO"`.
+// 3. Candado de período (`isPeriodClosed`): bloquea escrituras (create/update/delete) en `facturas`, `asientos`,
+//    `impuestos`, `liquidaciones` y `honorarios` cuando `clientes/{clienteId}/periodos/{YYYY-MM}.estado`
+//    es `"CERRADO"` o `"DECLARADO"`.
 // 4. Denegación por defecto (`allow read, write: if false`) para cualquier ruta no declarada.
 // ============================================================================
 rules_version = '2';
@@ -32,10 +33,15 @@ service cloud.firestore {
         get(/databases/$(database)/documents/clientes/$(clienteId)).data.authUid == request.auth.uid;
     }
 
+    function isClienteActivo(clienteId) {
+      return exists(/databases/$(database)/documents/clientes/$(clienteId)) &&
+        get(/databases/$(database)/documents/clientes/$(clienteId)).data.estado != "suspendido";
+    }
+
     function isPeriodClosed(clienteId, periodo) {
       return periodo is string &&
         exists(/databases/$(database)/documents/clientes/$(clienteId)/periodos/$(periodo)) &&
-        get(/databases/$(database)/documents/clientes/$(clienteId)/periodos/$(periodo)).data.estado == "CERRADO";
+        get(/databases/$(database)/documents/clientes/$(clienteId)/periodos/$(periodo)).data.estado in ["CERRADO", "DECLARADO"];
     }
 
     // 1. Colecciones Globales (exclusivas del contador / backend Admin SDK)
@@ -56,12 +62,20 @@ service cloud.firestore {
       // Colecciones contables/tributarias críticas: cliente solo lectura (nunca escritura directa)
       match /facturas/{docId} {
         allow read: if isContador() || isClienteOwner(clienteId);
-        allow write: if isContador() && !isPeriodClosed(clienteId, request.resource.data.periodo);
+        allow create: if isContador() && !isPeriodClosed(clienteId, request.resource.data.periodo);
+        allow update: if isContador() &&
+          !isPeriodClosed(clienteId, resource.data.periodo) &&
+          !isPeriodClosed(clienteId, request.resource.data.periodo);
+        allow delete: if isContador() && !isPeriodClosed(clienteId, resource.data.periodo);
       }
 
       match /asientos/{docId} {
         allow read: if isContador() || isClienteOwner(clienteId);
-        allow write: if isContador() && !isPeriodClosed(clienteId, request.resource.data.periodo.id);
+        allow create: if isContador() && !isPeriodClosed(clienteId, request.resource.data.periodo.id);
+        allow update: if isContador() &&
+          !isPeriodClosed(clienteId, resource.data.periodo.id) &&
+          !isPeriodClosed(clienteId, request.resource.data.periodo.id);
+        allow delete: if isContador() && !isPeriodClosed(clienteId, resource.data.periodo.id);
       }
 
       match /movimientos/{docId} {
@@ -88,14 +102,24 @@ service cloud.firestore {
         allow write: if isContador() && !isPeriodClosed(clienteId, docId);
       }
 
-      // Honorarios (2ª Categoría): el cliente solo lee boletas aprobadas de su propio tenant; escrituras bloqueadas si el período está CERRADO
+      // Honorarios (2ª Categoría): el cliente solo lee boletas aprobadas vigentes (excluye ANULADA/RECHAZADA/BORRADOR)
       match /honorarios/{docId} {
         allow read: if isContador() || (
           isClienteOwner(clienteId) &&
-          resource.data.aprobada == true
+          resource.data.aprobada == true &&
+          !(resource.data.estado in ["ANULADA", "ANULADO", "RECHAZADA", "RECHAZADO", "BORRADOR"])
         );
-        allow create, update: if isContador() && !isPeriodClosed(clienteId, request.resource.data.periodo);
+        allow create: if isContador() && !isPeriodClosed(clienteId, request.resource.data.periodo);
+        allow update: if isContador() &&
+          !isPeriodClosed(clienteId, resource.data.periodo) &&
+          !isPeriodClosed(clienteId, request.resource.data.periodo);
         allow delete: if isContador() && !isPeriodClosed(clienteId, resource.data.periodo);
+      }
+
+      // Ejercicios comerciales/tributarios anuales por cliente (escritura exclusiva del contador/backend)
+      match /ejercicios/{anio} {
+        allow read: if isContador() || isClienteOwner(clienteId);
+        allow write: if isContador();
       }
 
       // Cierre formal de períodos y auditoría de reaperturas (solo contador/backend)
@@ -108,7 +132,7 @@ service cloud.firestore {
         allow read, write: if isContador();
       }
 
-      // Nómina y vencimientos: escritura exclusiva por backend/contador
+      // Nómina y vencimientos: escritura exclusiva por backend/contador con candado en liquidaciones
       match /trabajadores/{docId} {
         allow read: if isContador() || isClienteOwner(clienteId);
         allow write: if isContador();
@@ -120,8 +144,15 @@ service cloud.firestore {
       }
 
       match /liquidaciones/{docId} {
-        allow read: if isContador() || isClienteOwner(clienteId);
-        allow write: if isContador();
+        allow read: if isContador() || (
+          isClienteOwner(clienteId) &&
+          !(resource.data.estado in ["anulado", "anulada", "borrador", "rechazado", "rechazada"])
+        );
+        allow create: if isContador() && !isPeriodClosed(clienteId, request.resource.data.periodo);
+        allow update: if isContador() &&
+          !isPeriodClosed(clienteId, resource.data.periodo) &&
+          !isPeriodClosed(clienteId, request.resource.data.periodo);
+        allow delete: if isContador() && !isPeriodClosed(clienteId, resource.data.periodo);
       }
 
       match /vencimientos/{docId} {
