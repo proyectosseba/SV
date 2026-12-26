@@ -18,13 +18,13 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
-const dotenv = require('dotenv');
+let dotenv = null; if (!process.env.VERCEL) { try { dotenv = require('dotenv'); } catch (_) {} }
 const envPath = path.resolve(__dirname, '..', '.env');
-const envResult = dotenv.config({ path: envPath });
+const envResult = dotenv ? dotenv.config({ path: envPath }) : { error: null };
 if (envResult.error) {
     const fallbackPath = path.resolve(__dirname, '.env');
     if (fs.existsSync(fallbackPath)) {
-        dotenv.config({ path: fallbackPath });
+        if (dotenv) dotenv.config({ path: fallbackPath });
     }
 }
 
