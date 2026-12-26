@@ -386,10 +386,20 @@ test('9. Producción Render/Linux: CSP permite Bootstrap y Google Fonts, /favico
         () => {}
     );
     const csp = headers['Content-Security-Policy'];
+    assert.match(csp, /default-src 'self'/);
+    assert.match(csp, /object-src 'none'/);
+    assert.match(csp, /frame-ancestors 'none'/);
     assert.match(csp, /style-src[^;]*https:\/\/cdn\.jsdelivr\.net/);
     assert.match(csp, /style-src[^;]*https:\/\/fonts\.googleapis\.com/);
     assert.match(csp, /font-src[^;]*https:\/\/fonts\.gstatic\.com/);
     assert.match(csp, /script-src[^;]*https:\/\/cdn\.jsdelivr\.net/);
+    assert.match(csp, /connect-src[^;]*https:\/\/mindicador\.cl/);
+
+    // indicadores.js conserva timeout y fallback de caché local ante fallo de red
+    const indicadoresSrc = fs.readFileSync(path.join(LEGACY_DIR, 'js', 'modules', 'indicadores.js'), 'utf8');
+    assert.ok(indicadoresSrc.includes('https://mindicador.cl/api'), 'indicadores.js debe consultar mindicador.cl/api');
+    assert.ok(indicadoresSrc.includes('AbortController'), 'indicadores.js debe usar timeout con AbortController');
+    assert.ok(indicadoresSrc.includes('sv_indicadores_cache_v1'), 'indicadores.js debe mantener respaldo en caché local');
 
     // /favicon.ico, /img/LogoSV.png y /img/logoSV.png resuelven al archivo físico real (LogoSV.png)
     for (const reqUrl of ['/favicon.ico', '/img/LogoSV.png', '/img/logoSV.png']) {
