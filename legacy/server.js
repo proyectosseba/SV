@@ -146,19 +146,41 @@ app.get('/health', (req, res) => {
     return res.status(health.httpStatus).json(health.body);
 });
 
-// Servidor MCP remoto de solo lectura (Streamable HTTP) protegido por Authorization: Bearer <MCP_API_KEY>
-app.all(
-    '/mcp',
-    mcpRateLimiter.middleware,
-    mcpServer.createMcpExpressHandler({
-        getDb: () => db,
-        findClientByIdentifier: (...args) => findClientByIdentifier(...args),
-        driveStorageAdapter,
-        accounting,
-        errorSanitizer,
-        env: process.env
-    })
-);
+// Servidor MCP remoto de solo lectura (Streamable HTTP) con OAuth 2.0 (Authorization Code + PKCE S256)
+async function verifyMcpAdminBearer(authHeader) {
+    const raw = String(authHeader || '').trim();
+    const match = raw.match(/^Bearer\s+(.+)$/i);
+    if (!match) {
+        return { ok: false, status: 401, error: 'Se requiere sesión de administrador.' };
+    }
+    if (!db || !admin.apps || admin.apps.length === 0) {
+        return { ok: false, status: 503, error: 'Firebase Admin no inicializado.' };
+    }
+    try {
+        const decoded = await getAuth().verifyIdToken(match[1].trim());
+        if (!isAdminUser(decoded)) {
+            return { ok: false, status: 403, error: 'Solo el contador administrador puede autorizar el acceso MCP.' };
+        }
+        return {
+            ok: true,
+            email: String(decoded.email || '').trim().toLowerCase(),
+            uid: decoded.uid
+        };
+    } catch (_) {
+        return { ok: false, status: 401, error: 'Sesión de administrador inválida o expirada.' };
+    }
+}
+
+mcpServer.mountMcpRoutes(app, {
+    getDb: () => db,
+    findClientByIdentifier: (...args) => findClientByIdentifier(...args),
+    driveStorageAdapter,
+    accounting,
+    errorSanitizer,
+    verifyAdminBearer: verifyMcpAdminBearer,
+    rateLimiterMiddleware: mcpRateLimiter.middleware,
+    env: process.env
+});
 
 // Lista blanca estricta de activos estáticos públicos (sin express.static(__dirname) ni dotfiles)
 app.use(httpSecurity.createStrictStaticMiddleware(__dirname));
