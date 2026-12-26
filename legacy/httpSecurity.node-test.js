@@ -303,3 +303,76 @@ test('6. Verificación estática de remediaciones P0/P1 en server.js, firestore.
     assert.ok(storageRules.includes('function isClienteActivo(clienteId)'), 'storage.rules debe definir isClienteActivo');
     assert.ok(storageRules.includes('isClienteActivo(clienteId)'), 'storage.rules debe exigir cuenta activa al subir archivos');
 });
+
+test('7. CORS por entorno Vercel (local, preview y producción) sin hardcodear secretos', () => {
+    const previewOrigins = httpSecurity.parseAllowedOrigins({
+        NODE_ENV: 'production',
+        VERCEL: '1',
+        VERCEL_ENV: 'preview',
+        VERCEL_URL: 'sv-git-feature-demo.vercel.app',
+        VERCEL_BRANCH_URL: 'sv-branch-demo.vercel.app'
+    });
+    assert.deepEqual(previewOrigins, [
+        'https://sv-git-feature-demo.vercel.app',
+        'https://sv-branch-demo.vercel.app'
+    ]);
+    assert.equal(httpSecurity.isOriginAllowed('https://sv-git-feature-demo.vercel.app', previewOrigins), true);
+    assert.equal(httpSecurity.isOriginAllowed('http://localhost:3000', previewOrigins), false);
+
+    const prodOrigins = httpSecurity.parseAllowedOrigins({
+        NODE_ENV: 'production',
+        VERCEL: '1',
+        VERCEL_ENV: 'production',
+        VERCEL_URL: 'sv-deployment-123.vercel.app',
+        VERCEL_PROJECT_PRODUCTION_URL: 'sv-contabilidades.vercel.app',
+        ALLOWED_ORIGINS: 'https://portal.svcontabilidades.cl/'
+    });
+    assert.deepEqual(prodOrigins, [
+        'https://portal.svcontabilidades.cl',
+        'https://sv-deployment-123.vercel.app',
+        'https://sv-contabilidades.vercel.app'
+    ]);
+    assert.equal(httpSecurity.isOriginAllowed('https://portal.svcontabilidades.cl', prodOrigins), true);
+    assert.equal(httpSecurity.isOriginAllowed('https://evil.example', prodOrigins), false);
+
+    const vercelDevOrigins = httpSecurity.parseAllowedOrigins({
+        VERCEL: '1',
+        VERCEL_ENV: 'development',
+        VERCEL_URL: 'localhost:3000'
+    });
+    assert.ok(vercelDevOrigins.includes('http://localhost:3000'));
+});
+
+test('8. Compatibilidad Vercel: vercel.json, api/index.js y require(legacy/server.js) sin disparar listen ni listeners', () => {
+    const repoRoot = path.resolve(LEGACY_DIR, '..');
+    const vercelConfig = JSON.parse(fs.readFileSync(path.join(repoRoot, 'vercel.json'), 'utf8'));
+    assert.equal(vercelConfig.version, 2);
+    assert.equal(vercelConfig.framework, null);
+    assert.ok(vercelConfig.installCommand.includes('legacy'));
+    assert.ok(vercelConfig.functions && vercelConfig.functions['api/index.js']);
+    assert.ok(vercelConfig.functions['api/index.js'].includeFiles.includes('admin.html'));
+    assert.ok(vercelConfig.functions['api/index.js'].excludeFiles.includes('serviceAccountKey.json'));
+    assert.ok(Array.isArray(vercelConfig.rewrites));
+    assert.equal(vercelConfig.rewrites[0].source, '/(.*)');
+    assert.equal(vercelConfig.rewrites[0].destination, '/api/index');
+
+    const beforeSigTerm = process.listenerCount('SIGTERM');
+    const beforeSigInt = process.listenerCount('SIGINT');
+    const beforeRejection = process.listenerCount('unhandledRejection');
+    const beforeException = process.listenerCount('uncaughtException');
+
+    const apiHandler = require(path.join(repoRoot, 'api', 'index.js'));
+    const serverApp = require(path.join(LEGACY_DIR, 'server.js'));
+
+    assert.equal(typeof apiHandler, 'function', 'api/index.js debe exportar la función Express app');
+    assert.equal(apiHandler, serverApp, 'api/index.js debe reexportar la misma instancia Express');
+    assert.equal(process.listenerCount('SIGTERM'), beforeSigTerm, 'Importar server.js no debe registrar SIGTERM');
+    assert.equal(process.listenerCount('SIGINT'), beforeSigInt, 'Importar server.js no debe registrar SIGINT');
+    assert.equal(process.listenerCount('unhandledRejection'), beforeRejection, 'Importar server.js no debe registrar unhandledRejection');
+    assert.equal(process.listenerCount('uncaughtException'), beforeException, 'Importar server.js no debe registrar uncaughtException');
+
+    const serverSrc = fs.readFileSync(path.join(LEGACY_DIR, 'server.js'), 'utf8');
+    assert.ok(serverSrc.includes('if (require.main === module)'), 'El arranque de servidor debe estar protegido con require.main === module');
+    assert.ok(serverSrc.includes('module.exports = app;'), 'server.js debe exportar app');
+    assert.ok(serverSrc.includes('FIREBASE_SERVICE_ACCOUNT_JSON'), 'server.js debe soportar credenciales Firebase Admin por variable de entorno');
+});

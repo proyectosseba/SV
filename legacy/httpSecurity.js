@@ -151,15 +151,53 @@ function createStrictStaticMiddleware(baseDir) {
     };
 }
 
+function normalizeOriginEntry(raw) {
+    const trimmed = String(raw || '').trim().replace(/\/+$/, '');
+    if (!trimmed) return '';
+    if (/^https?:\/\//i.test(trimmed)) return trimmed;
+    return `https://${trimmed}`;
+}
+
 function parseAllowedOrigins(env = process.env) {
-    const raw = String((env && env.ALLOWED_ORIGINS) || '').trim();
+    const safeEnv = env || {};
+    const origins = [];
+    const addOrigin = (val, forceHttpsForBareHost = false) => {
+        const cleaned = forceHttpsForBareHost
+            ? normalizeOriginEntry(val)
+            : String(val || '').trim().replace(/\/+$/, '');
+        if (cleaned && !origins.includes(cleaned)) {
+            origins.push(cleaned);
+        }
+    };
+
+    const raw = String(safeEnv.ALLOWED_ORIGINS || '').trim();
     if (raw) {
-        return raw
-            .split(',')
-            .map(o => o.trim().replace(/\/+$/, ''))
-            .filter(Boolean);
+        raw.split(',').forEach((entry) => addOrigin(entry, false));
     }
-    if (String((env && env.NODE_ENV) || '').toLowerCase() === 'production') {
+
+    const vercelEnv = String(safeEnv.VERCEL_ENV || '').trim().toLowerCase();
+    const isVercel = safeEnv.VERCEL === '1' || Boolean(vercelEnv);
+
+    if (isVercel) {
+        // Permite automáticamente los orígenes generados por Vercel en el entorno activo (preview / producción)
+        if (safeEnv.VERCEL_URL) addOrigin(safeEnv.VERCEL_URL, true);
+        if (vercelEnv === 'preview' && safeEnv.VERCEL_BRANCH_URL) {
+            addOrigin(safeEnv.VERCEL_BRANCH_URL, true);
+        }
+        if (vercelEnv === 'production' && safeEnv.VERCEL_PROJECT_PRODUCTION_URL) {
+            addOrigin(safeEnv.VERCEL_PROJECT_PRODUCTION_URL, true);
+        }
+        if (vercelEnv === 'development' && !raw) {
+            DEFAULT_DEV_ORIGINS.forEach((origin) => addOrigin(origin, false));
+        }
+        return origins;
+    }
+
+    if (origins.length > 0) {
+        return origins;
+    }
+
+    if (String(safeEnv.NODE_ENV || '').toLowerCase() === 'production') {
         return [];
     }
     return [...DEFAULT_DEV_ORIGINS];
@@ -209,7 +247,8 @@ function securityHeadersMiddleware(req, res, next) {
     const isHttps = Boolean(
         req.secure ||
         String(req.headers['x-forwarded-proto'] || '').toLowerCase() === 'https' ||
-        String(process.env.NODE_ENV || '').toLowerCase() === 'production'
+        String(process.env.NODE_ENV || '').toLowerCase() === 'production' ||
+        (process.env.VERCEL === '1' && String(process.env.VERCEL_ENV || '').toLowerCase() !== 'development')
     );
     if (isHttps) {
         res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');

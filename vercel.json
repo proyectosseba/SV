@@ -1,0 +1,19 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "version": 2,
+  "framework": null,
+  "installCommand": "npm install --prefix legacy --omit=dev",
+  "functions": {
+    "api/index.js": {
+      "includeFiles": "legacy/{index.html,login.html,admin.html,cliente.html,onboarding.html,style.CSS,honorariosDomain.js,taxParametersDomain.js,js/**,img/**}",
+      "excludeFiles": "{legacy/**/*.node-test.js,legacy/serviceAccountKey.json,legacy/uploads/**,legacy/firestore.rules,legacy/storage.rules,legacy/.env*}",
+      "maxDuration": 30
+    }
+  },
+  "rewrites": [
+    {
+      "source": "/(.*)",
+      "destination": "/api/index"
+    }
+  ]
+}

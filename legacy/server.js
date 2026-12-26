@@ -15,6 +15,7 @@
  * Firebase Auth, almacenamiento local en `legacy/uploads/clientes/` y logs redactados por `sanitizeForLog`.
  */
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 const dotenv = require('dotenv');
@@ -62,6 +63,7 @@ let serverShutdownController = null;
 
 const app = express();
 const port = process.env.PORT || 3000;
+const localStorageBaseDir = process.env.VERCEL === '1' ? os.tmpdir() : __dirname;
 const clientRegistrationAttempts = new Map();
 const registrationWindowMs = 15 * 60 * 1000;
 const registrationAttemptLimit = 5;
@@ -86,7 +88,7 @@ function allowClientRegistrationAttempt(ip, now = Date.now()) {
 
 // Middleware de endurecimiento HTTP (P0/P1)
 app.disable('x-powered-by');
-if (process.env.TRUST_PROXY === 'true') {
+if (process.env.TRUST_PROXY === 'true' || process.env.VERCEL === '1') {
     app.set('trust proxy', 1);
 }
 app.use(httpSecurity.securityHeadersMiddleware);
@@ -140,11 +142,43 @@ app.get('/health', (req, res) => {
 // Lista blanca estricta de activos estáticos públicos (sin express.static(__dirname) ni dotfiles)
 app.use(httpSecurity.createStrictStaticMiddleware(__dirname));
 
-// Inicializar Firebase Admin
+function parseServiceAccountFromEnv(env = process.env) {
+    const rawJson = String(env.FIREBASE_SERVICE_ACCOUNT_JSON || '').trim();
+    if (rawJson) {
+        let decoded = rawJson;
+        if (!rawJson.startsWith('{')) {
+            decoded = Buffer.from(rawJson, 'base64').toString('utf8');
+        }
+        const parsed = JSON.parse(decoded);
+        if (parsed && typeof parsed.private_key === 'string') {
+            parsed.private_key = parsed.private_key.replace(/\\n/g, '\n');
+        }
+        return parsed;
+    }
+
+    const projectId = String(env.FIREBASE_PROJECT_ID || '').trim();
+    const clientEmail = String(env.FIREBASE_CLIENT_EMAIL || '').trim();
+    const privateKey = String(env.FIREBASE_PRIVATE_KEY || '').trim();
+    if (projectId && clientEmail && privateKey) {
+        return {
+            project_id: projectId,
+            client_email: clientEmail,
+            private_key: privateKey.replace(/\\n/g, '\n')
+        };
+    }
+
+    return null;
+}
+
+// Inicializar Firebase Admin (soporta emulador local, variables de entorno Vercel y serviceAccountKey.json local)
 let db = null;
 try {
+    const storageBucket = String(process.env.FIREBASE_STORAGE_BUCKET || 'gen-lang-client-0478287028.firebasestorage.app').trim();
     const serviceAccountPath = path.join(__dirname, 'serviceAccountKey.json');
-    if (process.env.FIRESTORE_EMULATOR_HOST) {
+
+    if (admin.apps && admin.apps.length > 0) {
+        db = getFirestore();
+    } else if (process.env.FIRESTORE_EMULATOR_HOST) {
         const projectId = process.env.FIREBASE_EMULATOR_PROJECT_ID || 'demo-sv-local';
         admin.initializeApp({
             projectId,
@@ -152,16 +186,26 @@ try {
         });
         db = getFirestore();
         console.log(`🧪 Firebase Emulator conectado: ${projectId}`);
-    } else if (fs.existsSync(serviceAccountPath)) {
-        const serviceAccount = require(serviceAccountPath);
-        admin.initializeApp({
-            credential: admin.cert(serviceAccount),
-            storageBucket: "gen-lang-client-0478287028.firebasestorage.app"
-        });
-        db = getFirestore();
-        console.log("🔥 Firebase Admin inicializado correctamente.");
     } else {
-        console.warn("⚠️ No se encontró serviceAccountKey.json. Firebase Admin no está inicializado.");
+        const envServiceAccount = parseServiceAccountFromEnv(process.env);
+        if (envServiceAccount) {
+            admin.initializeApp({
+                credential: admin.cert(envServiceAccount),
+                storageBucket
+            });
+            db = getFirestore();
+            console.log("🔥 Firebase Admin inicializado desde variables de entorno.");
+        } else if (fs.existsSync(serviceAccountPath)) {
+            const serviceAccount = require(serviceAccountPath);
+            admin.initializeApp({
+                credential: admin.cert(serviceAccount),
+                storageBucket
+            });
+            db = getFirestore();
+            console.log("🔥 Firebase Admin inicializado correctamente.");
+        } else {
+            console.warn("⚠️ No se encontró credencial de Firebase Admin (FIREBASE_SERVICE_ACCOUNT_JSON o serviceAccountKey.json).");
+        }
     }
 } catch (e) {
     console.error("Error al inicializar Firebase Admin:", errorSanitizer.sanitizeForLog(e));
@@ -255,7 +299,7 @@ async function persistDocumentBinary({ validated, paths, clienteId, categoria = 
         };
     }
 
-    const safeLocal = fileSecurity.resolveSafeLocalUploadPath(__dirname, paths.localRelativePath);
+    const safeLocal = fileSecurity.resolveSafeLocalUploadPath(localStorageBaseDir, paths.localRelativePath);
     if (!safeLocal.allowed) {
         const err = new Error(safeLocal.error);
         err.status = 403;
@@ -273,7 +317,7 @@ async function persistDocumentBinary({ validated, paths, clienteId, categoria = 
 }
 
 async function deletePersistedLocalFile(localRelativePath) {
-    const safeLocal = fileSecurity.resolveSafeLocalUploadPath(__dirname, localRelativePath);
+    const safeLocal = fileSecurity.resolveSafeLocalUploadPath(localStorageBaseDir, localRelativePath);
     if (!safeLocal.allowed) {
         const err = new Error('Ruta de archivo local no permitida para reversión.');
         err.reasonCode = 'unsafe_local_path';
@@ -1686,11 +1730,15 @@ app.post('/api/remuneraciones/generar-pdf', httpSecurity.requireAdmin, async (re
 
         let nombreArchivoLocal = null;
         if (!urlPDF) {
-            const safeLocal = fileSecurity.resolveSafeLocalUploadPath(__dirname, paths.localRelativePath);
+            const safeLocal = fileSecurity.resolveSafeLocalUploadPath(localStorageBaseDir, paths.localRelativePath);
             if (safeLocal.allowed) {
-                fs.mkdirSync(path.dirname(safeLocal.absolutePath), { recursive: true });
-                fs.writeFileSync(safeLocal.absolutePath, pdfBuffer);
-                nombreArchivoLocal = paths.localRelativePath;
+                try {
+                    fs.mkdirSync(path.dirname(safeLocal.absolutePath), { recursive: true });
+                    fs.writeFileSync(safeLocal.absolutePath, pdfBuffer);
+                    nombreArchivoLocal = paths.localRelativePath;
+                } catch (diskErr) {
+                    console.warn('Respaldo local en disco omitido (se conserva pdfBase64 en Firestore):', errorSanitizer.sanitizeForLog(diskErr));
+                }
             }
         }
 
@@ -1803,7 +1851,7 @@ app.post('/api/remuneraciones/descargar-pdf', async (req, res) => {
 
         // 2. Modo Spark / sin bucket nube: intentar archivo local validado en uploads/ o pdfBase64 de la liquidación
         if (safeFilePath.startsWith('uploads/')) {
-            const safeLocal = fileSecurity.resolveSafeLocalUploadPath(__dirname, safeFilePath);
+            const safeLocal = fileSecurity.resolveSafeLocalUploadPath(localStorageBaseDir, safeFilePath);
             if (!safeLocal.allowed) {
                 return res.status(403).json({ error: safeLocal.error });
             }
@@ -1823,7 +1871,7 @@ app.post('/api/remuneraciones/descargar-pdf', async (req, res) => {
             if (liqDoc.exists) {
                 const liqData = liqDoc.data() || {};
                 if (liqData.nombreArchivoLocal) {
-                    const safeLocal = fileSecurity.resolveSafeLocalUploadPath(__dirname, liqData.nombreArchivoLocal);
+                    const safeLocal = fileSecurity.resolveSafeLocalUploadPath(localStorageBaseDir, liqData.nombreArchivoLocal);
                     if (safeLocal.allowed && fs.existsSync(safeLocal.absolutePath)) {
                         const buf = fs.readFileSync(safeLocal.absolutePath);
                         return res.json({
@@ -5467,7 +5515,7 @@ app.get('/api/documentos/ver/:documentoId', async (req, res) => {
             });
         }
 
-        const safeLocal = fileSecurity.resolveSafeLocalUploadPath(__dirname, localPath);
+        const safeLocal = fileSecurity.resolveSafeLocalUploadPath(localStorageBaseDir, localPath);
         if (!safeLocal.allowed) {
             return res.status(403).json({
                 success: false,
@@ -5930,29 +5978,39 @@ app.use((err, req, res, next) => {
     });
 });
 
-const logServerStart = () => {
-    const storageMode = driveStorageAdapter.isEnabled() ? 'google_drive' : 'local';
-    console.log(`[ops] event=server_started port=${port} storage=${storageMode} env=${process.env.NODE_ENV || 'development'}`);
-};
+function startServer() {
+    const logServerStart = () => {
+        const storageMode = driveStorageAdapter.isEnabled() ? 'google_drive' : 'local';
+        console.log(`[ops] event=server_started port=${port} storage=${storageMode} env=${process.env.NODE_ENV || 'development'}`);
+    };
 
-const httpServer = process.env.HOST
-    ? app.listen(port, process.env.HOST, logServerStart)
-    : app.listen(port, logServerStart);
+    const httpServer = process.env.HOST
+        ? app.listen(port, process.env.HOST, logServerStart)
+        : app.listen(port, logServerStart);
 
-// Timeouts HTTP alineados con reverse proxy (Nginx/Caddy) y cargas PDF de hasta 10 MB
-httpServer.keepAliveTimeout = 65000;
-httpServer.headersTimeout = 66000;
-httpServer.requestTimeout = 120000;
+    // Timeouts HTTP alineados con reverse proxy (Nginx/Caddy) y cargas PDF de hasta 10 MB
+    httpServer.keepAliveTimeout = 65000;
+    httpServer.headersTimeout = 66000;
+    httpServer.requestTimeout = 120000;
 
-serverShutdownController = opsHealth.createGracefulShutdown({
-    server: httpServer,
-    logger: console,
-    timeoutMs: Number(process.env.SHUTDOWN_TIMEOUT_MS) || opsHealth.DEFAULT_SHUTDOWN_TIMEOUT_MS
-});
+    serverShutdownController = opsHealth.createGracefulShutdown({
+        server: httpServer,
+        logger: console,
+        timeoutMs: Number(process.env.SHUTDOWN_TIMEOUT_MS) || opsHealth.DEFAULT_SHUTDOWN_TIMEOUT_MS
+    });
 
-opsHealth.installProcessHandlers({
-    proc: process,
-    shutdown: serverShutdownController,
-    sanitizeForLog: errorSanitizer.sanitizeForLog,
-    logger: console
-});
+    opsHealth.installProcessHandlers({
+        proc: process,
+        shutdown: serverShutdownController,
+        sanitizeForLog: errorSanitizer.sanitizeForLog,
+        logger: console
+    });
+
+    return httpServer;
+}
+
+if (require.main === module) {
+    startServer();
+}
+
+module.exports = app;
