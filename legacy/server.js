@@ -54,6 +54,7 @@ const documentAccessControl = require('./documentAccessControl.js');
 const documentDeletion = require('./documentDeletion.js');
 const opsHealth = require('./opsHealth.js');
 const httpSecurity = require('./httpSecurity.js');
+const mcpServer = require('./mcpServer.js');
 const errorSanitizer = require('./js/errorSanitizer.js');
 const clientDirectory = require('./js/clientDirectory.js');
 const { formatRut, validateClientRegistration } = require('./clientRegistration.js');
@@ -124,6 +125,12 @@ const apiGlobalRateLimiter = httpSecurity.createRateLimiter({
     max: 300,
     message: 'Se alcanzó el límite temporal de peticiones. Espera unos minutos antes de reintentar.'
 });
+const mcpRateLimiter = httpSecurity.createRateLimiter({
+    windowMs: 15 * 60 * 1000,
+    max: 120,
+    keyGenerator: (req) => req.ip || (req.socket && req.socket.remoteAddress) || 'unknown',
+    message: 'Límite temporal de solicitudes MCP alcanzado. Reintenta en unos minutos.'
+});
 
 // Endpoint de salud para reverse proxy / PM2 / systemd (sin autenticación ni exposición de secretos)
 app.get('/health', (req, res) => {
@@ -138,6 +145,20 @@ app.get('/health', (req, res) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     return res.status(health.httpStatus).json(health.body);
 });
+
+// Servidor MCP remoto de solo lectura (Streamable HTTP) protegido por Authorization: Bearer <MCP_API_KEY>
+app.all(
+    '/mcp',
+    mcpRateLimiter.middleware,
+    mcpServer.createMcpExpressHandler({
+        getDb: () => db,
+        findClientByIdentifier: (...args) => findClientByIdentifier(...args),
+        driveStorageAdapter,
+        accounting,
+        errorSanitizer,
+        env: process.env
+    })
+);
 
 // Lista blanca estricta de activos estáticos públicos (sin express.static(__dirname) ni dotfiles)
 app.use(httpSecurity.createStrictStaticMiddleware(__dirname));
