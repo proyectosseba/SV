@@ -29,3 +29,6 @@ archive/
 # Archivos temporales del sistema operativo
 .DS_Store
 Thumbs.db
+
+.vercel-api-check.cjs
+api/index.bundled.cjs

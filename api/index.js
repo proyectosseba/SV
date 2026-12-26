@@ -1,9 +1,11 @@
 'use strict';
 
-/**
- * Entrypoint Serverless para Vercel.
- * Reexporta la instancia Express de `legacy/server.js` sin invocar `app.listen()` ni listeners de proceso.
- */
-const app = require('../legacy/server.js');
+const fs = require('fs');
+const path = require('path');
+
+const bundledPath = path.join(__dirname, 'index.bundled.cjs');
+const app = fs.existsSync(bundledPath)
+  ? require(bundledPath)
+  : require('../legacy/server.js');
 
 module.exports = app;
