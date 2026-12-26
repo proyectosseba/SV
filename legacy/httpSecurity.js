@@ -25,6 +25,11 @@ const PUBLIC_ROOT_FILES = new Map([
     ['/taxparametersdomain.js', 'taxParametersDomain.js']
 ]);
 
+const PUBLIC_IMG_ALIASES = new Map([
+    ['logosv.png', 'LogoSV.png'],
+    ['conciliacion.png', 'Conciliacion.png']
+]);
+
 const DEFAULT_DEV_ORIGINS = Object.freeze([
     'http://localhost:3000',
     'http://127.0.0.1:3000',
@@ -85,7 +90,17 @@ function resolveAllowedStaticAsset(rawUrl, baseDir) {
         return { allowed: false, status: 403, reason: 'forbidden_sensitive_target' };
     }
 
-    // 1. Archivos raíz explícitamente permitidos
+    // 1. Favicon raíz servido desde el logo oficial (evita 403 en navegadores que consultan /favicon.ico)
+    if (lower === '/favicon.ico') {
+        const imgRoot = path.resolve(baseDir, 'img');
+        const abs = path.resolve(imgRoot, 'LogoSV.png');
+        if (!abs.startsWith(imgRoot + path.sep)) {
+            return { allowed: false, status: 403, reason: 'favicon_escape' };
+        }
+        return { allowed: true, absolutePath: abs, relativePath: 'img/LogoSV.png' };
+    }
+
+    // 2. Archivos raíz explícitamente permitidos
     if (PUBLIC_ROOT_FILES.has(lower)) {
         const mappedName = PUBLIC_ROOT_FILES.get(lower);
         const abs = path.resolve(baseDir, mappedName);
@@ -95,7 +110,7 @@ function resolveAllowedStaticAsset(rawUrl, baseDir) {
         return { allowed: true, absolutePath: abs, relativePath: mappedName };
     }
 
-    // 2. Subdirectorio público /js/ (solo .js de frontend, sin tests ni dotfiles)
+    // 3. Subdirectorio público /js/ (solo .js de frontend, sin tests ni dotfiles)
     if (decoded.startsWith('/js/')) {
         const rel = decoded.slice('/js/'.length);
         if (!/^[a-zA-Z0-9][a-zA-Z0-9/_-]*\.js$/.test(rel) || rel.toLowerCase().endsWith('.node-test.js')) {
@@ -109,18 +124,19 @@ function resolveAllowedStaticAsset(rawUrl, baseDir) {
         return { allowed: true, absolutePath: abs, relativePath: `js/${rel}` };
     }
 
-    // 3. Subdirectorio público /img/ (solo imágenes permitidas)
+    // 4. Subdirectorio público /img/ (solo imágenes permitidas; normaliza casing para Linux)
     if (decoded.startsWith('/img/')) {
         const rel = decoded.slice('/img/'.length);
         if (!/^[a-zA-Z0-9][a-zA-Z0-9/_-]*\.(?:png|jpe?g|webp|svg|ico|gif)$/i.test(rel)) {
             return { allowed: false, status: 403, reason: 'invalid_img_asset' };
         }
+        const canonicalRel = PUBLIC_IMG_ALIASES.get(rel.toLowerCase()) || rel;
         const imgRoot = path.resolve(baseDir, 'img');
-        const abs = path.resolve(imgRoot, rel);
+        const abs = path.resolve(imgRoot, canonicalRel);
         if (!abs.startsWith(imgRoot + path.sep)) {
             return { allowed: false, status: 403, reason: 'img_dir_escape' };
         }
-        return { allowed: true, absolutePath: abs, relativePath: `img/${rel}` };
+        return { allowed: true, absolutePath: abs, relativePath: `img/${canonicalRel}` };
     }
 
     // Todo lo demás en baseDir (server.js, serviceAccountKey.json, *.rules, package.json, node_modules, uploads, etc.) queda bloqueado
@@ -193,6 +209,10 @@ function parseAllowedOrigins(env = process.env) {
         return origins;
     }
 
+    if (safeEnv.RENDER_EXTERNAL_URL) {
+        addOrigin(safeEnv.RENDER_EXTERNAL_URL, true);
+    }
+
     if (origins.length > 0) {
         return origins;
     }
@@ -236,11 +256,11 @@ function securityHeadersMiddleware(req, res, next) {
         'Content-Security-Policy',
         "default-src 'self'; " +
         "script-src 'self' 'unsafe-inline' https://www.gstatic.com https://cdnjs.cloudflare.com https://cdn.jsdelivr.net https://apis.google.com; " +
-        "style-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com https://fonts.googleapis.com; " +
-        "font-src 'self' data: https://cdnjs.cloudflare.com https://fonts.gstatic.com; " +
+        "style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://fonts.googleapis.com; " +
+        "font-src 'self' data: https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://fonts.gstatic.com; " +
         "img-src 'self' data: blob: https:; " +
-        "connect-src 'self' https://*.googleapis.com https://*.firebaseio.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firestore.googleapis.com; " +
-        "frame-src 'self' https://*.firebaseapp.com https://accounts.google.com; " +
+        "connect-src 'self' https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://*.googleapis.com https://*.firebaseio.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firestore.googleapis.com; " +
+        "frame-src 'self' blob: https://*.firebaseapp.com https://accounts.google.com; " +
         "object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
     );
 
@@ -248,6 +268,7 @@ function securityHeadersMiddleware(req, res, next) {
         req.secure ||
         String(req.headers['x-forwarded-proto'] || '').toLowerCase() === 'https' ||
         String(process.env.NODE_ENV || '').toLowerCase() === 'production' ||
+        Boolean(process.env.RENDER) ||
         (process.env.VERCEL === '1' && String(process.env.VERCEL_ENV || '').toLowerCase() !== 'development')
     );
     if (isHttps) {

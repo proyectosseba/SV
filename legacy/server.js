@@ -88,7 +88,7 @@ function allowClientRegistrationAttempt(ip, now = Date.now()) {
 
 // Middleware de endurecimiento HTTP (P0/P1)
 app.disable('x-powered-by');
-if (process.env.TRUST_PROXY === 'true' || process.env.VERCEL === '1') {
+if (process.env.TRUST_PROXY === 'true' || process.env.VERCEL === '1' || Boolean(process.env.RENDER)) {
     app.set('trust proxy', 1);
 }
 app.use(httpSecurity.securityHeadersMiddleware);

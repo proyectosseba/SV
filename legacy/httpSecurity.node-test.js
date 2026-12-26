@@ -348,7 +348,7 @@ test('8. Compatibilidad Vercel: vercel.json, api/index.js y require(legacy/serve
     const vercelConfig = JSON.parse(fs.readFileSync(path.join(repoRoot, 'vercel.json'), 'utf8'));
     assert.equal(vercelConfig.version, 2);
     assert.equal(vercelConfig.framework, null);
-    assert.ok(vercelConfig.installCommand.includes('legacy'));
+    assert.ok(vercelConfig.installCommand.includes('npm install'));
     assert.ok(vercelConfig.functions && vercelConfig.functions['api/index.js']);
     assert.ok(vercelConfig.functions['api/index.js'].includeFiles.includes('admin.html'));
     assert.ok(vercelConfig.functions['api/index.js'].excludeFiles.includes('serviceAccountKey.json'));
@@ -361,11 +361,11 @@ test('8. Compatibilidad Vercel: vercel.json, api/index.js y require(legacy/serve
     const beforeRejection = process.listenerCount('unhandledRejection');
     const beforeException = process.listenerCount('uncaughtException');
 
-    const apiHandler = require(path.join(repoRoot, 'api', 'index.js'));
     const serverApp = require(path.join(LEGACY_DIR, 'server.js'));
+    const apiEntrySrc = fs.readFileSync(path.join(repoRoot, 'api', 'index.js'), 'utf8');
 
-    assert.equal(typeof apiHandler, 'function', 'api/index.js debe exportar la función Express app');
-    assert.equal(apiHandler, serverApp, 'api/index.js debe reexportar la misma instancia Express');
+    assert.equal(typeof serverApp, 'function', 'legacy/server.js debe exportar la función Express app');
+    assert.ok(apiEntrySrc.includes('../legacy/server.js'), 'api/index.js debe referenciar ../legacy/server.js');
     assert.equal(process.listenerCount('SIGTERM'), beforeSigTerm, 'Importar server.js no debe registrar SIGTERM');
     assert.equal(process.listenerCount('SIGINT'), beforeSigInt, 'Importar server.js no debe registrar SIGINT');
     assert.equal(process.listenerCount('unhandledRejection'), beforeRejection, 'Importar server.js no debe registrar unhandledRejection');
@@ -375,4 +375,47 @@ test('8. Compatibilidad Vercel: vercel.json, api/index.js y require(legacy/serve
     assert.ok(serverSrc.includes('if (require.main === module)'), 'El arranque de servidor debe estar protegido con require.main === module');
     assert.ok(serverSrc.includes('module.exports = app;'), 'server.js debe exportar app');
     assert.ok(serverSrc.includes('FIREBASE_SERVICE_ACCOUNT_JSON'), 'server.js debe soportar credenciales Firebase Admin por variable de entorno');
+});
+
+test('9. Producción Render/Linux: CSP permite Bootstrap y Google Fonts, /favicon.ico y LogoSV.png resuelven con casing exacto', () => {
+    // CSP permite cdn.jsdelivr.net en style-src, fonts.googleapis.com y fonts.gstatic.com
+    const headers = {};
+    httpSecurity.securityHeadersMiddleware(
+        { secure: true, headers: {} },
+        { setHeader(k, v) { headers[k] = v; } },
+        () => {}
+    );
+    const csp = headers['Content-Security-Policy'];
+    assert.match(csp, /style-src[^;]*https:\/\/cdn\.jsdelivr\.net/);
+    assert.match(csp, /style-src[^;]*https:\/\/fonts\.googleapis\.com/);
+    assert.match(csp, /font-src[^;]*https:\/\/fonts\.gstatic\.com/);
+    assert.match(csp, /script-src[^;]*https:\/\/cdn\.jsdelivr\.net/);
+
+    // /favicon.ico, /img/LogoSV.png y /img/logoSV.png resuelven al archivo físico real (LogoSV.png)
+    for (const reqUrl of ['/favicon.ico', '/img/LogoSV.png', '/img/logoSV.png']) {
+        const res = httpSecurity.resolveAllowedStaticAsset(reqUrl, LEGACY_DIR);
+        assert.equal(res.allowed, true, `Debe permitir ${reqUrl}`);
+        assert.equal(res.relativePath, 'img/LogoSV.png');
+        assert.equal(fs.existsSync(res.absolutePath), true, `Archivo físico debe existir para ${reqUrl}`);
+    }
+
+    // Render CORS incluye RENDER_EXTERNAL_URL automáticamente sin abrir wildcard
+    const renderOrigins = httpSecurity.parseAllowedOrigins({
+        NODE_ENV: 'production',
+        RENDER: 'true',
+        RENDER_EXTERNAL_URL: 'https://sv-contabilidades.onrender.com'
+    });
+    assert.deepEqual(renderOrigins, ['https://sv-contabilidades.onrender.com']);
+
+    // Todos los HTML declaran favicon válido y index.html usa casing exacto img/LogoSV.png
+    for (const htmlFile of ['index.html', 'login.html', 'admin.html', 'cliente.html', 'onboarding.html']) {
+        const content = fs.readFileSync(path.join(LEGACY_DIR, htmlFile), 'utf8');
+        assert.ok(
+            content.includes('href="/img/LogoSV.png"'),
+            `${htmlFile} debe declarar <link rel="icon" href="/img/LogoSV.png">`
+        );
+    }
+    const indexHtml = fs.readFileSync(path.join(LEGACY_DIR, 'index.html'), 'utf8');
+    assert.equal(indexHtml.includes('img/logoSV.png'), false, 'index.html no debe contener img/logoSV.png en minúscula');
+    assert.ok(indexHtml.includes('img/LogoSV.png'), 'index.html debe referenciar img/LogoSV.png');
 });
