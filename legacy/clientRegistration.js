@@ -1,3 +1,12 @@
+'use strict';
+
+const ALLOWED_ONBOARDING_REGIMENES = Object.freeze([
+    'PRO_PYME_GENERAL',
+    'PRO_PYME_TRANSPARENTE',
+    'SEGUNDA_CATEGORIA_HONORARIOS',
+    'REGIMEN_GENERAL'
+]);
+
 function formatRut(value) {
     const clean = String(value || '').replace(/[^0-9kK]/g, '').toUpperCase();
     if (clean.length < 2) return clean;
@@ -30,12 +39,22 @@ function isValidRut(value) {
     return clean.slice(-1) === expected;
 }
 
-function validateClientRegistration(input) {
+function normalizeRegimenInput(value) {
+    const raw = String(value || '').trim().toUpperCase().replace(/[\s-]+/g, '_');
+    if (ALLOWED_ONBOARDING_REGIMENES.includes(raw)) return raw;
+    if (raw.includes('SEGUNDA') || raw.includes('HONORARIO')) return 'SEGUNDA_CATEGORIA_HONORARIOS';
+    if (raw.includes('TRANSPARENTE')) return 'PRO_PYME_TRANSPARENTE';
+    if (raw.includes('GENERAL') && !raw.includes('PYME')) return 'REGIMEN_GENERAL';
+    return 'PRO_PYME_GENERAL';
+}
+
+function validateClientRegistrationInput(input, { requirePassword = true } = {}) {
     const data = input && typeof input === 'object' && !Array.isArray(input) ? input : {};
     const rut = formatRut(typeof data.rut === 'string' ? data.rut : '');
     const razonSocial = typeof data.razonSocial === 'string' ? data.razonSocial.trim() : '';
     const contacto = typeof data.contacto === 'string' ? data.contacto.trim() : '';
     const email = typeof data.email === 'string' ? data.email.trim().toLowerCase() : '';
+    const rawEmailContacto = typeof data.emailContacto === 'string' ? data.emailContacto.trim().toLowerCase() : '';
     const password = typeof data.password === 'string' ? data.password : '';
 
     if (!isValidRut(rut)) {
@@ -50,21 +69,93 @@ function validateClientRegistration(input) {
     if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
         return { error: 'Ingresa un correo electrónico válido.' };
     }
-    if (password.length < 12 || password.length > 128) {
+    if (rawEmailContacto && (rawEmailContacto.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawEmailContacto))) {
+        return { error: 'Ingresa un correo de contacto válido.' };
+    }
+    if (requirePassword && (password.length < 12 || password.length > 128)) {
         return { error: 'La contraseña debe tener entre 12 y 128 caracteres.' };
     }
 
+    const value = {
+        rut,
+        razonSocial,
+        contacto,
+        email,
+        emailContacto: rawEmailContacto || email,
+        telefono: (typeof data.telefono === 'string' ? data.telefono.trim() : '').slice(0, 32),
+        direccion: (typeof data.direccion === 'string' ? data.direccion.trim() : '').slice(0, 200),
+        giro: (typeof data.giro === 'string' ? data.giro.trim() : '').slice(0, 140),
+        regimenTributario: normalizeRegimenInput(data.regimenTributario)
+    };
+    if (requirePassword) {
+        value.password = password;
+    }
+
+    return { value };
+}
+
+function validateClientRegistration(input) {
+    return validateClientRegistrationInput(input, { requirePassword: true });
+}
+
+function parseOptionalBoolean(value) {
+    if (typeof value === 'boolean') return value;
+    const raw = String(value || '').trim().toLowerCase();
+    if (['true', 'si', 'sí', '1', 'yes'].includes(raw)) return true;
+    if (['false', 'no', '0'].includes(raw)) return false;
+    return null;
+}
+
+function validateOnboardingCompletion(input) {
+    const data = input && typeof input === 'object' && !Array.isArray(input) ? input : {};
+    const giro = typeof data.giro === 'string' ? data.giro.trim() : '';
+    const estructura = typeof data.estructura === 'string' ? data.estructura.trim() : '';
+    const tramoVentas = typeof data.tramoVentas === 'string'
+        ? data.tramoVentas.trim()
+        : (typeof data.ventas === 'string' ? data.ventas.trim() : '');
+    const afectoIva = parseOptionalBoolean(data.afectoIva);
+    const tieneTrabajadores = parseOptionalBoolean(data.tieneTrabajadores ?? data.trabajadores);
+    const rawEmailContacto = typeof data.emailContacto === 'string' ? data.emailContacto.trim().toLowerCase() : '';
+
+    if (giro.length < 2 || giro.length > 140) {
+        return { error: 'Indica el giro o actividad principal de la empresa (2 a 140 caracteres).' };
+    }
+    if (afectoIva === null) {
+        return { error: 'Indica si la empresa está afecta a IVA.' };
+    }
+    if (tieneTrabajadores === null) {
+        return { error: 'Indica si la empresa tiene trabajadores contratados.' };
+    }
+    if (rawEmailContacto && (rawEmailContacto.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawEmailContacto))) {
+        return { error: 'Ingresa un correo de contacto válido.' };
+    }
+
+    const regimenTributario = normalizeRegimenInput(
+        data.regimenTributario || (estructura.toLowerCase().includes('honorario') ? 'SEGUNDA_CATEGORIA_HONORARIOS' : '')
+    );
+
     return {
         value: {
-            rut,
-            razonSocial,
-            contacto,
-            email,
-            password,
+            giro,
+            estructura: estructura.slice(0, 80) || 'SpA',
+            regimenTributario,
+            afectoIva,
+            tramoVentas: tramoVentas.slice(0, 80) || 'Menos de 2.400 UF',
+            tieneTrabajadores,
+            emailContacto: rawEmailContacto,
             telefono: (typeof data.telefono === 'string' ? data.telefono.trim() : '').slice(0, 32),
-            direccion: (typeof data.direccion === 'string' ? data.direccion.trim() : '').slice(0, 200)
+            direccion: (typeof data.direccion === 'string' ? data.direccion.trim() : '').slice(0, 200),
+            contacto: (typeof data.contacto === 'string' ? data.contacto.trim() : '').slice(0, 100)
         }
     };
 }
 
-module.exports = { formatRut, isValidRut, validateClientRegistration };
+module.exports = {
+    ALLOWED_ONBOARDING_REGIMENES,
+    formatRut,
+    isValidRut,
+    normalizeRegimenInput,
+    validateClientRegistrationInput,
+    validateClientRegistration,
+    validateOnboardingCompletion
+};

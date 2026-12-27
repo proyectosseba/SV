@@ -59,6 +59,7 @@ const mcpServer = require('./mcpServer.js');
 const errorSanitizer = require('./js/errorSanitizer.js');
 const clientDirectory = require('./js/clientDirectory.js');
 const { formatRut, validateClientRegistration } = require('./clientRegistration.js');
+const clientOnboarding = require('./clientOnboarding.js');
 
 const documentUploadCoordinator = documentUploadTransaction.createDocumentUploadCoordinator();
 let serverShutdownController = null;
@@ -214,6 +215,11 @@ mcpServer.mountMcpRoutes(app, {
     verifyAdminBearer: verifyMcpAdminBearer,
     rateLimiterMiddleware: mcpRateLimiter.middleware,
     env: process.env
+});
+
+// Ruta limpia /onboarding (sin tocar la lista blanca ni la CSP de httpSecurity.js)
+app.get('/onboarding', (req, res) => {
+    return res.sendFile(path.join(__dirname, 'onboarding.html'), { dotfiles: 'deny' });
 });
 
 // Lista blanca estricta de activos estáticos públicos (sin express.static(__dirname) ni dotfiles)
@@ -695,6 +701,9 @@ function isAllowedClientApiRequest(req) {
         '/api/cliente/solicitudes',
         '/api/cliente/notificaciones',
         '/api/cliente/notificaciones/leer-todas',
+        '/api/client/register',
+        '/api/client/onboarding',
+        '/api/client/onboarding/complete',
         '/api/documentos/upload',
         '/api/mis-documentos'
     ].includes(apiPath)) {
@@ -779,12 +788,14 @@ app.use('/api', async (req, res, next) => {
     }
 
     try {
-        req.authUser = await getAuth().verifyIdToken(token);
+        const authClient = firebaseAdminManager.getAuth() || getAuth();
+        req.authUser = await authClient.verifyIdToken(token);
         req.isAdmin = isAdminUser(req.authUser);
+        const activeDb = getActiveDb();
 
-        if (req.isAdmin || apiPath === '/api/auth/session') {
-            if (!req.isAdmin && db) {
-                const clients = await db.collection('clientes')
+        if (req.isAdmin || apiPath === '/api/auth/session' || apiPath === '/api/client/register') {
+            if (!req.isAdmin && activeDb) {
+                const clients = await activeDb.collection('clientes')
                     .where('authUid', '==', req.authUser.uid)
                     .limit(1)
                     .get();
@@ -796,9 +807,9 @@ app.use('/api', async (req, res, next) => {
             return next();
         }
 
-        if (!db) return res.status(503).json({ success: false, error: 'El servicio de datos no está disponible temporalmente.' });
+        if (!activeDb) return res.status(503).json({ success: false, error: 'El servicio de datos no está disponible temporalmente.' });
 
-        const clients = await db.collection('clientes')
+        const clients = await activeDb.collection('clientes')
             .where('authUid', '==', req.authUser.uid)
             .limit(1)
             .get();
@@ -845,99 +856,151 @@ app.get('/api/auth/session', (req, res) => {
     const isClient = Boolean(req.clientId && req.clientData);
     const clientWithId = isClient ? { ...req.clientData, id: req.clientId } : null;
     const opStatus = clientWithId ? clientDirectory.normalizeClientOperationalStatus(clientWithId) : null;
+    const onboardingCompleted = req.isAdmin
+        ? true
+        : (isClient ? clientOnboarding.isOnboardingCompleted(req.clientData) : false);
     res.json({
         role: req.isAdmin ? 'admin' : isClient ? 'client' : 'none',
         clientId: isClient ? req.clientId : null,
         rut: isClient ? (req.clientData.rut || req.clientId) : null,
+        razonSocial: isClient ? (req.clientData.razonSocial || '') : null,
+        email: (req.authUser && req.authUser.email) || null,
+        emailContacto: isClient
+            ? (req.clientData.emailContacto || req.clientData.email || (req.authUser && req.authUser.email) || null)
+            : null,
+        displayName: (req.authUser && req.authUser.name) || null,
+        authProvider: (req.authUser && req.authUser.firebase && req.authUser.firebase.sign_in_provider) || null,
         regimenTributario: isClient
             ? honorariosDomain.normalizeRegimenTributario(req.clientData.regimenTributario)
             : null,
+        estado: opStatus ? opStatus.code : null,
         estadoOperativo: opStatus ? opStatus.code : null,
-        readOnly: Boolean(opStatus && opStatus.code === 'suspendido')
+        readOnly: Boolean(opStatus && opStatus.code === 'suspendido'),
+        onboardingCompleted,
+        needsRegistration: Boolean(!req.isAdmin && !isClient)
     });
 });
 
 app.get('/api/registration-settings', (req, res) => {
+    const enabled = clientOnboarding.isClientSelfRegistrationEnabled(process.env);
     res.json({
-        clientSelfRegistrationEnabled: process.env.CLIENT_SELF_REGISTRATION_ENABLED === 'true'
+        clientSelfRegistrationEnabled: enabled,
+        googleClientRegistrationEnabled: enabled
     });
 });
 
 app.post('/api/register-client', async (req, res) => {
-    if (process.env.CLIENT_SELF_REGISTRATION_ENABLED !== 'true') {
+    if (!clientOnboarding.isClientSelfRegistrationEnabled(process.env)) {
         return res.status(404).json({ success: false, error: 'El registro de clientes no está habilitado.' });
     }
-    if (!db) {
+    const activeDb = getActiveDb();
+    if (!activeDb) {
         return res.status(503).json({ success: false, error: 'El servicio de datos no está disponible temporalmente.' });
     }
     if (!allowClientRegistrationAttempt(req.ip || req.socket.remoteAddress)) {
         return res.status(429).json({ success: false, error: 'Demasiados intentos. Espera 15 minutos y vuelve a intentar.' });
     }
 
-    const validation = validateClientRegistration(req.body);
-    if (!validation.value) {
-        return res.status(422).json({ success: false, error: validation.error });
-    }
-
-    const { password, ...registration } = validation.value;
-    const clientRef = db.collection('clientes').doc(registration.rut);
-    let userRecord;
-
     try {
-        if ((await clientRef.get()).exists) {
-            return res.status(409).json({ success: false, error: 'Ya existe una empresa registrada con ese RUT.' });
-        }
-
-        userRecord = await getAuth().createUser({
-            email: registration.email,
-            password,
-            displayName: registration.razonSocial,
-            emailVerified: false
+        const authClient = firebaseAdminManager.getAuth() || getAuth();
+        const result = await clientOnboarding.registerOrResumeClient({
+            db: activeDb,
+            auth: authClient,
+            driveStorageAdapter,
+            FieldValue,
+            errorSanitizer,
+            logger: console,
+            authUser: null,
+            isAdmin: false,
+            payload: req.body
         });
-
-        await clientRef.create({
-            rut: registration.rut,
-            razonSocial: registration.razonSocial,
-            nombreContacto: registration.contacto,
-            email: registration.email,
-            telefono: registration.telefono,
-            direccion: registration.direccion,
-            authUid: userRecord.uid,
-            estado: 'pendiente_revision',
-            origenRegistro: 'portal_cliente',
-            onboardingCompletado: false,
-            fechaCreacion: FieldValue.serverTimestamp(),
-            resumenAlertas: {
-                tesoreria: 0,
-                impuestos: 0,
-                remuneraciones: 0,
-                documentos: 0,
-                honorarios: 0,
-                estadoGeneral: 'pendiente_revision'
-            }
-        });
-
-        return res.status(201).json({
-            success: true,
-            clienteId: registration.rut,
-            estado: 'pendiente_revision'
-        });
+        return res.status(result.status).json(result.body);
     } catch (error) {
-        if (userRecord) {
-            try {
-                await getAuth().deleteUser(userRecord.uid);
-            } catch (rollbackError) {
-                console.error('No se pudo revertir la cuenta Auth tras fallar el registro:', errorSanitizer.sanitizeForLog(rollbackError));
-            }
-        }
-        if (error.code === 'auth/email-already-exists') {
-            return res.status(409).json({ success: false, error: 'Ya existe una cuenta con ese correo.' });
-        }
-        if (error.code === 6 || error.code === 'already-exists') {
-            return res.status(409).json({ success: false, error: 'Ya existe una empresa registrada con ese RUT.' });
-        }
         console.error('Error en el autorregistro de cliente:', errorSanitizer.sanitizeForLog(error));
         return res.status(500).json({ success: false, error: 'No se pudo completar el registro. Intenta nuevamente.' });
+    }
+});
+
+// Alta idempotente para clientes autenticados (Google o correo/contraseña ya creado en Firebase Auth)
+app.post('/api/client/register', async (req, res) => {
+    if (!clientOnboarding.isClientSelfRegistrationEnabled(process.env)) {
+        return res.status(404).json({ success: false, error: 'El registro de clientes no está habilitado.' });
+    }
+    const activeDb = getActiveDb();
+    if (!activeDb) {
+        return res.status(503).json({ success: false, error: 'El servicio de datos no está disponible temporalmente.' });
+    }
+    if (!allowClientRegistrationAttempt(req.ip || req.socket.remoteAddress)) {
+        return res.status(429).json({ success: false, error: 'Demasiados intentos. Espera 15 minutos y vuelve a intentar.' });
+    }
+
+    try {
+        const result = await clientOnboarding.registerOrResumeClient({
+            db: activeDb,
+            driveStorageAdapter,
+            FieldValue,
+            errorSanitizer,
+            logger: console,
+            authUser: req.authUser,
+            isAdmin: Boolean(req.isAdmin),
+            payload: req.body
+        });
+        return res.status(result.status).json(result.body);
+    } catch (error) {
+        console.error('Error en registro idempotente de cliente:', errorSanitizer.sanitizeForLog(error));
+        return res.status(500).json({ success: false, error: 'No se pudo completar el registro. Intenta nuevamente.' });
+    }
+});
+
+// Estado actual de onboarding del cliente autenticado (soporta reanudación)
+app.get('/api/client/onboarding', (req, res) => {
+    if (req.isAdmin) {
+        return res.status(403).json({ success: false, error: 'Endpoint exclusivo para clientes.' });
+    }
+    const data = req.clientData || {};
+    const opStatus = clientDirectory.normalizeClientOperationalStatus({ ...data, id: req.clientId });
+    return res.json({
+        success: true,
+        role: 'client',
+        clienteId: req.clientId,
+        rut: data.rut || req.clientId,
+        razonSocial: data.razonSocial || '',
+        contacto: data.nombreContacto || data.contacto || '',
+        email: data.email || (req.authUser && req.authUser.email) || '',
+        emailContacto: data.emailContacto || data.email || (req.authUser && req.authUser.email) || '',
+        telefono: data.telefono || '',
+        direccion: data.direccion || '',
+        giro: data.giro || '',
+        regimenTributario: honorariosDomain.normalizeRegimenTributario(data.regimenTributario),
+        estado: opStatus.code,
+        estadoOperativo: opStatus.code,
+        readOnly: opStatus.code === 'suspendido',
+        onboardingCompleted: clientOnboarding.isOnboardingCompleted(data),
+        perfilTributario: data.perfilTributario || null
+    });
+});
+
+// Completar onboarding y marcar onboardingCompleted: true (idempotente, rol no escalable)
+app.post('/api/client/onboarding/complete', async (req, res) => {
+    if (req.isAdmin) {
+        return res.status(403).json({ success: false, error: 'Endpoint exclusivo para clientes.' });
+    }
+    const activeDb = getActiveDb();
+    try {
+        const result = await clientOnboarding.completeClientOnboarding({
+            db: activeDb,
+            driveStorageAdapter,
+            FieldValue,
+            errorSanitizer,
+            logger: console,
+            clientId: req.clientId,
+            clientData: req.clientData || {},
+            payload: req.body
+        });
+        return res.status(result.status).json(result.body);
+    } catch (error) {
+        console.error('Error completando onboarding de cliente:', errorSanitizer.sanitizeForLog(error));
+        return res.status(500).json({ success: false, error: 'No se pudo completar el onboarding. Intenta nuevamente.' });
     }
 });
 
@@ -3841,6 +3904,7 @@ app.post('/api/onboarding-tributario', async (req, res) => {
                         regimenInferido: regimen,
                         configuradoEn: new Date().toISOString()
                     },
+                    onboardingCompleted: true,
                     onboardingCompletado: true
                 }, { merge: true });
             }

@@ -149,8 +149,45 @@
 
         .registration-panel[hidden],
         .registration-toggle[hidden],
-        .registration-config-error[hidden] {
+        .registration-config-error[hidden],
+        .password-only-group[hidden],
+        .google-mode-banner[hidden] {
             display: none;
+        }
+
+        .google-mode-banner {
+            background: rgba(74, 222, 128, 0.1);
+            border: 1px solid rgba(74, 222, 128, 0.35);
+            color: #bbf7d0;
+            border-radius: 8px;
+            padding: 10px 12px;
+            font-size: 12px;
+            line-height: 1.45;
+            margin-bottom: 16px;
+            text-align: left;
+        }
+
+        .btn-google-secondary {
+            width: 100%;
+            padding: 12px;
+            background: rgba(255, 255, 255, 0.08);
+            color: #ffffff;
+            border: 1px solid rgba(255, 255, 255, 0.18);
+            border-radius: 8px;
+            font-size: 14px;
+            font-weight: 600;
+            cursor: pointer;
+            margin-top: 10px;
+            transition: background 0.2s;
+        }
+
+        .btn-google-secondary:hover {
+            background: rgba(255, 255, 255, 0.14);
+        }
+
+        .btn-google-secondary:disabled {
+            opacity: 0.6;
+            cursor: wait;
         }
 
         .registration-note {
@@ -176,10 +213,10 @@
             <h1>SV<span>Contabilidades</span></h1>
         </div>
         
-        <p class="access-label">Acceso de administrador</p>
+        <p class="access-label">Acceso con Google (Administrador o Cliente)</p>
         <button type="button" id="google-login" class="btn-google">Continuar con Google</button>
 
-        <div class="separator" id="client-login-separator">Acceso de clientes</div>
+        <div class="separator" id="client-login-separator">Acceso de clientes con correo</div>
         <form id="client-login-form">
             <div class="input-group">
                 <label>Correo Electrónico</label>
@@ -193,18 +230,25 @@
 
             <button type="submit" id="login-btn" class="btn-login">Ingresar</button>
         </form>
-        <button type="button" class="registration-toggle" id="registration-toggle" hidden>
+        <button type="button" class="registration-toggle" id="registration-toggle">
             ¿Eres nuevo? Registra tu empresa
         </button>
         <p class="registration-note registration-config-error" id="registration-config-error" hidden></p>
 
         <section class="registration-panel" id="registration-panel" hidden>
             <div class="separator">Crear cuenta de cliente</div>
-            <p class="registration-note">Tu cuenta quedará pendiente de revisión y podrás completar el onboarding tributario al ingresar.</p>
+            <p class="registration-note">Tu cuenta se creará en estado <strong>pendiente de carpeta</strong> y pasarás directo al onboarding tributario.</p>
+            <div class="google-mode-banner" id="google-mode-banner" hidden>
+                Sesión de Google verificada (<strong id="google-mode-email"></strong>). Completa el RUT y los datos de tu empresa para continuar al onboarding.
+            </div>
+            <button type="button" id="google-register-client" class="btn-google-secondary">
+                <i class="fab fa-google" style="margin-right: 8px;"></i>Registrarme con Google
+            </button>
+            <div class="separator" id="register-or-separator" style="margin: 16px 0;">o con correo y contraseña</div>
             <form id="client-registration-form">
                 <div class="input-group">
                     <label for="register-rut">RUT de la empresa</label>
-                    <input id="register-rut" autocomplete="organization" required>
+                    <input id="register-rut" autocomplete="organization" placeholder="77.123.456-7" required>
                 </div>
                 <div class="input-group">
                     <label for="register-company">Razón social</label>
@@ -215,8 +259,12 @@
                     <input id="register-contact" autocomplete="name" maxlength="100" required>
                 </div>
                 <div class="input-group">
-                    <label for="register-email">Correo electrónico</label>
+                    <label for="register-email">Correo electrónico de acceso</label>
                     <input id="register-email" type="email" autocomplete="email" maxlength="254" required>
+                </div>
+                <div class="input-group">
+                    <label for="register-contact-email">Correo de contacto (opcional, si es distinto)</label>
+                    <input id="register-contact-email" type="email" autocomplete="email" maxlength="254" placeholder="contacto@tuempresa.cl">
                 </div>
                 <div class="input-group">
                     <label for="register-phone">Teléfono (opcional)</label>
@@ -226,11 +274,11 @@
                     <label for="register-address">Dirección (opcional)</label>
                     <input id="register-address" autocomplete="street-address" maxlength="200">
                 </div>
-                <div class="input-group">
+                <div class="input-group password-only-group" id="register-password-group">
                     <label for="register-password">Contraseña (mínimo 12 caracteres)</label>
                     <input id="register-password" type="password" autocomplete="new-password" minlength="12" maxlength="128" required>
                 </div>
-                <div class="input-group">
+                <div class="input-group password-only-group" id="register-password-confirm-group">
                     <label for="register-password-confirm">Confirmar contraseña</label>
                     <input id="register-password-confirm" type="password" autocomplete="new-password" minlength="12" maxlength="128" required>
                 </div>
@@ -253,6 +301,16 @@
         (() => {
         const auth = firebase.auth();
         const googleButton = document.getElementById('google-login');
+        const googleRegisterButton = document.getElementById('google-register-client');
+        const googleModeBanner = document.getElementById('google-mode-banner');
+        const googleModeEmail = document.getElementById('google-mode-email');
+        const registerOrSeparator = document.getElementById('register-or-separator');
+        const passwordGroup = document.getElementById('register-password-group');
+        const passwordConfirmGroup = document.getElementById('register-password-confirm-group');
+        const registerEmailInput = document.getElementById('register-email');
+        const registerContactInput = document.getElementById('register-contact');
+        const registerPasswordInput = document.getElementById('register-password');
+        const registerPasswordConfirmInput = document.getElementById('register-password-confirm');
         const loginForm = document.getElementById('client-login-form');
         const loginButton = document.getElementById('login-btn');
         const errorDiv = document.getElementById('login-error');
@@ -265,10 +323,12 @@
         const googleProvider = new firebase.auth.GoogleAuthProvider();
         let authAction = null;
         let routing = false;
+        let googleRegistrationUser = null;
 
         googleProvider.setCustomParameters({ prompt: 'select_account' });
         localStorage.removeItem('sv_admin_session');
         localStorage.removeItem('sv_admin_email');
+        registrationToggle.dataset.enabled = 'true';
 
         function sanitizeLoginError(err, fallback) {
             if (window.SVErrorSanitizer) {
@@ -282,7 +342,31 @@
             errorDiv.style.display = 'block';
         }
 
-        function setRegistrationView(showRegistration) {
+        function setGoogleRegistrationMode(user) {
+            googleRegistrationUser = user || null;
+            const isGoogleMode = Boolean(googleRegistrationUser);
+            googleModeBanner.hidden = !isGoogleMode;
+            googleRegisterButton.hidden = isGoogleMode;
+            registerOrSeparator.hidden = isGoogleMode;
+            passwordGroup.hidden = isGoogleMode;
+            passwordConfirmGroup.hidden = isGoogleMode;
+            registerPasswordInput.required = !isGoogleMode;
+            registerPasswordConfirmInput.required = !isGoogleMode;
+
+            if (isGoogleMode) {
+                const email = String(googleRegistrationUser.email || '').trim().toLowerCase();
+                googleModeEmail.textContent = email;
+                registerEmailInput.value = email;
+                registerEmailInput.readOnly = true;
+                if (!registerContactInput.value && googleRegistrationUser.displayName) {
+                    registerContactInput.value = googleRegistrationUser.displayName;
+                }
+            } else {
+                registerEmailInput.readOnly = false;
+            }
+        }
+
+        function setRegistrationView(showRegistration, googleUser = null) {
             registrationPanel.hidden = !showRegistration;
             loginForm.hidden = showRegistration;
             googleButton.hidden = showRegistration;
@@ -292,6 +376,7 @@
             registrationError.style.display = 'none';
             errorDiv.textContent = '';
             errorDiv.style.display = 'none';
+            setGoogleRegistrationMode(showRegistration ? googleUser : null);
         }
 
         async function loadRegistrationSettings() {
@@ -300,7 +385,9 @@
                 const settings = await response.json();
                 if (!response.ok) throw new Error(settings.error || 'No se pudo consultar el registro.');
                 registrationToggle.dataset.enabled = settings.clientSelfRegistrationEnabled ? 'true' : 'false';
-                registrationToggle.hidden = !settings.clientSelfRegistrationEnabled;
+                if (registrationPanel.hidden) {
+                    registrationToggle.hidden = !settings.clientSelfRegistrationEnabled;
+                }
             } catch (error) {
                 console.error('No se pudo consultar la configuración de autorregistro:', error);
                 registrationConfigError.textContent = 'No se pudo comprobar si el registro está disponible. Intenta recargar la página.';
@@ -324,12 +411,28 @@
         }
 
         function openPortal(session) {
+            const emulatorSuffix = window.useFirebaseEmulator ? '?firebaseEmulator=1' : '';
             if (session.role === 'admin') {
-                window.location.replace(`admin.html${window.useFirebaseEmulator ? '?firebaseEmulator=1' : ''}`);
+                window.location.replace(`admin.html${emulatorSuffix}`);
                 return true;
             }
             if (session.role === 'client') {
                 localStorage.setItem('rutCliente', session.rut || session.clientId);
+                const isSuspended = session.estado === 'suspendido' || session.estadoOperativo === 'suspendido' || Boolean(session.readOnly);
+                if (isSuspended) {
+                    // Cuenta suspendida: muestra estado bloqueado en /onboarding si falta onboarding o vista solo lectura sin bucle
+                    if (session.onboardingCompleted === false) {
+                        window.location.replace(`/onboarding${emulatorSuffix}`);
+                        return true;
+                    }
+                    const emulatorQuery = window.useFirebaseEmulator ? '&firebaseEmulator=1' : '';
+                    window.location.replace(`cliente.html?id=${encodeURIComponent(session.clientId)}${emulatorQuery}`);
+                    return true;
+                }
+                if (session.onboardingCompleted === false) {
+                    window.location.replace(`/onboarding${emulatorSuffix}`);
+                    return true;
+                }
                 const emulatorQuery = window.useFirebaseEmulator ? '&firebaseEmulator=1' : '';
                 window.location.replace(`cliente.html?id=${encodeURIComponent(session.clientId)}${emulatorQuery}`);
                 return true;
@@ -342,10 +445,15 @@
             routing = true;
             try {
                 const session = await getSession(user);
-                if (!openPortal(session)) {
-                    await auth.signOut();
-                    showError('Esta cuenta no tiene acceso al portal.');
+                if (openPortal(session)) return;
+
+                if (session.needsRegistration && registrationToggle.dataset.enabled === 'true') {
+                    setRegistrationView(true, user);
+                    return;
                 }
+
+                await auth.signOut();
+                showError('Esta cuenta no tiene acceso al portal.');
             } catch (error) {
                 await auth.signOut().catch(() => {});
                 showError(error, 'Tu sesión expiró. Inicia sesión nuevamente.');
@@ -359,35 +467,56 @@
         });
 
         registrationToggle.addEventListener('click', () => setRegistrationView(true));
-        document.getElementById('registration-back').addEventListener('click', () => setRegistrationView(false));
+        document.getElementById('registration-back').addEventListener('click', async () => {
+            if (googleRegistrationUser) {
+                await auth.signOut().catch(() => {});
+            }
+            setRegistrationView(false);
+        });
         loadRegistrationSettings();
 
-        googleButton.addEventListener('click', async () => {
+        async function handleGoogleAuth(preferClientRegistration = false) {
             authAction = 'google';
             googleButton.disabled = true;
+            googleRegisterButton.disabled = true;
             errorDiv.style.display = 'none';
+            registrationError.style.display = 'none';
             try {
                 const result = await auth.signInWithPopup(googleProvider);
                 const session = await getSession(result.user);
-                if (session.role !== 'admin') {
-                    await auth.signOut();
-                    throw new Error('Esta cuenta de Google no está autorizada como administradora.');
+                if (openPortal(session)) return;
+
+                if (registrationToggle.dataset.enabled === 'true') {
+                    setRegistrationView(true, result.user);
+                    return;
                 }
-                openPortal(session);
+
+                await auth.signOut();
+                throw new Error('Esta cuenta de Google no está registrada en el portal.');
             } catch (error) {
                 await auth.signOut().catch(() => {});
+                const targetShow = preferClientRegistration
+                    ? (err, fb) => {
+                        registrationError.textContent = sanitizeLoginError(err, fb);
+                        registrationError.style.display = 'block';
+                    }
+                    : showError;
                 if (error && error.code === 'auth/operation-not-allowed') {
-                    showError('El acceso con Google no está habilitado en este momento.');
+                    targetShow('El acceso con Google no está habilitado en este momento.');
                 } else if (error && error.code === 'auth/account-exists-with-different-credential') {
-                    showError('Este correo ya existe con otro método de acceso. Contacta al administrador.');
+                    targetShow('Este correo ya existe con otro método de acceso. Inicia sesión con correo y contraseña.');
                 } else {
-                    showError(error, 'No se pudo iniciar sesión con Google.');
+                    targetShow(error, 'No se pudo iniciar sesión con Google.');
                 }
             } finally {
                 authAction = null;
                 googleButton.disabled = false;
+                googleRegisterButton.disabled = false;
             }
-        });
+        }
+
+        googleButton.addEventListener('click', () => handleGoogleAuth(false));
+        googleRegisterButton.addEventListener('click', () => handleGoogleAuth(true));
 
         loginForm.addEventListener('submit', async (e) => {
             e.preventDefault();
@@ -401,11 +530,18 @@
                     document.getElementById('login-password').value
                 );
                 const session = await getSession(result.user);
-                if (session.role !== 'client') {
+                if (session.role === 'admin') {
                     await auth.signOut();
                     throw new Error('El acceso de administrador debe realizarse con Google.');
                 }
-                openPortal(session);
+                if (openPortal(session)) return;
+
+                if (registrationToggle.dataset.enabled === 'true') {
+                    setRegistrationView(true, result.user);
+                    return;
+                }
+                await auth.signOut();
+                throw new Error('Esta cuenta no tiene una empresa asociada.');
             } catch (error) {
                 showError(error, 'Correo o contraseña incorrectos.');
             } finally {
@@ -417,10 +553,11 @@
 
         registrationForm.addEventListener('submit', async (e) => {
             e.preventDefault();
-            const email = document.getElementById('register-email').value.trim().toLowerCase();
-            const password = document.getElementById('register-password').value;
-            const passwordConfirmation = document.getElementById('register-password-confirm').value;
-            if (password !== passwordConfirmation) {
+            const isGoogleMode = Boolean(googleRegistrationUser);
+            const email = registerEmailInput.value.trim().toLowerCase();
+            const password = registerPasswordInput.value;
+            const passwordConfirmation = registerPasswordConfirmInput.value;
+            if (!isGoogleMode && password !== passwordConfirmation) {
                 registrationError.textContent = 'Las contraseñas no coinciden.';
                 registrationError.style.display = 'block';
                 return;
@@ -434,21 +571,64 @@
             authAction = 'register';
 
             let accountCreated = false;
+            const contactEmailInput = document.getElementById('register-contact-email');
+            const emailContacto = contactEmailInput ? contactEmailInput.value.trim().toLowerCase() : '';
+            const DUPLICATE_RUT_HELP = 'Este RUT ya se encuentra vinculado a otra cuenta en SV Contabilidades. Si tu empresa ya fue registrada o necesitas recuperar acceso, contacta al estudio contable para verificar la titularidad de la carpeta.';
             try {
+                if (isGoogleMode) {
+                    const idToken = await googleRegistrationUser.getIdToken(true);
+                    const response = await fetch('/api/client/register', {
+                        method: 'POST',
+                        headers: {
+                            'Content-Type': 'application/json',
+                            Authorization: `Bearer ${idToken}`
+                        },
+                        body: JSON.stringify({
+                            rut: document.getElementById('register-rut').value,
+                            razonSocial: document.getElementById('register-company').value,
+                            contacto: registerContactInput.value,
+                            email,
+                            emailContacto: emailContacto || undefined,
+                            telefono: document.getElementById('register-phone').value,
+                            direccion: document.getElementById('register-address').value
+                        })
+                    });
+                    const result = await response.json().catch(() => ({}));
+                    if (response.status === 409 && result.code === 'DUPLICATE_RUT') {
+                        registrationError.textContent = DUPLICATE_RUT_HELP;
+                        registrationError.style.display = 'block';
+                        return;
+                    }
+                    if (!response.ok || !result.success) {
+                        throw new Error(result.error || `No se pudo registrar la empresa (HTTP ${response.status}).`);
+                    }
+                    const session = await getSession(googleRegistrationUser);
+                    if (session.role !== 'client' || !openPortal(session)) {
+                        throw new Error('La empresa se registró, pero no se pudo iniciar el onboarding.');
+                    }
+                    return;
+                }
+
                 const response = await fetch('/api/register-client', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({
                         rut: document.getElementById('register-rut').value,
                         razonSocial: document.getElementById('register-company').value,
-                        contacto: document.getElementById('register-contact').value,
+                        contacto: registerContactInput.value,
                         email,
+                        emailContacto: emailContacto || undefined,
                         password,
                         telefono: document.getElementById('register-phone').value,
                         direccion: document.getElementById('register-address').value
                     })
                 });
                 const result = await response.json().catch(() => ({}));
+                if (response.status === 409 && result.code === 'DUPLICATE_RUT') {
+                    registrationError.textContent = DUPLICATE_RUT_HELP;
+                    registrationError.style.display = 'block';
+                    return;
+                }
                 if (!response.ok || !result.success) {
                     throw new Error(result.error || `No se pudo registrar la empresa (HTTP ${response.status}).`);
                 }
@@ -457,11 +637,11 @@
                 const credential = await auth.signInWithEmailAndPassword(email, password);
                 const session = await getSession(credential.user);
                 if (session.role !== 'client' || !openPortal(session)) {
-                    throw new Error('La cuenta se creó, pero no se pudo abrir el portal cliente.');
+                    throw new Error('La cuenta se creó, pero no se pudo abrir el onboarding.');
                 }
             } catch (error) {
                 registrationError.textContent = accountCreated
-                    ? 'La cuenta quedó creada. Inicia sesión con el correo y contraseña registrados.'
+                    ? 'La cuenta quedó creada. Inicia sesión con el correo y contraseña registrados para completar tu onboarding.'
                     : sanitizeLoginError(error, 'No se pudo completar el registro.');
                 registrationError.style.display = 'block';
             } finally {

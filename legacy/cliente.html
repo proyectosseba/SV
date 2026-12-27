@@ -1441,6 +1441,11 @@
                     window.location.replace('admin.html');
                     return;
                 }
+                const isSuspended = session.estado === 'suspendido' || session.estadoOperativo === 'suspendido' || Boolean(session.readOnly);
+                if (session.role === 'client' && !isSuspended && session.onboardingCompleted === false) {
+                    window.location.replace(`/onboarding${window.useFirebaseEmulator ? '?firebaseEmulator=1' : ''}`);
+                    return;
+                }
                 localStorage.setItem('rutCliente', session.rut || session.clientId);
                 window.clientRegimenTributario = session.regimenTributario || 'PRO_PYME_GENERAL';
                 if (typeof window.applyClientRegimenVisibility === 'function') {

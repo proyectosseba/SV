@@ -9,75 +9,600 @@
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
     <!-- FontAwesome -->
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
-    
     <style>
         :root {
             --color-primary: #9c02ba;
-            --color-bg-dark: #0f0f13;
+            --color-primary-hover: #7a0293;
+            --color-bg-dark: #0a0a1a;
+            --color-surface: #13132b;
             --color-text-main: #ffffff;
-            --color-text-muted: #888888;
+            --color-text-muted: #94a3b8;
             --color-accent-green: #4ade80;
+            --color-border: rgba(255, 255, 255, 0.1);
         }
+
+        * { box-sizing: border-box; }
 
         body {
             margin: 0;
-            padding: 0;
+            padding: 24px 16px;
             font-family: 'Inter', sans-serif;
             background-color: var(--color-bg-dark);
             color: var(--color-text-main);
             min-height: 100vh;
             display: flex;
-            flex-direction: column;
             align-items: center;
             justify-content: center;
-            background-image: radial-gradient(circle at 50% 50%, rgba(74, 222, 128, 0.1), transparent 50%);
+            background-image:
+                radial-gradient(circle at 20% 25%, rgba(156, 2, 186, 0.12), transparent 35%),
+                radial-gradient(circle at 80% 75%, rgba(74, 222, 128, 0.08), transparent 35%);
         }
 
-        .container {
-            text-align: center;
-            max-width: 600px;
-            padding: 40px;
+        .onboarding-card {
+            width: 100%;
+            max-width: 560px;
+            background: var(--color-surface);
+            border: 1px solid var(--color-border);
+            border-radius: 16px;
+            padding: 36px 32px;
+            box-shadow: 0 24px 50px rgba(0, 0, 0, 0.5);
         }
 
-        h1 {
-            font-size: 32px;
-            font-weight: 800;
+        .header-row {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 12px;
             margin-bottom: 20px;
         }
 
-        p {
+        .brand {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+        }
+
+        .brand img {
+            width: 34px;
+            height: 34px;
+            border-radius: 8px;
+        }
+
+        .brand-title {
+            font-size: 20px;
+            font-weight: 800;
+            letter-spacing: -0.4px;
+        }
+
+        .brand-title span { color: var(--color-primary); }
+
+        .btn-logout {
+            background: transparent;
+            border: 1px solid rgba(255, 255, 255, 0.16);
             color: var(--color-text-muted);
-            line-height: 1.6;
-            margin-bottom: 30px;
+            padding: 7px 12px;
+            border-radius: 8px;
+            font-size: 12px;
+            cursor: pointer;
         }
 
-        .btn-action {
-            display: inline-block;
-            background: var(--color-accent-green);
-            color: #111;
-            padding: 12px 30px;
-            border-radius: 30px;
+        .btn-logout:hover { color: #fff; border-color: rgba(255, 255, 255, 0.35); }
+
+        .badge-status {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            background: rgba(251, 191, 36, 0.12);
+            border: 1px solid rgba(251, 191, 36, 0.35);
+            color: #fde68a;
+            font-size: 12px;
             font-weight: 600;
-            text-decoration: none;
-            transition: all 0.2s ease;
+            padding: 4px 10px;
+            border-radius: 999px;
+            margin-bottom: 14px;
         }
 
-        .btn-action:hover {
-            background: #3bc76b;
-            transform: translateY(-2px);
+        .badge-status.suspended {
+            background: rgba(239, 68, 68, 0.14);
+            border-color: rgba(239, 68, 68, 0.45);
+            color: #fecaca;
+        }
+
+        .suspended-actions {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 10px;
+            margin-top: 20px;
+        }
+
+        .btn-secondary-outline {
+            flex: 1;
+            min-width: 170px;
+            padding: 12px 14px;
+            border-radius: 10px;
+            border: 1px solid rgba(255, 255, 255, 0.2);
+            background: rgba(255, 255, 255, 0.05);
+            color: #ffffff;
+            font-size: 14px;
+            font-weight: 600;
+            cursor: pointer;
+            text-decoration: none;
+            text-align: center;
+        }
+
+        .btn-secondary-outline:hover { background: rgba(255, 255, 255, 0.1); }
+
+        h1 {
+            font-size: 24px;
+            font-weight: 800;
+            margin: 0 0 8px 0;
+        }
+
+        .subtitle {
+            color: var(--color-text-muted);
+            font-size: 14px;
+            line-height: 1.5;
+            margin: 0 0 24px 0;
+        }
+
+        .client-summary {
+            background: rgba(255, 255, 255, 0.03);
+            border: 1px solid var(--color-border);
+            border-radius: 10px;
+            padding: 12px 14px;
+            margin-bottom: 20px;
+            font-size: 13px;
+            color: #cbd5e1;
+        }
+
+        .form-grid {
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 16px;
+        }
+
+        .form-field {
+            display: flex;
+            flex-direction: column;
+            gap: 6px;
+            min-width: 0;
+        }
+
+        .form-field.full { grid-column: 1 / -1; }
+
+        label {
+            font-size: 13px;
+            font-weight: 500;
+            color: #cbd5e1;
+        }
+
+        input, select {
+            width: 100%;
+            min-width: 0;
+            padding: 12px 13px;
+            background: rgba(255, 255, 255, 0.04);
+            border: 1px solid rgba(255, 255, 255, 0.12);
+            border-radius: 8px;
+            color: #ffffff;
+            font-size: 14px;
+            font-family: inherit;
+        }
+
+        select option {
+            background: #13132b;
+            color: #ffffff;
+        }
+
+        input:focus, select:focus {
+            outline: none;
+            border-color: var(--color-primary);
+            background: rgba(255, 255, 255, 0.06);
+        }
+
+        .btn-primary {
+            width: 100%;
+            margin-top: 22px;
+            padding: 14px;
+            border: none;
+            border-radius: 10px;
+            background: var(--color-primary);
+            color: #ffffff;
+            font-size: 15px;
+            font-weight: 700;
+            cursor: pointer;
+            transition: background 0.2s;
+        }
+
+        .btn-primary:hover { background: var(--color-primary-hover); }
+        .btn-primary:disabled { opacity: 0.6; cursor: wait; }
+
+        .feedback {
+            margin-top: 14px;
+            font-size: 13px;
+            min-height: 20px;
+            color: #fca5a5;
+        }
+
+        .feedback.ok { color: var(--color-accent-green); }
+
+        .loader {
+            text-align: center;
+            padding: 40px 10px;
+            color: var(--color-text-muted);
+            font-size: 14px;
+        }
+
+        [hidden] { display: none !important; }
+
+        @media (max-width: 560px) {
+            .onboarding-card { padding: 26px 20px; }
+            .form-grid { grid-template-columns: 1fr; }
         }
     </style>
 </head>
 <body>
+    <main class="onboarding-card">
+        <div class="header-row">
+            <div class="brand">
+                <img src="/img/LogoSV.png" alt="SV Contabilidades">
+                <div class="brand-title">SV<span>Contabilidades</span></div>
+            </div>
+            <button type="button" id="btn-onboarding-logout" class="btn-logout">
+                <i class="fas fa-sign-out-alt"></i> Cerrar sesión
+            </button>
+        </div>
 
-    <div class="container">
-        <i class="fas fa-rocket" style="font-size: 60px; color: var(--color-accent-green); margin-bottom: 30px;"></i>
-        <h1>Onboarding de Nuevo Cliente</h1>
-        <p>Esta sección guiará a los nuevos clientes paso a paso para recopilar su información comercial, conectar sus credenciales del SII y firmar el contrato de servicios de SV Contabilidades.</p>
-        <p style="font-size: 14px; font-style: italic;">(Pantalla en construcción para la fase de demostración)</p>
-        <br>
-        <a href="login.html" class="btn-action">Volver al inicio</a>
-    </div>
+        <div id="onboarding-loader" class="loader">
+            <i class="fas fa-circle-notch fa-spin" style="margin-right: 8px;"></i>Verificando tu sesión y carpeta...
+        </div>
 
+        <!-- Estado bloqueado: cuenta suspendida (evita cualquier bucle de redirección) -->
+        <section id="step-account-suspended" hidden>
+            <div class="badge-status suspended"><i class="fas fa-ban"></i> Cuenta suspendida</div>
+            <h1>Acceso temporalmente restringido</h1>
+            <p class="subtitle">Tu carpeta figura actualmente en estado <strong>suspendido</strong>. Mientras permanezca suspendida no es posible completar ni modificar el onboarding.</p>
+            <div class="client-summary" id="suspended-client-summary"></div>
+            <p class="subtitle" style="margin-bottom: 0;">Para reactivar tu cuenta o revisar tu situación documental, contacta directamente al estudio contable de SV Contabilidades.</p>
+            <div class="suspended-actions">
+                <a id="btn-suspended-readonly-portal" class="btn-secondary-outline" href="/cliente.html">Ver portal (solo lectura)</a>
+                <button type="button" id="btn-suspended-logout" class="btn-secondary-outline">Cerrar sesión</button>
+            </div>
+        </section>
+
+        <!-- Paso 1 (solo si el usuario autenticó con Google y aún no crea su ficha de empresa) -->
+        <section id="step-register-company" hidden>
+            <div class="badge-status"><i class="fas fa-building"></i> Paso 1 de 2 · Alta de empresa</div>
+            <h1>Registra tu empresa</h1>
+            <p class="subtitle">Validaremos tu RUT (Módulo 11) y crearemos tu espacio privado en estado <strong>pendiente de carpeta</strong>.</p>
+            <form id="form-register-company">
+                <div class="form-grid">
+                    <div class="form-field">
+                        <label for="reg-rut">RUT de la empresa</label>
+                        <input id="reg-rut" placeholder="77.123.456-7" required>
+                    </div>
+                    <div class="form-field">
+                        <label for="reg-razon">Razón social</label>
+                        <input id="reg-razon" maxlength="120" required>
+                    </div>
+                    <div class="form-field">
+                        <label for="reg-contacto">Nombre de contacto</label>
+                        <input id="reg-contacto" maxlength="100" required>
+                    </div>
+                    <div class="form-field">
+                        <label for="reg-email-contacto">Correo de contacto (opcional)</label>
+                        <input id="reg-email-contacto" type="email" maxlength="254" placeholder="Si difiere del correo Google">
+                    </div>
+                    <div class="form-field">
+                        <label for="reg-telefono">Teléfono (opcional)</label>
+                        <input id="reg-telefono" maxlength="32">
+                    </div>
+                    <div class="form-field">
+                        <label for="reg-direccion">Dirección comercial (opcional)</label>
+                        <input id="reg-direccion" maxlength="200">
+                    </div>
+                </div>
+                <button type="submit" id="btn-submit-company" class="btn-primary">Guardar empresa y continuar</button>
+            </form>
+            <div id="register-company-feedback" class="feedback" role="alert"></div>
+        </section>
+
+        <!-- Paso 2: Completar Onboarding Tributario -->
+        <section id="step-complete-onboarding" hidden>
+            <div class="badge-status"><i class="fas fa-folder-open"></i> Estado: Pendiente de carpeta</div>
+            <h1>Completa tu onboarding</h1>
+            <p class="subtitle">Confirma tu perfil tributario para activar tu portal cliente y dejar lista tu estructura documental.</p>
+            <div class="client-summary" id="onboarding-client-summary"></div>
+            <form id="form-complete-onboarding">
+                <div class="form-grid">
+                    <div class="form-field full">
+                        <label for="onb-giro">Giro o actividad principal</label>
+                        <input id="onb-giro" placeholder="Ej. Servicios profesionales, comercio minorista..." maxlength="140" required>
+                    </div>
+                    <div class="form-field">
+                        <label for="onb-estructura">Tipo societario</label>
+                        <select id="onb-estructura">
+                            <option value="SpA">SpA</option>
+                            <option value="EIRL">EIRL</option>
+                            <option value="Limitada">Sociedad Limitada</option>
+                            <option value="Persona Natural / Honorarios">Persona Natural / Honorarios</option>
+                            <option value="Otra">Otra</option>
+                        </select>
+                    </div>
+                    <div class="form-field">
+                        <label for="onb-regimen">Régimen tributario</label>
+                        <select id="onb-regimen">
+                            <option value="PRO_PYME_GENERAL">Pro Pyme General (14 D N°3)</option>
+                            <option value="PRO_PYME_TRANSPARENTE">Pro Pyme Transparente (14 D N°8)</option>
+                            <option value="SEGUNDA_CATEGORIA_HONORARIOS">Segunda Categoría (Honorarios)</option>
+                            <option value="REGIMEN_GENERAL">Régimen General (14 A)</option>
+                        </select>
+                    </div>
+                    <div class="form-field">
+                        <label for="onb-iva">¿Afecto a IVA?</label>
+                        <select id="onb-iva" required>
+                            <option value="true">Sí, afecto a IVA</option>
+                            <option value="false">No, exento / solo honorarios</option>
+                        </select>
+                    </div>
+                    <div class="form-field">
+                        <label for="onb-trabajadores">¿Tienes trabajadores?</label>
+                        <select id="onb-trabajadores" required>
+                            <option value="false">No por ahora</option>
+                            <option value="true">Sí, tengo trabajadores</option>
+                        </select>
+                    </div>
+                    <div class="form-field full">
+                        <label for="onb-ventas">Tramo estimado de ventas anuales</label>
+                        <select id="onb-ventas">
+                            <option value="Menos de 2.400 UF">Menos de 2.400 UF</option>
+                            <option value="Entre 2.400 y 25.000 UF">Entre 2.400 y 25.000 UF</option>
+                            <option value="Entre 25.000 y 75.000 UF">Entre 25.000 y 75.000 UF</option>
+                            <option value="Más de 75.000 UF">Más de 75.000 UF</option>
+                        </select>
+                    </div>
+                    <div class="form-field full">
+                        <label for="onb-email-contacto">Correo de contacto comercial (opcional)</label>
+                        <input id="onb-email-contacto" type="email" maxlength="254" placeholder="contacto@tuempresa.cl">
+                    </div>
+                    <div class="form-field">
+                        <label for="onb-telefono">Teléfono de contacto (opcional)</label>
+                        <input id="onb-telefono" maxlength="32">
+                    </div>
+                    <div class="form-field">
+                        <label for="onb-direccion">Dirección comercial (opcional)</label>
+                        <input id="onb-direccion" maxlength="200">
+                    </div>
+                </div>
+                <button type="submit" id="btn-complete-onboarding" class="btn-primary">Finalizar onboarding e ir al portal</button>
+            </form>
+            <div id="complete-onboarding-feedback" class="feedback" role="alert"></div>
+        </section>
+    </main>
+
+    <script src="./js/errorSanitizer.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-app-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-auth-compat.js"></script>
+    <script src="./js/firebase-config.js"></script>
+
+    <script>
+        (() => {
+            const auth = firebase.auth();
+            const loaderEl = document.getElementById('onboarding-loader');
+            const stepSuspendedEl = document.getElementById('step-account-suspended');
+            const suspendedSummaryEl = document.getElementById('suspended-client-summary');
+            const suspendedPortalLink = document.getElementById('btn-suspended-readonly-portal');
+            const stepRegisterEl = document.getElementById('step-register-company');
+            const stepCompleteEl = document.getElementById('step-complete-onboarding');
+            const summaryEl = document.getElementById('onboarding-client-summary');
+            const regFeedbackEl = document.getElementById('register-company-feedback');
+            const onbFeedbackEl = document.getElementById('complete-onboarding-feedback');
+            const emulatorSuffix = window.useFirebaseEmulator ? '?firebaseEmulator=1' : '';
+            const emulatorQuery = window.useFirebaseEmulator ? '&firebaseEmulator=1' : '';
+            const DUPLICATE_RUT_HELP = 'Este RUT ya se encuentra vinculado a otra cuenta en SV Contabilidades. Si tu empresa ya fue registrada o necesitas recuperar acceso, contacta al estudio contable para verificar la titularidad de la carpeta.';
+
+            let activeUser = null;
+            let activeClientId = null;
+
+            function isSuspendedSession(obj) {
+                return Boolean(obj && (obj.estado === 'suspendido' || obj.estadoOperativo === 'suspendido' || obj.readOnly === true));
+            }
+
+            function showSuspendedView(info) {
+                const rut = (info && (info.rut || info.clienteId || info.clientId)) || '';
+                const razon = (info && info.razonSocial) || rut || 'Empresa registrada';
+                const clientId = (info && (info.clienteId || info.clientId || info.rut)) || '';
+                suspendedSummaryEl.textContent = rut
+                    ? `Empresa: ${razon} · RUT ${rut} · Estado: Suspendido`
+                    : `Empresa: ${razon} · Estado: Suspendido`;
+                if (clientId) {
+                    localStorage.setItem('rutCliente', rut || clientId);
+                    suspendedPortalLink.href = `/cliente.html?id=${encodeURIComponent(clientId)}${emulatorQuery}`;
+                }
+                loaderEl.hidden = true;
+                stepRegisterEl.hidden = true;
+                stepCompleteEl.hidden = true;
+                stepSuspendedEl.hidden = false;
+            }
+
+            function sanitizeMsg(err, fallback) {
+                if (window.SVErrorSanitizer) {
+                    return window.SVErrorSanitizer.sanitizeErrorMessage(err, fallback);
+                }
+                return fallback;
+            }
+
+            async function authFetch(url, options = {}) {
+                const token = await activeUser.getIdToken();
+                const headers = new Headers(options.headers || {});
+                headers.set('Authorization', `Bearer ${token}`);
+                if (options.body && !headers.has('Content-Type')) {
+                    headers.set('Content-Type', 'application/json');
+                }
+                return fetch(url, { ...options, headers });
+            }
+
+            async function loadOnboardingStep() {
+                const resp = await authFetch('/api/client/onboarding');
+                const data = await resp.json().catch(() => ({}));
+                if (!resp.ok || !data.success) {
+                    throw new Error(data.error || 'No se pudo cargar tu información de onboarding.');
+                }
+                if (isSuspendedSession(data)) {
+                    showSuspendedView(data);
+                    return;
+                }
+                if (data.onboardingCompleted) {
+                    localStorage.setItem('rutCliente', data.rut || data.clienteId);
+                    window.location.replace(`/cliente.html?id=${encodeURIComponent(data.clienteId)}${emulatorQuery}`);
+                    return;
+                }
+
+                activeClientId = data.clienteId;
+                const contactEmail = data.emailContacto || data.email || '';
+                summaryEl.textContent = `Empresa: ${data.razonSocial || data.rut} · RUT ${data.rut} · Contacto ${contactEmail}`;
+                if (data.giro) document.getElementById('onb-giro').value = data.giro;
+                if (data.regimenTributario) document.getElementById('onb-regimen').value = data.regimenTributario;
+                if (contactEmail) document.getElementById('onb-email-contacto').value = contactEmail;
+                if (data.telefono) document.getElementById('onb-telefono').value = data.telefono;
+                if (data.direccion) document.getElementById('onb-direccion').value = data.direccion;
+
+                loaderEl.hidden = true;
+                stepSuspendedEl.hidden = true;
+                stepRegisterEl.hidden = true;
+                stepCompleteEl.hidden = false;
+            }
+
+            auth.onAuthStateChanged(async (user) => {
+                if (!user) {
+                    window.location.replace(`/login.html${emulatorSuffix}`);
+                    return;
+                }
+                activeUser = user;
+                try {
+                    const resp = await authFetch('/api/auth/session');
+                    const session = await resp.json().catch(() => ({}));
+                    if (!resp.ok) throw new Error(session.error || 'Sesión inválida.');
+
+                    if (session.role === 'admin') {
+                        window.location.replace(`/admin.html${emulatorSuffix}`);
+                        return;
+                    }
+                    if (session.role === 'client' && isSuspendedSession(session)) {
+                        showSuspendedView(session);
+                        return;
+                    }
+                    if (session.role === 'client' && session.onboardingCompleted) {
+                        localStorage.setItem('rutCliente', session.rut || session.clientId);
+                        window.location.replace(`/cliente.html?id=${encodeURIComponent(session.clientId)}${emulatorQuery}`);
+                        return;
+                    }
+                    if (session.role === 'client') {
+                        await loadOnboardingStep();
+                        return;
+                    }
+
+                    // Usuario autenticado (p. ej. Google) que aún no registra su RUT/empresa
+                    if (user.displayName) {
+                        document.getElementById('reg-contacto').value = user.displayName;
+                    }
+                    loaderEl.hidden = true;
+                    stepSuspendedEl.hidden = true;
+                    stepCompleteEl.hidden = true;
+                    stepRegisterEl.hidden = false;
+                } catch (err) {
+                    loaderEl.textContent = sanitizeMsg(err, 'No se pudo validar tu sesión. Vuelve a iniciar sesión.');
+                }
+            });
+
+            async function signOutToLogin() {
+                await auth.signOut().catch(() => {});
+                localStorage.removeItem('rutCliente');
+                window.location.replace(`/login.html${emulatorSuffix}`);
+            }
+
+            document.getElementById('btn-onboarding-logout').addEventListener('click', signOutToLogin);
+            document.getElementById('btn-suspended-logout').addEventListener('click', signOutToLogin);
+
+            document.getElementById('form-register-company').addEventListener('submit', async (e) => {
+                e.preventDefault();
+                const btn = document.getElementById('btn-submit-company');
+                btn.disabled = true;
+                btn.textContent = 'Registrando empresa...';
+                regFeedbackEl.textContent = '';
+                regFeedbackEl.classList.remove('ok');
+                try {
+                    const emailContactoVal = document.getElementById('reg-email-contacto').value.trim().toLowerCase();
+                    const resp = await authFetch('/api/client/register', {
+                        method: 'POST',
+                        body: JSON.stringify({
+                            rut: document.getElementById('reg-rut').value,
+                            razonSocial: document.getElementById('reg-razon').value,
+                            contacto: document.getElementById('reg-contacto').value,
+                            emailContacto: emailContactoVal || undefined,
+                            telefono: document.getElementById('reg-telefono').value,
+                            direccion: document.getElementById('reg-direccion').value
+                        })
+                    });
+                    const data = await resp.json().catch(() => ({}));
+                    if (resp.status === 409 && data.code === 'DUPLICATE_RUT') {
+                        regFeedbackEl.textContent = DUPLICATE_RUT_HELP;
+                        return;
+                    }
+                    if (!resp.ok || !data.success) {
+                        throw new Error(data.error || 'No se pudo registrar la empresa.');
+                    }
+                    await loadOnboardingStep();
+                } catch (err) {
+                    regFeedbackEl.textContent = sanitizeMsg(err, 'Verifica los datos ingresados e intenta nuevamente.');
+                } finally {
+                    btn.disabled = false;
+                    btn.textContent = 'Guardar empresa y continuar';
+                }
+            });
+
+            document.getElementById('form-complete-onboarding').addEventListener('submit', async (e) => {
+                e.preventDefault();
+                const btn = document.getElementById('btn-complete-onboarding');
+                btn.disabled = true;
+                btn.textContent = 'Guardando perfil...';
+                onbFeedbackEl.textContent = '';
+                onbFeedbackEl.classList.remove('ok');
+                try {
+                    const emailContactoVal = document.getElementById('onb-email-contacto').value.trim().toLowerCase();
+                    const resp = await authFetch('/api/client/onboarding/complete', {
+                        method: 'POST',
+                        body: JSON.stringify({
+                            giro: document.getElementById('onb-giro').value,
+                            estructura: document.getElementById('onb-estructura').value,
+                            regimenTributario: document.getElementById('onb-regimen').value,
+                            afectoIva: document.getElementById('onb-iva').value === 'true',
+                            tieneTrabajadores: document.getElementById('onb-trabajadores').value === 'true',
+                            tramoVentas: document.getElementById('onb-ventas').value,
+                            emailContacto: emailContactoVal || undefined,
+                            telefono: document.getElementById('onb-telefono').value,
+                            direccion: document.getElementById('onb-direccion').value
+                        })
+                    });
+                    const data = await resp.json().catch(() => ({}));
+                    if (resp.status === 403 && data.code === 'CLIENT_SUSPENDED_READ_ONLY') {
+                        showSuspendedView({ clienteId: activeClientId, estado: 'suspendido' });
+                        return;
+                    }
+                    if (!resp.ok || !data.success) {
+                        throw new Error(data.error || 'No se pudo completar el onboarding.');
+                    }
+                    onbFeedbackEl.classList.add('ok');
+                    onbFeedbackEl.textContent = '¡Onboarding completado! Ingresando a tu portal...';
+                    const targetId = data.clienteId || activeClientId;
+                    localStorage.setItem('rutCliente', data.rut || targetId);
+                    window.location.replace(`/cliente.html?id=${encodeURIComponent(targetId)}${emulatorQuery}`);
+                } catch (err) {
+                    onbFeedbackEl.textContent = sanitizeMsg(err, 'No se pudo guardar tu onboarding.');
+                    btn.disabled = false;
+                    btn.textContent = 'Finalizar onboarding e ir al portal';
+                }
+            });
+        })();
+    </script>
 </body>
 </html>
