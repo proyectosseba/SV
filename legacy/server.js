@@ -35,6 +35,7 @@ const { getFirestore, FieldValue } = require('firebase-admin/firestore');
 const { getStorage } = require('firebase-admin/storage');
 const admin = require('firebase-admin');
 const { getAuth } = require('firebase-admin/auth');
+const { getMessaging } = require('firebase-admin/messaging');
 const PDFDocument = require('pdfkit');
 const { recalcularResumen } = require('./rollupLogic.js');
 const accounting = require('./accountingDomain.js');
@@ -60,6 +61,8 @@ const errorSanitizer = require('./js/errorSanitizer.js');
 const clientDirectory = require('./js/clientDirectory.js');
 const { formatRut, validateClientRegistration } = require('./clientRegistration.js');
 const clientOnboarding = require('./clientOnboarding.js');
+const mobileApi = require('./mobileApi.js');
+const notificationsService = require('./notificationsService.js');
 
 const documentUploadCoordinator = documentUploadTransaction.createDocumentUploadCoordinator();
 let serverShutdownController = null;
@@ -151,6 +154,16 @@ function getActiveDb() {
         db = firebaseAdminManager.getDb();
     }
     return db;
+}
+
+function getActiveMessaging() {
+    try {
+        const appInstance = firebaseAdminManager.getApp();
+        if (!appInstance) return null;
+        return getMessaging(appInstance);
+    } catch (_) {
+        return null;
+    }
 }
 
 // Endpoint de salud para reverse proxy / PM2 / systemd (sin autenticación ni exposición de secretos)
@@ -372,6 +385,25 @@ async function emitClientAlert(payload) {
             creadaEn: FieldValue.serverTimestamp(),
             fecha: new Date().toISOString()
         });
+        // Disparo push idempotente al contador (no bloqueante, controlado por FCM_PUSH_ENABLED)
+        notificationsService.dispatchNotification({
+            db,
+            messaging: getActiveMessaging(),
+            env: process.env,
+            eventKey: payload && payload.eventKey ? String(payload.eventKey) : `admin_alert:${alertRef.id}`,
+            targetRole: 'admin',
+            targetClienteId: alertResult.value.clienteId,
+            title: alertResult.value.titulo,
+            body: alertResult.value.mensaje,
+            data: {
+                tipo: alertResult.value.tipo,
+                clienteId: alertResult.value.clienteId,
+                alertaId: alertRef.id
+            },
+            FieldValue,
+            errorSanitizer,
+            logger: console
+        }).catch(() => {});
         return alertRef.id;
     } catch (error) {
         console.warn('Error emitiendo alerta de actividad de cliente:', error.message);
@@ -419,6 +451,26 @@ async function emitClientNotification(clienteId, payload) {
             fecha: new Date().toISOString(),
             creadaEn: FieldValue.serverTimestamp()
         });
+        // Disparo push idempotente al cliente (no bloqueante, controlado por FCM_PUSH_ENABLED)
+        notificationsService.dispatchNotification({
+            db,
+            messaging: getActiveMessaging(),
+            env: process.env,
+            eventKey: payload && payload.eventKey ? String(payload.eventKey) : `client_notif:${clienteId}:${ref.id}`,
+            targetRole: 'client',
+            targetClienteId: clienteId,
+            title: notifResult.value.titulo,
+            body: notifResult.value.mensaje,
+            data: {
+                tipo: notifResult.value.tipo,
+                clienteId,
+                notificacionId: ref.id,
+                destinoVista: notifResult.value.destinoVista || ''
+            },
+            FieldValue,
+            errorSanitizer,
+            logger: console
+        }).catch(() => {});
         return ref.id;
     } catch (error) {
         console.warn('Error emitiendo notificación al cliente:', error.message);
@@ -704,6 +756,9 @@ function isAllowedClientApiRequest(req) {
         '/api/client/register',
         '/api/client/onboarding',
         '/api/client/onboarding/complete',
+        '/api/mobile/client/snapshot',
+        '/api/mobile/devices/register',
+        '/api/mobile/devices/unregister',
         '/api/documentos/upload',
         '/api/mis-documentos'
     ].includes(apiPath)) {
@@ -1001,6 +1056,94 @@ app.post('/api/client/onboarding/complete', async (req, res) => {
     } catch (error) {
         console.error('Error completando onboarding de cliente:', errorSanitizer.sanitizeForLog(error));
         return res.status(500).json({ success: false, error: 'No se pudo completar el onboarding. Intenta nuevamente.' });
+    }
+});
+
+// ============================================================================
+// API móvil Android complementaria (solo lectura + registro FCM, separada de /mcp)
+// ============================================================================
+
+// GET /api/mobile/client/snapshot — deriva siempre el RUT desde el uid verificado del cliente
+app.get('/api/mobile/client/snapshot', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (req.isAdmin) {
+        return res.status(403).json({ success: false, code: 'CLIENT_ONLY', error: 'Endpoint exclusivo para clientes.' });
+    }
+    const activeDb = getActiveDb();
+    try {
+        const requestedRut = req.query.rut || req.query.clienteId || (req.body && (req.body.rut || req.body.clienteId)) || null;
+        const result = await mobileApi.buildClientSnapshot({
+            db: activeDb,
+            clientId: req.clientId,
+            clientData: req.clientData || {},
+            requestedRut,
+            clientDirectory,
+            clientOnboarding,
+            honorariosDomain
+        });
+        return res.status(result.status).json(result.body);
+    } catch (error) {
+        console.error('Error generando snapshot móvil del cliente:', errorSanitizer.sanitizeForLog(error));
+        return res.status(500).json({ success: false, error: 'No se pudo obtener el resumen del cliente.' });
+    }
+});
+
+// GET /api/mobile/admin/brief?rut=... (o cartera completa) — protegido por gate de administrador
+app.get('/api/mobile/admin/brief', httpSecurity.requireAdmin, async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const activeDb = getActiveDb();
+    try {
+        const result = await mobileApi.buildAdminBrief({
+            db: activeDb,
+            rut: req.query.rut || req.query.clienteId || '',
+            findClientByIdentifier,
+            clientDirectory,
+            clientOnboarding,
+            honorariosDomain
+        });
+        return res.status(result.status).json(result.body);
+    } catch (error) {
+        console.error('Error generando brief móvil de administrador:', errorSanitizer.sanitizeForLog(error));
+        return res.status(500).json({ success: false, error: 'No se pudo obtener el resumen administrativo.' });
+    }
+});
+
+// POST /api/mobile/devices/register — registra/deduplica token FCM por uid y rol (derivados en servidor)
+app.post('/api/mobile/devices/register', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const activeDb = getActiveDb();
+    try {
+        const result = await notificationsService.registerDeviceToken({
+            db: activeDb,
+            uid: req.authUser && req.authUser.uid,
+            role: req.isAdmin ? 'admin' : 'client',
+            clienteId: req.isAdmin ? null : req.clientId,
+            payload: req.body,
+            FieldValue
+        });
+        return res.status(result.status).json(result.body);
+    } catch (error) {
+        console.error('Error registrando token FCM:', errorSanitizer.sanitizeForLog(error));
+        return res.status(500).json({ success: false, error: 'No se pudo registrar el dispositivo.' });
+    }
+});
+
+// POST /api/mobile/devices/unregister — desactiva/limpia un token FCM propio (o como admin)
+app.post('/api/mobile/devices/unregister', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const activeDb = getActiveDb();
+    try {
+        const result = await notificationsService.unregisterDeviceToken({
+            db: activeDb,
+            uid: req.authUser && req.authUser.uid,
+            isAdmin: Boolean(req.isAdmin),
+            payload: req.body,
+            FieldValue
+        });
+        return res.status(result.status).json(result.body);
+    } catch (error) {
+        console.error('Error desregistrando token FCM:', errorSanitizer.sanitizeForLog(error));
+        return res.status(500).json({ success: false, error: 'No se pudo desregistrar el dispositivo.' });
     }
 });
 
