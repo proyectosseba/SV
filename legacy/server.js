@@ -62,6 +62,7 @@ const clientDirectory = require('./js/clientDirectory.js');
 const { formatRut, validateClientRegistration } = require('./clientRegistration.js');
 const clientOnboarding = require('./clientOnboarding.js');
 const mobileApi = require('./mobileApi.js');
+const mobileAssistant = require('./mobileAssistant.js');
 const notificationsService = require('./notificationsService.js');
 
 const documentUploadCoordinator = documentUploadTransaction.createDocumentUploadCoordinator();
@@ -135,6 +136,12 @@ const mcpRateLimiter = httpSecurity.createRateLimiter({
     max: 120,
     keyGenerator: (req) => req.ip || (req.socket && req.socket.remoteAddress) || 'unknown',
     message: 'Límite temporal de solicitudes MCP alcanzado. Reintenta en unos minutos.'
+});
+const mobileAssistantRateLimiter = httpSecurity.createRateLimiter({
+    windowMs: 15 * 60 * 1000,
+    max: 60,
+    keyGenerator: (req) => (req.authUser && req.authUser.uid) || req.ip || (req.socket && req.socket.remoteAddress) || 'unknown',
+    message: 'Has alcanzado el límite temporal de consultas al asistente móvil. Intenta nuevamente en unos minutos.'
 });
 
 // Inicialización compartida y perezosa de Firebase Admin (reutilizada por /api, /health, /oauth y /mcp)
@@ -757,6 +764,7 @@ function isAllowedClientApiRequest(req) {
         '/api/client/onboarding',
         '/api/client/onboarding/complete',
         '/api/mobile/client/snapshot',
+        '/api/mobile/assistant/chat',
         '/api/mobile/devices/register',
         '/api/mobile/devices/unregister',
         '/api/documentos/upload',
@@ -1105,6 +1113,32 @@ app.get('/api/mobile/admin/brief', httpSecurity.requireAdmin, async (req, res) =
     } catch (error) {
         console.error('Error generando brief móvil de administrador:', errorSanitizer.sanitizeForLog(error));
         return res.status(500).json({ success: false, error: 'No se pudo obtener el resumen administrativo.' });
+    }
+});
+
+// POST /api/mobile/assistant/chat — chat autenticado para SV Assistant (móvil Android)
+app.post('/api/mobile/assistant/chat', mobileAssistantRateLimiter.middleware, async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    try {
+        const result = await mobileAssistant.handleMobileAssistantChat({
+            authUser: req.authUser,
+            isAdmin: Boolean(req.isAdmin),
+            clientId: req.isAdmin ? null : req.clientId,
+            clientData: req.isAdmin ? null : (req.clientData || {}),
+            body: req.body,
+            env: process.env,
+            googleGenerativeAIClass: GoogleGenerativeAI,
+            errorSanitizer,
+            logger: console
+        });
+        return res.status(result.status).json(result.body);
+    } catch (error) {
+        console.warn('[mobileAssistant] code=UNEXPECTED_ERROR detail=', errorSanitizer.sanitizeForLog(error));
+        return res.status(502).json({
+            success: false,
+            code: 'ASSISTANT_UPSTREAM_ERROR',
+            error: 'No se pudo obtener respuesta del asistente remoto en este momento.'
+        });
     }
 });
 
