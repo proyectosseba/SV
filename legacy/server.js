@@ -43,6 +43,7 @@ const documentClassification = require('./documentClassification.js');
 const reconciliationEngine = require('./reconciliationEngine.js');
 const clientActivity = require('./clientActivity.js');
 const f29Engine = require('./f29Engine.js');
+const serviceCatalog = require('./serviceCatalog.js');
 const periodLock = require('./periodLock.js');
 const taxParametersDomain = require('./taxParametersDomain.js');
 const cuadraturaEngine = require('./cuadraturaEngine.js');
@@ -765,6 +766,9 @@ function isAllowedClientApiRequest(req) {
     if ([
         '/api/cliente/perfil',
         '/api/cliente/carpeta-checklist',
+        '/api/cliente/plan-inteligente',
+        '/api/cliente/plan-inteligente/seleccionar',
+        '/api/cliente/plan-inteligente/solicitar-medida',
         '/api/cliente/guardar-trabajador',
         '/api/cliente/guardar-variables',
         '/api/cliente/trabajadores',
@@ -2607,6 +2611,229 @@ app.patch('/api/admin/clientes/:clienteId', async (req, res) => {
     } catch (error) {
         console.error('Error actualizando datos de cliente:', errorSanitizer.sanitizeForLog(error));
         return res.status(500).json({ success: false, error: 'No se pudo actualizar el cliente en este momento.' });
+    }
+});
+
+async function getStoredServiceCatalog() {
+    if (!db) {
+        return serviceCatalog.normalizeServiceCatalog(null);
+    }
+    try {
+        const snap = await db.collection('configuracion_plataforma').doc('servicios_planes').get();
+        return serviceCatalog.normalizeServiceCatalog(snap.exists ? snap.data() : null);
+    } catch (err) {
+        console.warn('No se pudo leer catálogo de servicios desde Firestore, usando valores base:', errorSanitizer.sanitizeForLog(err));
+        return serviceCatalog.normalizeServiceCatalog(null);
+    }
+}
+
+// GET /api/admin/configuracion-servicios — catálogo editable de módulos, datos de transferencia y políticas
+app.get('/api/admin/configuracion-servicios', httpSecurity.requireAdmin, async (req, res) => {
+    try {
+        const catalog = await getStoredServiceCatalog();
+        return res.json({ success: true, data: catalog });
+    } catch (error) {
+        console.error('Error obteniendo configuración de servicios:', errorSanitizer.sanitizeForLog(error));
+        return res.status(500).json({ success: false, error: 'No se pudo cargar la configuración de servicios.' });
+    }
+});
+
+// PUT /api/admin/configuracion-servicios — guarda catálogo de módulos, datos de transferencia y políticas
+app.put('/api/admin/configuracion-servicios', httpSecurity.requireAdmin, async (req, res) => {
+    try {
+        if (!db) {
+            return res.status(503).json({ success: false, error: 'Firestore no disponible.' });
+        }
+        const normalized = serviceCatalog.normalizeServiceCatalog(req.body);
+        const payload = {
+            ...normalized,
+            updatedAt: new Date().toISOString(),
+            updatedBy: (req.authUser && req.authUser.email) || 'admin'
+        };
+        await db.collection('configuracion_plataforma').doc('servicios_planes').set(payload, { merge: true });
+        return res.json({ success: true, data: payload, message: 'Catálogo de servicios y datos de pago actualizados.' });
+    } catch (error) {
+        console.error('Error guardando configuración de servicios:', errorSanitizer.sanitizeForLog(error));
+        return res.status(500).json({ success: false, error: 'No se pudo guardar la configuración de servicios.' });
+    }
+});
+
+// GET /api/cliente/plan-inteligente — devuelve módulos sugeridos según perfil, plan actual, transferencia y políticas (aislado por req.clientId)
+app.get('/api/cliente/plan-inteligente', async (req, res) => {
+    try {
+        if (!req.clientId || !req.clientData) {
+            return res.status(403).json({ success: false, error: 'Perfil de cliente no disponible.' });
+        }
+        const catalog = await getStoredServiceCatalog();
+        const recommendation = serviceCatalog.getRecommendedModulesForClient(req.clientData, catalog);
+        const c = req.clientData;
+        const modulosContratados = Array.isArray(c.modulosContratados) ? c.modulosContratados : [];
+        const planActual = {
+            planContratado: c.planContratado || c.plan_contratado || '',
+            montoMensualCLP: Number.isFinite(Number(c.montoMensualCLP ?? c.monto_mensual_clp)) ? Number(c.montoMensualCLP ?? c.monto_mensual_clp) : null,
+            diaCobro: c.diaCobro ?? c.dia_cobro ?? null,
+            fechaInicioContrato: c.fechaInicioContrato || c.fecha_inicio_contrato || '',
+            modulosContratados,
+            modulosContratadosDetalle: Array.isArray(c.modulosContratadosDetalle) ? c.modulosContratadosDetalle : [],
+            estadoPlan: c.estadoPlan || ((c.planContratado || modulosContratados.length > 0) ? 'activo' : 'sin_plan'),
+            politicasAceptadas: Boolean(c.politicasAceptadas),
+            politicasAceptadasAt: c.politicasAceptadasAt || null
+        };
+        return res.json({
+            success: true,
+            data: {
+                clienteId: req.clientId,
+                perfil: recommendation.perfil,
+                explicacionPerfil: recommendation.explicacionPerfil,
+                modulosRecomendados: recommendation.modulosRecomendados,
+                planActual,
+                datosPago: catalog.datosPago,
+                politicas: catalog.politicas
+            }
+        });
+    } catch (error) {
+        console.error('Error cargando Plan Inteligente del cliente:', errorSanitizer.sanitizeForLog(error));
+        return res.status(500).json({ success: false, error: 'No se pudo cargar tu Plan Inteligente.' });
+    }
+});
+
+// POST /api/cliente/plan-inteligente/seleccionar — arma y guarda el Plan Inteligente del cliente autenticado
+app.post('/api/cliente/plan-inteligente/seleccionar', async (req, res) => {
+    try {
+        if (!db) return res.status(503).json({ success: false, error: 'Firestore no disponible.' });
+        if (!req.clientId || !req.clientData) {
+            return res.status(403).json({ success: false, error: 'Cliente no autenticado.' });
+        }
+        const catalog = await getStoredServiceCatalog();
+        const validation = serviceCatalog.validatePlanSelection({
+            clientProfile: req.clientData,
+            selectedModuleIds: req.body && req.body.modulos,
+            diaCobro: req.body && req.body.diaCobro,
+            politicasAceptadas: Boolean(req.body && req.body.politicasAceptadas),
+            catalog
+        });
+        if (!validation.valid) {
+            return res.status(validation.status || 400).json({ success: false, error: validation.error });
+        }
+
+        await db.collection('clientes').doc(req.clientId).set(validation.value, { merge: true });
+        const clienteNombre = req.clientData.razonSocial || req.clientData.nombre || req.clientId;
+
+        try {
+            await emitClientAlert({
+                clienteId: req.clientId,
+                clienteNombre,
+                tipo: 'solicitud',
+                severidad: 'alta',
+                titulo: `Plan Inteligente seleccionado: ${validation.value.planContratado}`,
+                mensaje: `El cliente eligió ${validation.value.planContratado} ($${validation.value.montoMensualCLP.toLocaleString('es-CL')}/mes, día de pago ${validation.value.diaCobro}) y aceptó las políticas. Pendiente de activación.`,
+                destinoVista: 'view-directorio'
+            });
+        } catch (alertErr) {
+            console.warn('Alerta de Plan Inteligente no enviada:', errorSanitizer.sanitizeForLog(alertErr));
+        }
+
+        return res.json({
+            success: true,
+            data: {
+                ...validation.value,
+                datosPago: catalog.datosPago
+            },
+            message: 'Tu Plan Inteligente quedó registrado y pendiente de activación.'
+        });
+    } catch (error) {
+        console.error('Error guardando Plan Inteligente:', errorSanitizer.sanitizeForLog(error));
+        return res.status(500).json({ success: false, error: 'No se pudo guardar tu selección de plan.' });
+    }
+});
+
+// POST /api/cliente/plan-inteligente/solicitar-medida — envía solicitud de plan a medida al equipo contable
+app.post('/api/cliente/plan-inteligente/solicitar-medida', async (req, res) => {
+    try {
+        if (!db) return res.status(503).json({ success: false, error: 'Firestore no disponible.' });
+        if (!req.clientId || !req.clientData) {
+            return res.status(403).json({ success: false, error: 'Cliente no autenticado.' });
+        }
+        const detalle = typeof (req.body && req.body.detalle) === 'string' ? req.body.detalle.trim() : '';
+        if (detalle.length < 10) {
+            return res.status(400).json({ success: false, error: 'Cuéntanos brevemente qué servicios adicionales necesitas (al menos 10 caracteres).' });
+        }
+        const clienteNombre = req.clientData.razonSocial || req.clientData.nombre || req.clientId;
+        const reqResult = clientActivity.buildClientRequest({
+            clienteId: req.clientId,
+            clienteNombre,
+            categoria: 'plan_a_medida',
+            asunto: 'Solicitud de Plan a Medida / Servicios Adicionales',
+            detalle: detalle.slice(0, 1500),
+            prioridad: 'alta'
+        });
+        if (!reqResult.success) {
+            return res.status(400).json({ success: false, error: reqResult.error });
+        }
+        const solicitudRef = db.collection(`clientes/${req.clientId}/solicitudes`).doc();
+        const solicitudData = {
+            id: solicitudRef.id,
+            ...reqResult.value,
+            fecha: new Date().toISOString(),
+            creadaEn: FieldValue.serverTimestamp(),
+            actualizadaEn: FieldValue.serverTimestamp()
+        };
+        const batch = db.batch();
+        batch.set(solicitudRef, solicitudData);
+        batch.set(db.collection('solicitudesGlobales').doc(solicitudRef.id), solicitudData);
+        await batch.commit();
+
+        await emitClientAlert({
+            clienteId: req.clientId,
+            clienteNombre,
+            tipo: 'solicitud',
+            severidad: 'alta',
+            titulo: `Plan a medida solicitado por ${clienteNombre}`,
+            mensaje: solicitudData.detalle,
+            destinoVista: 'view-alertas',
+            solicitudId: solicitudRef.id
+        });
+
+        return res.json({
+            success: true,
+            solicitudId: solicitudRef.id,
+            message: 'Tu caso fue enviado al equipo contable. Te responderemos a la brevedad con una propuesta a medida.'
+        });
+    } catch (error) {
+        console.error('Error creando solicitud de plan a medida:', errorSanitizer.sanitizeForLog(error));
+        return res.status(500).json({ success: false, error: 'No se pudo enviar tu solicitud en este momento.' });
+    }
+});
+
+// PATCH /api/admin/clientes/:clienteId/plan — activa o ajusta el plan contratado y módulos de un cliente específico
+app.patch('/api/admin/clientes/:clienteId/plan', httpSecurity.requireAdmin, async (req, res) => {
+    try {
+        if (!db) return res.status(503).json({ success: false, error: 'Firestore no disponible.' });
+        const client = await findClientByIdentifier(req.params.clienteId);
+        if (!client) {
+            return res.status(404).json({ success: false, error: 'Cliente no encontrado.' });
+        }
+        const catalog = await getStoredServiceCatalog();
+        const validation = serviceCatalog.validateAdminPlanUpdate(req.body, catalog);
+        if (!validation.valid) {
+            return res.status(validation.status || 400).json({ success: false, error: validation.error });
+        }
+        await db.collection('clientes').doc(client.id).set(validation.value, { merge: true });
+        const updatedSnap = await db.collection('clientes').doc(client.id).get();
+        const updatedData = updatedSnap.exists ? updatedSnap.data() : { ...client.data, ...validation.value };
+        return res.json({
+            success: true,
+            clienteId: client.id,
+            data: {
+                ...updatedData,
+                id: client.id,
+                rut: updatedData.rut || client.id
+            },
+            message: 'Plan y módulos del cliente actualizados correctamente.'
+        });
+    } catch (error) {
+        console.error('Error actualizando plan del cliente:', errorSanitizer.sanitizeForLog(error));
+        return res.status(500).json({ success: false, error: 'No se pudo actualizar el plan del cliente.' });
     }
 });
 

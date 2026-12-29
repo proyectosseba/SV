@@ -513,8 +513,8 @@
                     <p style="margin: 5px 0 0 0; color: #fff; opacity: 0.9; font-size: 15px;">Bienvenido/a a tu panel de control centralizado.</p>
                 </div>
 
-                <!-- Acceso rápido y semáforo de Carpeta Tributaria -->
-                <div class="module-card" id="card-dash-carpeta" style="margin-bottom: 20px; padding: 18px 20px; border-color: rgba(156,2,186,0.35); background: rgba(156,2,186,0.07);">
+                <!-- Acceso rápido inicial de Carpeta Tributaria (se oculta automáticamente al quedar completa) -->
+                <div class="module-card" id="card-dash-carpeta" style="display: none; margin-bottom: 20px; padding: 18px 20px; border-color: rgba(156,2,186,0.35); background: rgba(156,2,186,0.07);">
                     <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px;">
                         <div>
                             <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
@@ -527,6 +527,11 @@
                             <i class="fas fa-cloud-upload-alt" style="margin-right: 6px;"></i>Subir documentos
                         </button>
                     </div>
+                </div>
+
+                <!-- Plan Inteligente / Mi Plan y Pagos por Transferencia -->
+                <div class="module-card" id="card-plan-inteligente" style="display: none; margin-bottom: 20px; padding: 20px 22px; border-color: rgba(2,186,156,0.35); background: rgba(2,186,156,0.06);">
+                    <div id="plan-inteligente-content"></div>
                 </div>
 
                 <div class="module-card" id="card-perfil-tributario" style="margin-bottom: 20px; background: rgba(156,2,186,0.05); border-color: rgba(156,2,186,0.2);">

@@ -1283,9 +1283,27 @@ async function openClientDetail(rut, nombre, cliente = {}) {
     const trabajadores = cliente.tieneTrabajadores ?? cliente.trabajadores ?? cliente.TIENE_TRABAJADORES ?? taxProfile.tieneTrabajadores;
     setDetailValue('detail-trabajadores', trabajadores === true ? 'Sí' : trabajadores === false ? 'No' : valueOrFallback(trabajadores));
 
+    renderDetailPlanSection({ ...cliente, id: cliente.id || rut, rut: displayRut, razonSocial: displayName });
+
+    syncDetailClientLifecycleHeader({ ...cliente, id: cliente.id || rut, rut: displayRut, razonSocial: displayName });
+    switchView('view-client-detail');
+    switchClientTab('perfil');
+    // await loadClientDashboard(); // Desactivado temporalmente mientras se maqueta
+}
+
+const ADMIN_SERVICE_MODULE_LABELS = {
+    f29_rcv: 'RCV e Impuestos (F29)',
+    contabilidad_conciliacion: 'Contabilidad y Conciliación',
+    remuneraciones: 'Remuneraciones',
+    honorarios: 'Honorarios (2ª Cat.)'
+};
+
+function renderDetailPlanSection(cliente) {
+    window.currentDetailClientForPlan = cliente || null;
     const plan = cliente.planContratado || cliente.plan_contratado
         || (typeof cliente.plan === 'string' ? cliente.plan : cliente.plan && cliente.plan.nombre);
     setDetailValue('detail-plan', valueOrFallback(plan));
+
     const monto = cliente.montoMensualCLP ?? cliente.monto_mensual_clp;
     const formattedMonto = Number.isFinite(Number(monto)) && monto !== '' && monto !== null && monto !== undefined
         ? new Intl.NumberFormat('es-CL', { style: 'currency', currency: 'CLP', maximumFractionDigits: 0 }).format(Number(monto))
@@ -1294,11 +1312,302 @@ async function openClientDetail(rut, nombre, cliente = {}) {
     setDetailValue('detail-fecha-inicio', valueOrFallback(cliente.fechaInicioContrato, cliente.fecha_inicio_contrato));
     setDetailValue('detail-dia-cobro', valueOrFallback(cliente.diaCobro, cliente.dia_cobro));
 
-    syncDetailClientLifecycleHeader({ ...cliente, id: cliente.id || rut, rut: displayRut, razonSocial: displayName });
-    switchView('view-client-detail');
-    switchClientTab('perfil');
-    // await loadClientDashboard(); // Desactivado temporalmente mientras se maqueta
+    const modulos = Array.isArray(cliente.modulosContratados) ? cliente.modulosContratados : [];
+    const estadoPlan = cliente.estadoPlan || ((plan || modulos.length > 0) ? 'activo' : 'sin_plan');
+
+    const badgeEl = document.getElementById('detail-plan-estado-badge');
+    if (badgeEl) {
+        const badgeStyles = {
+            activo: { label: 'Plan Activo', bg: 'rgba(74,222,128,0.16)', color: '#4ade80' },
+            pendiente_activacion: { label: 'Pendiente de activación', bg: 'rgba(251,191,36,0.18)', color: '#fde68a' },
+            pausado: { label: 'Plan Pausado', bg: 'rgba(248,113,113,0.18)', color: '#fca5a5' },
+            sin_plan: { label: 'Sin plan seleccionado', bg: 'rgba(148,163,184,0.18)', color: '#cbd5e1' }
+        };
+        const st = badgeStyles[estadoPlan] || badgeStyles.sin_plan;
+        badgeEl.textContent = st.label;
+        badgeEl.style.background = st.bg;
+        badgeEl.style.color = st.color;
+    }
+
+    const btnActivar = document.getElementById('btn-activar-plan-detalle');
+    if (btnActivar) {
+        btnActivar.style.display = estadoPlan === 'pendiente_activacion' ? 'inline-flex' : 'none';
+    }
+
+    const metaEl = document.getElementById('detail-politicas-meta');
+    if (metaEl) {
+        if (cliente.politicasAceptadas && cliente.politicasAceptadasAt) {
+            const fechaPol = new Date(cliente.politicasAceptadasAt).toLocaleString('es-CL');
+            metaEl.textContent = `Políticas y responsabilidades aceptadas por el cliente el ${fechaPol}.`;
+        } else {
+            metaEl.textContent = '';
+        }
+    }
+
+    const chipsEl = document.getElementById('detail-modulos-chips');
+    if (chipsEl) {
+        if (modulos.length === 0) {
+            chipsEl.innerHTML = '<span style="font-size: 12px; color: #64748b;">Sin módulos específicos asignados todavía.</span>';
+        } else {
+            chipsEl.innerHTML = modulos.map((id) => {
+                const label = ADMIN_SERVICE_MODULE_LABELS[id] || id;
+                return `<span class="sv-module-chip"><i class="fas fa-check"></i> ${escapeDocHtml(label)}</span>`;
+            }).join('');
+        }
+    }
+
+    const editorEl = document.getElementById('detail-plan-editor');
+    if (editorEl) editorEl.style.display = 'none';
+    document.querySelectorAll('.detail-plan-mod-cb').forEach((cb) => {
+        cb.checked = modulos.includes(cb.value);
+    });
+    const estadoSel = document.getElementById('edit-detail-plan-estado');
+    if (estadoSel) estadoSel.value = estadoPlan;
+    const montoInput = document.getElementById('edit-detail-plan-monto');
+    if (montoInput) montoInput.value = Number.isFinite(Number(monto)) ? Number(monto) : '';
+    const diaSel = document.getElementById('edit-detail-plan-dia');
+    if (diaSel && [30, 1, 5].includes(Number(cliente.diaCobro))) {
+        diaSel.value = String(Number(cliente.diaCobro));
+    }
+    const inicioInput = document.getElementById('edit-detail-plan-inicio');
+    if (inicioInput) {
+        inicioInput.value = cliente.fechaInicioContrato || new Date().toISOString().slice(0, 10);
+    }
 }
+
+window.toggleEditPlanClienteDetalle = function(forceState) {
+    const editorEl = document.getElementById('detail-plan-editor');
+    if (!editorEl) return;
+    const nextVisible = typeof forceState === 'boolean' ? forceState : editorEl.style.display === 'none';
+    editorEl.style.display = nextVisible ? 'block' : 'none';
+};
+
+window.activarPlanClienteDetalle = async function() {
+    const cliente = window.currentDetailClientForPlan;
+    if (!cliente) return;
+    const clienteId = cliente.id || cliente.rut;
+    if (!confirm(`¿Confirmar y activar el plan de ${cliente.razonSocial || clienteId}?`)) return;
+    try {
+        const res = await fetch(`${API_BASE_URL}/admin/clientes/${encodeURIComponent(clienteId)}/plan`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json', ...await adminAuthHeaders() },
+            body: JSON.stringify({ estadoPlan: 'activo' })
+        });
+        const data = await res.json();
+        if (!res.ok || !data.success) {
+            alert(safeAdminError(data.error, 'No se pudo activar el plan.', res.status));
+            return;
+        }
+        renderDetailPlanSection(data.data);
+        if (typeof loadClientesDirectorio === 'function') loadClientesDirectorio();
+        alert('Plan activado correctamente para el cliente.');
+    } catch (error) {
+        alert(safeAdminError(error, 'Error de conexión al activar el plan.'));
+    }
+};
+
+window.guardarPlanClienteDetalle = async function() {
+    const cliente = window.currentDetailClientForPlan;
+    if (!cliente) return;
+    const clienteId = cliente.id || cliente.rut;
+    const modulosContratados = Array.from(document.querySelectorAll('.detail-plan-mod-cb:checked')).map((cb) => cb.value);
+    const estadoPlan = document.getElementById('edit-detail-plan-estado')?.value || 'activo';
+    const montoMensualCLP = document.getElementById('edit-detail-plan-monto')?.value;
+    const diaCobro = document.getElementById('edit-detail-plan-dia')?.value;
+    const fechaInicioContrato = document.getElementById('edit-detail-plan-inicio')?.value;
+
+    try {
+        const res = await fetch(`${API_BASE_URL}/admin/clientes/${encodeURIComponent(clienteId)}/plan`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json', ...await adminAuthHeaders() },
+            body: JSON.stringify({
+                estadoPlan,
+                modulosContratados,
+                ...(montoMensualCLP !== '' ? { montoMensualCLP: Number(montoMensualCLP) } : {}),
+                ...(diaCobro ? { diaCobro: Number(diaCobro) } : {}),
+                ...(fechaInicioContrato ? { fechaInicioContrato } : {})
+            })
+        });
+        const data = await res.json();
+        if (!res.ok || !data.success) {
+            alert(safeAdminError(data.error, 'No se pudo actualizar el plan.', res.status));
+            return;
+        }
+        renderDetailPlanSection(data.data);
+        if (typeof loadClientesDirectorio === 'function') loadClientesDirectorio();
+        alert('Plan y módulos del cliente guardados correctamente.');
+    } catch (error) {
+        alert(safeAdminError(error, 'Error de conexión al guardar el plan.'));
+    }
+};
+
+window.switchConfigTab = function(tabName) {
+    const tabsBar = document.getElementById('config-tabs-bar');
+    if (tabsBar) {
+        tabsBar.querySelectorAll('.sv-tab-btn').forEach((btn) => {
+            btn.classList.toggle('active', btn.getAttribute('data-cfg-tab') === tabName);
+        });
+    }
+    ['servicios', 'indicadores', 'parametros', 'ejercicio', 'cuentas'].forEach((name) => {
+        const panel = document.getElementById(`cfg-panel-${name}`);
+        if (panel) panel.classList.toggle('active', name === tabName);
+    });
+};
+
+window.adminConfigServiciosCache = null;
+
+window.loadAdminConfigServicios = async function() {
+    const listEl = document.getElementById('cfg-servicios-list');
+    const statusEl = document.getElementById('cfg-servicios-status');
+    if (!listEl) return;
+    try {
+        const res = await fetch(`${API_BASE_URL}/admin/configuracion-servicios`, {
+            headers: await adminAuthHeaders()
+        });
+        const json = await res.json();
+        if (!res.ok || !json.success || !json.data) {
+            listEl.innerHTML = `<p style="color:#fca5a5; font-size:13px;">${escapeDocHtml(json.error || 'No se pudo cargar el catálogo.')}</p>`;
+            return;
+        }
+        const cfg = json.data;
+        window.adminConfigServiciosCache = cfg;
+
+        listEl.innerHTML = (cfg.modulos || []).map((mod) => {
+            const extraWorkersHtml = mod.id === 'remuneraciones'
+                ? `
+                    <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 8px;">
+                        <div>
+                            <label style="font-size: 11px; color: #94a3b8; display: block; margin-bottom: 3px;">Tope trabajadores incluidos</label>
+                            <input type="number" min="1" id="cfg-mod-tope-${mod.id}" class="form-input" style="padding: 7px;" value="${Number(mod.topeTrabajadores || 3)}">
+                        </div>
+                        <div>
+                            <label style="font-size: 11px; color: #94a3b8; display: block; margin-bottom: 3px;">Adicional c/u (CLP)</label>
+                            <input type="number" min="0" step="10" id="cfg-mod-extra-${mod.id}" class="form-input" style="padding: 7px;" value="${Number(mod.valorTrabajadorAdicionalCLP || 7990)}">
+                        </div>
+                    </div>`
+                : '';
+
+            return `
+                <div style="background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.09); border-radius: 10px; padding: 14px; display: flex; flex-direction: column; gap: 8px;">
+                    <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px;">
+                        <strong style="font-size: 14px; color: #fff;">${escapeDocHtml(mod.nombre)}</strong>
+                        <label style="display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: #4ade80; cursor: pointer;">
+                            <input type="checkbox" id="cfg-mod-activo-${mod.id}" ${mod.activo ? 'checked' : ''}> Activo
+                        </label>
+                    </div>
+                    <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px;">
+                        <div>
+                            <label style="font-size: 11px; color: #94a3b8; display: block; margin-bottom: 3px;">Nombre visible</label>
+                            <input type="text" id="cfg-mod-nombre-${mod.id}" class="form-input" style="padding: 7px;" value="${escapeDocHtml(mod.nombre)}">
+                        </div>
+                        <div>
+                            <label style="font-size: 11px; color: #94a3b8; display: block; margin-bottom: 3px;">Precio mensual (CLP)</label>
+                            <input type="number" min="1000" step="10" id="cfg-mod-precio-${mod.id}" class="form-input" style="padding: 7px;" value="${Number(mod.precioMensualCLP || 0)}">
+                        </div>
+                    </div>
+                    ${extraWorkersHtml}
+                    <div>
+                        <label style="font-size: 11px; color: #94a3b8; display: block; margin-bottom: 3px;">Alcance y detalle visible para el cliente</label>
+                        <textarea id="cfg-mod-alcance-${mod.id}" rows="3" class="form-input" style="padding: 7px; font-size: 12px; resize: vertical;">${escapeDocHtml(mod.alcance || '')}</textarea>
+                    </div>
+                </div>
+            `;
+        }).join('');
+
+        const pago = cfg.datosPago || {};
+        const setVal = (id, val) => { const el = document.getElementById(id); if (el) el.value = val || ''; };
+        setVal('cfg-pago-titular', pago.titular);
+        setVal('cfg-pago-rut', pago.rut);
+        setVal('cfg-pago-banco', pago.banco);
+        setVal('cfg-pago-tipo', pago.tipoCuenta);
+        setVal('cfg-pago-numero', pago.numeroCuenta);
+        setVal('cfg-pago-correo', pago.correoComprobante);
+
+        const dias = Array.isArray(pago.diasCobroPermitidos) ? pago.diasCobroPermitidos : [30, 1, 5];
+        document.querySelectorAll('.cfg-dia-pago-cb').forEach((cb) => {
+            cb.checked = dias.includes(Number(cb.value));
+        });
+
+        const pol = cfg.politicas || {};
+        setVal('cfg-pol-dia-docs', pol.diaLimiteDocumentos || 5);
+        setVal('cfg-pol-texto', pol.textoResponsabilidades || '');
+
+        if (statusEl) {
+            statusEl.textContent = cfg.updatedAt
+                ? `Última actualización: ${new Date(cfg.updatedAt).toLocaleString('es-CL')} (${cfg.updatedBy || 'admin'})`
+                : 'Mostrando valores base configurados (haz clic en Guardar para persistir cambios en Firestore).';
+        }
+    } catch (error) {
+        listEl.innerHTML = `<p style="color:#fca5a5; font-size:13px;">Error de conexión cargando catálogo de servicios.</p>`;
+    }
+};
+
+window.saveAdminConfigServicios = async function() {
+    const btn = document.getElementById('btn-save-config-servicios');
+    const statusEl = document.getElementById('cfg-servicios-status');
+    const baseModulos = (window.adminConfigServiciosCache && window.adminConfigServiciosCache.modulos) || [];
+    if (baseModulos.length === 0) return;
+
+    const modulos = baseModulos.map((mod) => ({
+        id: mod.id,
+        nombre: document.getElementById(`cfg-mod-nombre-${mod.id}`)?.value || mod.nombre,
+        nombreCorto: mod.nombreCorto,
+        activo: Boolean(document.getElementById(`cfg-mod-activo-${mod.id}`)?.checked),
+        precioMensualCLP: Number(document.getElementById(`cfg-mod-precio-${mod.id}`)?.value || mod.precioMensualCLP),
+        ...(mod.id === 'remuneraciones' ? {
+            topeTrabajadores: Number(document.getElementById(`cfg-mod-tope-${mod.id}`)?.value || 3),
+            valorTrabajadorAdicionalCLP: Number(document.getElementById(`cfg-mod-extra-${mod.id}`)?.value || 7990)
+        } : {}),
+        alcance: document.getElementById(`cfg-mod-alcance-${mod.id}`)?.value || mod.alcance
+    }));
+
+    const diasCobroPermitidos = Array.from(document.querySelectorAll('.cfg-dia-pago-cb:checked')).map((cb) => Number(cb.value));
+    if (diasCobroPermitidos.length === 0) {
+        alert('Debes dejar habilitado al menos un día de pago (30, 1 o 5).');
+        return;
+    }
+
+    const payload = {
+        modulos,
+        datosPago: {
+            metodo: 'Transferencia bancaria',
+            titular: document.getElementById('cfg-pago-titular')?.value || '',
+            rut: document.getElementById('cfg-pago-rut')?.value || '',
+            banco: document.getElementById('cfg-pago-banco')?.value || '',
+            tipoCuenta: document.getElementById('cfg-pago-tipo')?.value || '',
+            numeroCuenta: document.getElementById('cfg-pago-numero')?.value || '',
+            correoComprobante: document.getElementById('cfg-pago-correo')?.value || '',
+            diasCobroPermitidos
+        },
+        politicas: {
+            diaLimiteDocumentos: Number(document.getElementById('cfg-pol-dia-docs')?.value || 5),
+            textoResponsabilidades: document.getElementById('cfg-pol-texto')?.value || ''
+        }
+    };
+
+    if (btn) { btn.disabled = true; btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Guardando...'; }
+    try {
+        const res = await fetch(`${API_BASE_URL}/admin/configuracion-servicios`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json', ...await adminAuthHeaders() },
+            body: JSON.stringify(payload)
+        });
+        const json = await res.json();
+        if (!res.ok || !json.success) {
+            alert(safeAdminError(json.error, 'No se pudo guardar el catálogo.', res.status));
+            return;
+        }
+        window.adminConfigServiciosCache = json.data;
+        if (statusEl) {
+            statusEl.style.color = '#4ade80';
+            statusEl.textContent = `Guardado correctamente (${new Date().toLocaleTimeString('es-CL')}).`;
+        }
+    } catch (error) {
+        alert(safeAdminError(error, 'Error de conexión al guardar catálogo.'));
+    } finally {
+        if (btn) { btn.disabled = false; btn.innerHTML = '<i class="fas fa-save"></i> Guardar Catálogo y Pagos'; }
+    }
+};
 
 function switchClientTab(tabName) {
     // 1. Ocultar todos los contenidos de las pestañas

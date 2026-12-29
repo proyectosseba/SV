@@ -1317,6 +1317,9 @@ document.addEventListener('DOMContentLoaded', () => {
             if (typeof window.loadClientCarpetaChecklist === 'function') {
                 window.loadClientCarpetaChecklist();
             }
+            if (typeof window.loadClientPlanInteligente === 'function') {
+                window.loadClientPlanInteligente();
+            }
         } catch (error) {
             console.error('Error al cargar el perfil tributario:', error);
             setText('dash-regimen', 'No disponible');
@@ -2145,7 +2148,285 @@ window.startChecklistItemUpload = function(itemId, itemLabel) {
     if (fileInput) fileInput.click();
 };
 
+window.clientPlanInteligenteState = null;
+
+function formatClpPlan(amount) {
+    const n = Number(amount);
+    if (!Number.isFinite(n)) return '—';
+    return new Intl.NumberFormat('es-CL', { style: 'currency', currency: 'CLP', maximumFractionDigits: 0 }).format(Math.round(n));
+}
+
+function escapePlanHtml(str) {
+    return String(str || '').replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+}
+
+window.loadClientPlanInteligente = async function() {
+    const card = document.getElementById('card-plan-inteligente');
+    const container = document.getElementById('plan-inteligente-content');
+    if (!card || !container) return;
+    try {
+        const token = await getClientAuthToken();
+        if (!token) return;
+        const res = await fetch('/api/cliente/plan-inteligente', {
+            headers: { Authorization: `Bearer ${token}` }
+        });
+        const json = await res.json().catch(() => null);
+        if (!res.ok || !json || !json.success || !json.data) return;
+
+        window.clientPlanInteligenteState = json.data;
+        const { explicacionPerfil, modulosRecomendados, planActual, datosPago, politicas } = json.data;
+        const hasPlan = Boolean(planActual && (planActual.planContratado || (Array.isArray(planActual.modulosContratados) && planActual.modulosContratados.length > 0)) && planActual.estadoPlan !== 'sin_plan');
+
+        card.style.display = 'block';
+        if (!hasPlan) {
+            const dias = Array.isArray(datosPago && datosPago.diasCobroPermitidos) ? datosPago.diasCobroPermitidos : [30, 1, 5];
+            const modCardsHtml = (modulosRecomendados || []).map((mod) => {
+                const extraNote = mod.id === 'remuneraciones' && mod.topeTrabajadores
+                    ? ` · Incluye hasta ${mod.topeTrabajadores} trabajadores (+${formatClpPlan(mod.valorTrabajadorAdicionalCLP)} c/u adicional)`
+                    : '';
+                return `
+                    <label style="display: flex; gap: 12px; align-items: flex-start; padding: 12px 14px; border-radius: 10px; background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.1); cursor: pointer;">
+                        <input type="checkbox" class="plan-int-mod-cb" value="${escapePlanHtml(mod.id)}" data-precio="${Number(mod.precioMensualCLP || 0)}" checked onchange="updatePlanInteligenteTotal()" style="margin-top: 3px; width: 16px; height: 16px;">
+                        <div style="flex: 1; min-width: 0;">
+                            <div style="display: flex; justify-content: space-between; gap: 10px; flex-wrap: wrap;">
+                                <strong style="color: #fff; font-size: 14px;">${escapePlanHtml(mod.nombre)}</strong>
+                                <strong style="color: #4ade80; font-size: 14px;">${formatClpPlan(mod.precioMensualCLP)} / mes</strong>
+                            </div>
+                            <div style="font-size: 12px; color: #94a3b8; margin-top: 4px;">${escapePlanHtml(mod.motivoRecomendacion || '')}</div>
+                            <div style="font-size: 11px; color: #cbd5e1; margin-top: 4px;">${escapePlanHtml(mod.alcance || '')}${escapePlanHtml(extraNote)}</div>
+                        </div>
+                    </label>
+                `;
+            }).join('');
+
+            const diasHtml = dias.map((d, idx) => `
+                <label style="display: inline-flex; align-items: center; gap: 6px; padding: 7px 12px; border-radius: 8px; background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.12); font-size: 13px; color: #fff; cursor: pointer;">
+                    <input type="radio" name="plan-int-dia-cobro" value="${d}" ${idx === 0 ? 'checked' : ''}> Día ${d} de cada mes
+                </label>
+            `).join('');
+
+            container.innerHTML = `
+                <div style="display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 10px; margin-bottom: 12px;">
+                    <div>
+                        <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                            <h3 style="margin: 0; font-size: 17px; color: #fff;"><i class="fas fa-magic" style="color: #02ba9c; margin-right: 6px;"></i>Arma tu Plan Inteligente</h3>
+                            <span style="font-size: 11px; font-weight: 700; padding: 3px 10px; border-radius: 999px; background: rgba(2,186,156,0.18); color: #5eead4;">Sugerido según tu perfil</span>
+                        </div>
+                        <p style="margin: 6px 0 0 0; font-size: 13px; color: #cbd5e1;">${escapePlanHtml(explicacionPerfil || '')}</p>
+                    </div>
+                </div>
+
+                <div style="display: flex; flex-direction: column; gap: 10px; margin-bottom: 16px;">
+                    ${modCardsHtml || '<p style="color:#94a3b8; font-size:13px;">No hay módulos sugeridos activos para tu perfil. Solicita un plan a medida.</p>'}
+                </div>
+
+                <div style="margin-bottom: 14px;">
+                    <div style="font-size: 12px; font-weight: 600; color: #cbd5e1; margin-bottom: 8px;">Elige tu fecha mensual de pago por transferencia bancaria:</div>
+                    <div style="display: flex; flex-wrap: wrap; gap: 8px;">${diasHtml}</div>
+                </div>
+
+                <div style="padding: 12px 14px; border-radius: 8px; background: rgba(0,0,0,0.28); border: 1px solid rgba(255,255,255,0.08); margin-bottom: 12px;">
+                    <div style="font-size: 12px; font-weight: 700; color: #fde68a; margin-bottom: 6px;"><i class="fas fa-shield-alt"></i> Políticas y responsabilidades de lo que contratas</div>
+                    <div style="font-size: 12px; color: #cbd5e1; white-space: pre-line; line-height: 1.5; max-height: 130px; overflow-y: auto;">${escapePlanHtml((politicas && politicas.textoResponsabilidades) || '')}</div>
+                    <label style="display: flex; align-items: flex-start; gap: 8px; margin-top: 10px; font-size: 12px; color: #fff; cursor: pointer;">
+                        <input type="checkbox" id="plan-int-aceptar-politicas" style="margin-top: 2px;">
+                        <span>Acepto el alcance de los servicios seleccionados, la fecha de pago por transferencia y las responsabilidades indicadas.</span>
+                    </label>
+                </div>
+
+                <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px;">
+                    <div>
+                        <span style="font-size: 12px; color: #94a3b8;">Total mensual estimado:</span>
+                        <div id="plan-int-total" style="font-size: 22px; font-weight: 800; color: #4ade80;">$0</div>
+                    </div>
+                    <div style="display: flex; flex-wrap: wrap; gap: 10px;">
+                        <button type="button" class="btn-secondary" style="padding: 10px 14px; font-size: 13px;" onclick="togglePlanMedidaForm()">
+                            Necesito otro servicio / Plan a medida
+                        </button>
+                        <button type="button" id="btn-confirmar-plan-inteligente" class="btn-primary" style="padding: 10px 18px; font-size: 13px;" onclick="confirmarPlanInteligente()">
+                            <i class="fas fa-check-circle"></i> Confirmar mi Plan Inteligente
+                        </button>
+                    </div>
+                </div>
+
+                <div id="plan-medida-box" style="display: none; margin-top: 14px; padding-top: 14px; border-top: 1px solid rgba(255,255,255,0.1);">
+                    <label style="font-size: 12px; color: #cbd5e1; display: block; margin-bottom: 6px;">Cuéntanos qué servicio adicional o plan especial necesitas y el equipo de SV Contabilidades gestionará tu propuesta:</label>
+                    <textarea id="plan-medida-detalle" rows="3" class="form-input" placeholder="Ej. Necesito Operación Renta, más de 5 trabajadores, rectificatoria SII o asesoría específica..." style="width: 100%; padding: 10px; background: rgba(0,0,0,0.35); border: 1px solid rgba(255,255,255,0.15); border-radius: 8px; color: #fff;"></textarea>
+                    <div style="display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px;">
+                        <button type="button" class="btn-secondary" style="padding: 8px 12px; font-size: 12px;" onclick="togglePlanMedidaForm(false)">Cancelar</button>
+                        <button type="button" id="btn-enviar-plan-medida" class="btn-primary" style="padding: 8px 14px; font-size: 12px;" onclick="enviarSolicitudPlanMedida()">Enviar caso al equipo</button>
+                    </div>
+                </div>
+            `;
+            window.updatePlanInteligenteTotal();
+            return;
+        }
+
+        const estadoLabels = {
+            activo: { text: 'Plan Activo', bg: 'rgba(74,222,128,0.16)', color: '#4ade80' },
+            pendiente_activacion: { text: 'Pendiente de activación', bg: 'rgba(251,191,36,0.18)', color: '#fde68a' },
+            pausado: { text: 'Plan Pausado', bg: 'rgba(248,113,113,0.18)', color: '#fca5a5' }
+        };
+        const st = estadoLabels[planActual.estadoPlan] || estadoLabels.activo;
+        const chips = (planActual.modulosContratadosDetalle && planActual.modulosContratadosDetalle.length > 0
+            ? planActual.modulosContratadosDetalle.map((m) => m.nombreCorto || m.nombre)
+            : (planActual.modulosContratados || [])
+        ).map((lbl) => `<span style="display:inline-flex; align-items:center; gap:5px; padding:4px 10px; border-radius:999px; font-size:11px; font-weight:600; background:rgba(2,186,156,0.16); border:1px solid rgba(2,186,156,0.35); color:#5eead4;"><i class="fas fa-check"></i> ${escapePlanHtml(lbl)}</span>`).join('');
+
+        container.innerHTML = `
+            <div style="display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 12px;">
+                <div>
+                    <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                        <h3 style="margin: 0; font-size: 16px; color: #fff;"><i class="fas fa-file-contract" style="color: #02ba9c; margin-right: 6px;"></i>${escapePlanHtml(planActual.planContratado || 'Mi Plan Contratado')}</h3>
+                        <span style="font-size: 11px; font-weight: 700; padding: 3px 10px; border-radius: 999px; background: ${st.bg}; color: ${st.color};">${st.text}</span>
+                    </div>
+                    <div style="font-size: 13px; color: #cbd5e1; margin-top: 6px;">
+                        Valor mensual: <strong style="color: #4ade80;">${formatClpPlan(planActual.montoMensualCLP)}</strong> · Día de pago: <strong>Día ${escapePlanHtml(planActual.diaCobro || '—')} de cada mes</strong> · Medio: <strong>${escapePlanHtml((datosPago && datosPago.metodo) || 'Transferencia bancaria')}</strong>
+                    </div>
+                    ${chips ? `<div style="display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px;">${chips}</div>` : ''}
+                </div>
+                <button type="button" class="btn-secondary" style="padding: 8px 12px; font-size: 12px;" onclick="togglePlanMedidaForm()">
+                    Solicitar servicio adicional
+                </button>
+            </div>
+
+            <div style="margin-top: 14px; padding: 12px 14px; border-radius: 8px; background: rgba(0,0,0,0.28); border: 1px solid rgba(255,255,255,0.08); display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
+                <div style="font-size: 12px; color: #cbd5e1; line-height: 1.55;">
+                    <strong style="color: #fff;">Datos para transferencia bancaria:</strong><br>
+                    ${escapePlanHtml(datosPago.titular)} · RUT ${escapePlanHtml(datosPago.rut)}<br>
+                    ${escapePlanHtml(datosPago.banco)} · ${escapePlanHtml(datosPago.tipoCuenta)} N° <strong>${escapePlanHtml(datosPago.numeroCuenta)}</strong> · Comprobantes a: <strong>${escapePlanHtml(datosPago.correoComprobante)}</strong>
+                </div>
+                <button type="button" id="btn-copiar-datos-transfer" class="btn-secondary" style="padding: 8px 14px; font-size: 12px;" onclick="copiarDatosTransferenciaPlan()">
+                    <i class="fas fa-copy"></i> Copiar datos
+                </button>
+            </div>
+
+            <div id="plan-medida-box" style="display: none; margin-top: 12px; padding-top: 12px; border-top: 1px solid rgba(255,255,255,0.1);">
+                <label style="font-size: 12px; color: #cbd5e1; display: block; margin-bottom: 6px;">Describe el servicio adicional o ajuste que necesitas:</label>
+                <textarea id="plan-medida-detalle" rows="3" class="form-input" placeholder="Ej. Necesito agregar Remuneraciones, Operación Renta o un trámite puntual..." style="width: 100%; padding: 10px; background: rgba(0,0,0,0.35); border: 1px solid rgba(255,255,255,0.15); border-radius: 8px; color: #fff;"></textarea>
+                <div style="display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px;">
+                    <button type="button" class="btn-secondary" style="padding: 8px 12px; font-size: 12px;" onclick="togglePlanMedidaForm(false)">Cancelar</button>
+                    <button type="button" id="btn-enviar-plan-medida" class="btn-primary" style="padding: 8px 14px; font-size: 12px;" onclick="enviarSolicitudPlanMedida()">Enviar al equipo</button>
+                </div>
+            </div>
+        `;
+    } catch (err) {
+        console.warn('No se pudo cargar Plan Inteligente:', err);
+    }
+};
+
+window.updatePlanInteligenteTotal = function() {
+    const totalEl = document.getElementById('plan-int-total');
+    if (!totalEl) return;
+    let total = 0;
+    document.querySelectorAll('.plan-int-mod-cb:checked').forEach((cb) => {
+        total += Number(cb.getAttribute('data-precio') || 0);
+    });
+    totalEl.textContent = `${formatClpPlan(total)} / mes`;
+};
+
+window.confirmarPlanInteligente = async function() {
+    const modulos = Array.from(document.querySelectorAll('.plan-int-mod-cb:checked')).map((cb) => cb.value);
+    const diaRadio = document.querySelector('input[name="plan-int-dia-cobro"]:checked');
+    const diaCobro = diaRadio ? Number(diaRadio.value) : null;
+    const politicasAceptadas = Boolean(document.getElementById('plan-int-aceptar-politicas')?.checked);
+
+    if (modulos.length === 0) {
+        alert('Selecciona al menos uno de los servicios sugeridos para armar tu Plan Inteligente.');
+        return;
+    }
+    if (!politicasAceptadas) {
+        alert('Debes marcar la casilla de aceptación de políticas y responsabilidades antes de confirmar.');
+        return;
+    }
+
+    const btn = document.getElementById('btn-confirmar-plan-inteligente');
+    if (btn) { btn.disabled = true; btn.textContent = 'Confirmando plan...'; }
+    try {
+        const token = await getClientAuthToken();
+        const res = await fetch('/api/cliente/plan-inteligente/seleccionar', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+            body: JSON.stringify({ modulos, diaCobro, politicasAceptadas })
+        });
+        const json = await res.json().catch(() => null);
+        if (!res.ok || !json || !json.success) {
+            alert((json && json.error) || 'No se pudo confirmar tu Plan Inteligente.');
+            return;
+        }
+        alert(json.message || 'Plan Inteligente confirmado. Revisa los datos de transferencia en tu portal.');
+        await window.loadClientPlanInteligente();
+    } catch (err) {
+        alert('Error de conexión al confirmar tu Plan Inteligente.');
+    } finally {
+        if (btn) { btn.disabled = false; btn.innerHTML = '<i class="fas fa-check-circle"></i> Confirmar mi Plan Inteligente'; }
+    }
+};
+
+window.togglePlanMedidaForm = function(force) {
+    const box = document.getElementById('plan-medida-box');
+    if (!box) return;
+    const show = typeof force === 'boolean' ? force : box.style.display === 'none';
+    box.style.display = show ? 'block' : 'none';
+};
+
+window.enviarSolicitudPlanMedida = async function() {
+    const detalleEl = document.getElementById('plan-medida-detalle');
+    const btn = document.getElementById('btn-enviar-plan-medida');
+    const detalle = (detalleEl && detalleEl.value || '').trim();
+    if (detalle.length < 10) {
+        alert('Cuéntanos brevemente qué servicios necesitas (mínimo 10 caracteres).');
+        return;
+    }
+    if (btn) { btn.disabled = true; btn.textContent = 'Enviando...'; }
+    try {
+        const token = await getClientAuthToken();
+        const res = await fetch('/api/cliente/plan-inteligente/solicitar-medida', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+            body: JSON.stringify({ detalle })
+        });
+        const json = await res.json().catch(() => null);
+        if (!res.ok || !json || !json.success) {
+            alert((json && json.error) || 'No se pudo enviar tu solicitud.');
+            return;
+        }
+        if (detalleEl) detalleEl.value = '';
+        window.togglePlanMedidaForm(false);
+        alert(json.message || 'Solicitud enviada al equipo de SV Contabilidades.');
+    } catch (err) {
+        alert('Error de conexión al enviar tu solicitud.');
+    } finally {
+        if (btn) { btn.disabled = false; btn.textContent = 'Enviar al equipo'; }
+    }
+};
+
+window.copiarDatosTransferenciaPlan = async function() {
+    const pago = window.clientPlanInteligenteState && window.clientPlanInteligenteState.datosPago;
+    if (!pago) return;
+    const text = [
+        `Titular: ${pago.titular}`,
+        `RUT: ${pago.rut}`,
+        `Banco: ${pago.banco}`,
+        `Tipo de cuenta: ${pago.tipoCuenta}`,
+        `N° de cuenta: ${pago.numeroCuenta}`,
+        `Correo comprobante: ${pago.correoComprobante}`
+    ].join('\n');
+    try {
+        await navigator.clipboard.writeText(text);
+        const btn = document.getElementById('btn-copiar-datos-transfer');
+        if (btn) {
+            btn.innerHTML = '<i class="fas fa-check"></i> Copiado';
+            setTimeout(() => { btn.innerHTML = '<i class="fas fa-copy"></i> Copiar datos'; }, 2000);
+        }
+    } catch (_) {
+        alert(text);
+    }
+};
+
 window.loadClientCarpetaChecklist = async function() {
+    const dashCard = document.getElementById('card-dash-carpeta');
+    const checklistCard = document.getElementById('card-client-carpeta-checklist');
     const dashBadge = document.getElementById('dash-carpeta-badge');
     const dashSummary = document.getElementById('dash-carpeta-resumen');
     const listEl = document.getElementById('client-carpeta-checklist-list');
@@ -2166,12 +2447,12 @@ window.loadClientCarpetaChecklist = async function() {
         const pendientes = Number(ck.pendientes) || 0;
         const completo = total > 0 && pendientes === 0 && enviados === 0;
 
-        if (dashBadge) {
-            if (completo) {
-                dashBadge.textContent = 'Al día';
-                dashBadge.style.background = 'rgba(74,222,128,0.18)';
-                dashBadge.style.color = '#4ade80';
-            } else if (pendientes === 0 && enviados > 0) {
+        // La carpeta tributaria es de habilitación inicial: una vez 100% confirmada, desaparece del Dashboard y de Documentos
+        if (dashCard) dashCard.style.display = completo ? 'none' : 'flex';
+        if (checklistCard) checklistCard.style.display = completo ? 'none' : 'flex';
+
+        if (dashBadge && !completo) {
+            if (pendientes === 0 && enviados > 0) {
                 dashBadge.textContent = 'En revisión';
                 dashBadge.style.background = 'rgba(96,165,250,0.18)';
                 dashBadge.style.color = '#93c5fd';
@@ -2182,12 +2463,12 @@ window.loadClientCarpetaChecklist = async function() {
             }
         }
         const summaryText = completo
-            ? `Carpeta completa (${confirmados} de ${total} confirmados por tu contador).`
+            ? `Habilitación inicial completa (${confirmados} de ${total} confirmados).`
             : `${confirmados} de ${total} confirmados · ${enviados} en revisión · ${pendientes} pendiente${pendientes === 1 ? '' : 's'}.`;
         if (dashSummary) dashSummary.textContent = summaryText;
         if (summaryEl) summaryEl.textContent = summaryText;
 
-        if (listEl && Array.isArray(ck.items)) {
+        if (listEl && !completo && Array.isArray(ck.items)) {
             listEl.replaceChildren();
             ck.items.forEach((item) => {
                 const row = document.createElement('div');

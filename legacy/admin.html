@@ -160,6 +160,31 @@
         }
         .close-modal:hover { color: #ffffff; }
 
+        /* --- SISTEMA DE PESTAÑAS REUTILIZABLE --- */
+        .sv-tabs-bar {
+            display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 18px;
+            padding: 6px; background: rgba(255, 255, 255, 0.03);
+            border: 1px solid var(--color-glass-border); border-radius: 10px;
+        }
+        .sv-tab-btn {
+            display: inline-flex; align-items: center; gap: 8px;
+            padding: 9px 14px; border-radius: 8px; border: 1px solid transparent;
+            background: transparent; color: #94a3b8; font-size: 13px; font-weight: 600;
+            cursor: pointer; transition: all 0.18s ease;
+        }
+        .sv-tab-btn:hover { color: #ffffff; background: rgba(255, 255, 255, 0.05); }
+        .sv-tab-btn.active {
+            color: #ffffff; background: rgba(2, 186, 156, 0.16);
+            border-color: rgba(2, 186, 156, 0.45);
+        }
+        .sv-tab-panel { display: none; }
+        .sv-tab-panel.active { display: block; }
+        .sv-module-chip {
+            display: inline-flex; align-items: center; gap: 6px;
+            padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 600;
+            background: rgba(2, 186, 156, 0.14); border: 1px solid rgba(2, 186, 156, 0.35); color: #5eead4;
+        }
+
         /* --- DIRECTORIO & DETALLE DEL CLIENTE (RESPONSIVE SIN OVERFLOW) --- */
         .dir-header {
             display: flex; justify-content: space-between; align-items: center;
@@ -1002,13 +1027,79 @@
 
                     <!-- Plan Contratado -->
                     <div style="margin-bottom: 40px;">
-                        <h3 style="margin: 0 0 15px 0; font-size: 18px; font-weight: 600;">Plan contratado</h3>
-                        <div style="background: rgba(255,255,255,0.03); border-radius: 8px; padding: 25px; display: flex; flex-wrap: wrap; gap: 15px; justify-content: space-between; align-items: center;">
-                            <div>
-                                <div id="detail-plan" style="color: white; font-size: 18px; font-weight: 600; margin-bottom: 5px;">No informado</div>
-                                <div style="color: #888; font-size: 14px;">Inicio: <span id="detail-fecha-inicio">No informado</span> · Día de cobro: <span id="detail-dia-cobro">No informado</span></div>
+                        <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 15px;">
+                            <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+                                <h3 style="margin: 0; font-size: 18px; font-weight: 600;">Plan contratado</h3>
+                                <span id="detail-plan-estado-badge" class="badge" style="background: rgba(148,163,184,0.18); color: #cbd5e1;">Sin plan</span>
                             </div>
-                            <div id="detail-monto" style="color: white; font-size: 24px; font-weight: 700;">No informado</div>
+                            <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                                <button type="button" id="btn-activar-plan-detalle" class="btn-primary" style="display: none; padding: 7px 14px; font-size: 12px;" onclick="activarPlanClienteDetalle()">
+                                    <i class="fas fa-check-circle"></i> Activar Plan
+                                </button>
+                                <button type="button" class="btn-secondary" style="padding: 7px 14px; font-size: 12px;" onclick="toggleEditPlanClienteDetalle()">
+                                    <i class="fas fa-sliders-h"></i> Editar Plan y Módulos
+                                </button>
+                            </div>
+                        </div>
+                        <div style="background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.07); border-radius: 10px; padding: 22px;">
+                            <div style="display: flex; flex-wrap: wrap; gap: 15px; justify-content: space-between; align-items: center;">
+                                <div>
+                                    <div id="detail-plan" style="color: white; font-size: 18px; font-weight: 600; margin-bottom: 6px;">No informado</div>
+                                    <div style="color: #94a3b8; font-size: 13px;">Inicio: <span id="detail-fecha-inicio">No informado</span> · Día de cobro: <span id="detail-dia-cobro">No informado</span></div>
+                                    <div id="detail-politicas-meta" style="color: #64748b; font-size: 12px; margin-top: 4px;"></div>
+                                </div>
+                                <div id="detail-monto" style="color: #4ade80; font-size: 24px; font-weight: 700;">No informado</div>
+                            </div>
+                            <div id="detail-modulos-chips" style="display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px;"></div>
+
+                            <div id="detail-plan-editor" style="display: none; margin-top: 18px; padding-top: 16px; border-top: 1px solid rgba(255,255,255,0.08);">
+                                <div style="font-size: 13px; font-weight: 600; color: #e2e8f0; margin-bottom: 10px;">Módulos habilitados para este cliente (aislado por RUT)</div>
+                                <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; margin-bottom: 14px;">
+                                    <label style="display: flex; align-items: center; gap: 8px; font-size: 13px; color: #cbd5e1; cursor: pointer;">
+                                        <input type="checkbox" class="detail-plan-mod-cb" value="f29_rcv"> RCV e Impuestos (F29)
+                                    </label>
+                                    <label style="display: flex; align-items: center; gap: 8px; font-size: 13px; color: #cbd5e1; cursor: pointer;">
+                                        <input type="checkbox" class="detail-plan-mod-cb" value="contabilidad_conciliacion"> Contabilidad y Conciliación
+                                    </label>
+                                    <label style="display: flex; align-items: center; gap: 8px; font-size: 13px; color: #cbd5e1; cursor: pointer;">
+                                        <input type="checkbox" class="detail-plan-mod-cb" value="remuneraciones"> Remuneraciones
+                                    </label>
+                                    <label style="display: flex; align-items: center; gap: 8px; font-size: 13px; color: #cbd5e1; cursor: pointer;">
+                                        <input type="checkbox" class="detail-plan-mod-cb" value="honorarios"> Honorarios (2ª Cat.)
+                                    </label>
+                                </div>
+                                <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px;">
+                                    <div>
+                                        <label style="font-size: 12px; color: #94a3b8; display: block; margin-bottom: 4px;">Estado del plan</label>
+                                        <select id="edit-detail-plan-estado" class="form-input" style="padding: 8px;">
+                                            <option value="activo">Activo</option>
+                                            <option value="pendiente_activacion">Pendiente de activación</option>
+                                            <option value="pausado">Pausado</option>
+                                            <option value="sin_plan">Sin plan</option>
+                                        </select>
+                                    </div>
+                                    <div>
+                                        <label style="font-size: 12px; color: #94a3b8; display: block; margin-bottom: 4px;">Monto mensual (CLP)</label>
+                                        <input type="number" id="edit-detail-plan-monto" class="form-input" style="padding: 8px;" min="0" step="10">
+                                    </div>
+                                    <div>
+                                        <label style="font-size: 12px; color: #94a3b8; display: block; margin-bottom: 4px;">Día de cobro</label>
+                                        <select id="edit-detail-plan-dia" class="form-input" style="padding: 8px;">
+                                            <option value="30">Día 30</option>
+                                            <option value="1">Día 1</option>
+                                            <option value="5">Día 5</option>
+                                        </select>
+                                    </div>
+                                    <div>
+                                        <label style="font-size: 12px; color: #94a3b8; display: block; margin-bottom: 4px;">Fecha inicio</label>
+                                        <input type="date" id="edit-detail-plan-inicio" class="form-input" style="padding: 8px;">
+                                    </div>
+                                </div>
+                                <div style="display: flex; gap: 10px; justify-content: flex-end; margin-top: 14px;">
+                                    <button type="button" class="btn-secondary" style="padding: 8px 14px; font-size: 12px;" onclick="toggleEditPlanClienteDetalle(false)">Cancelar</button>
+                                    <button type="button" class="btn-primary" style="padding: 8px 16px; font-size: 12px;" onclick="guardarPlanClienteDetalle()"><i class="fas fa-save"></i> Guardar Plan</button>
+                                </div>
+                            </div>
                         </div>
                     </div>
 
@@ -2535,17 +2626,114 @@
                 </div>
             </div>
 
-            <!-- VISTA: CONFIGURACIÓN -->
+            <!-- VISTA: CONFIGURACIÓN (ORGANIZADA EN PESTAÑAS) -->
             <div id="view-configuracion" class="module-view" style="display: none;">
-                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px;">
+                <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 16px;">
                     <div>
                         <h2 style="margin: 0; font-size: 24px; font-weight: 700;">Configuración de Plataforma</h2>
-                        <p style="margin: 5px 0 0 0; color: #888; font-size: 14px;">Administra indicadores económicos, parámetros legales y plan de cuentas.</p>
+                        <p style="margin: 5px 0 0 0; color: #94a3b8; font-size: 14px;">Administra tu catálogo de servicios, datos de transferencia, indicadores, parámetros legales, ejercicios y plan de cuentas.</p>
                     </div>
                 </div>
 
+                <div class="sv-tabs-bar" id="config-tabs-bar" role="tablist">
+                    <button type="button" class="sv-tab-btn active" data-cfg-tab="servicios" onclick="switchConfigTab('servicios')">
+                        <i class="fas fa-layer-group"></i> Planes, Servicios y Pagos
+                    </button>
+                    <button type="button" class="sv-tab-btn" data-cfg-tab="indicadores" onclick="switchConfigTab('indicadores')">
+                        <i class="fas fa-chart-line"></i> Indicadores (UF / UTM)
+                    </button>
+                    <button type="button" class="sv-tab-btn" data-cfg-tab="parametros" onclick="switchConfigTab('parametros')">
+                        <i class="fas fa-balance-scale"></i> Parámetros Legales
+                    </button>
+                    <button type="button" class="sv-tab-btn" data-cfg-tab="ejercicio" onclick="switchConfigTab('ejercicio')">
+                        <i class="fas fa-calendar-plus"></i> Apertura de Ejercicio
+                    </button>
+                    <button type="button" class="sv-tab-btn" data-cfg-tab="cuentas" onclick="switchConfigTab('cuentas')">
+                        <i class="fas fa-book"></i> Plan de Cuentas
+                    </button>
+                </div>
+
+                <!-- PESTAÑA 1: PLANES, SERVICIOS Y PAGOS -->
+                <div id="cfg-panel-servicios" class="sv-tab-panel active">
+                    <div class="module-card">
+                        <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; border-bottom: 1px solid rgba(255,255,255,0.1); padding-bottom: 12px;">
+                            <div>
+                                <h3 style="margin: 0;">Catálogo de Módulos Operativos (Plan Inteligente)</h3>
+                                <p style="margin: 4px 0 0 0; font-size: 12px; color: #94a3b8;">El portal cliente sugiere únicamente los módulos activos compatibles con el perfil del onboarding. Los precios y alcances no son negociables por el cliente.</p>
+                            </div>
+                            <button type="button" id="btn-save-config-servicios" class="btn-primary" style="padding: 9px 18px; font-size: 13px;" onclick="saveAdminConfigServicios()">
+                                <i class="fas fa-save"></i> Guardar Catálogo y Pagos
+                            </button>
+                        </div>
+
+                        <div id="cfg-servicios-list" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); gap: 14px; margin-top: 16px;">
+                            <p style="color: #94a3b8; font-size: 13px;">Cargando catálogo de servicios...</p>
+                        </div>
+                    </div>
+
+                    <div class="module-card" style="margin-top: 18px;">
+                        <h3 style="margin: 0 0 6px 0;">Datos de Transferencia Bancaria y Fechas de Pago</h3>
+                        <p style="margin: 0 0 14px 0; font-size: 12px; color: #94a3b8;">Se muestran automáticamente al cliente en su portal una vez que confirma su Plan Inteligente.</p>
+                        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px;">
+                            <div>
+                                <label style="font-size: 12px; color: #94a3b8; display: block; margin-bottom: 4px;">Titular</label>
+                                <input type="text" id="cfg-pago-titular" class="form-input" style="padding: 9px;">
+                            </div>
+                            <div>
+                                <label style="font-size: 12px; color: #94a3b8; display: block; margin-bottom: 4px;">RUT Titular</label>
+                                <input type="text" id="cfg-pago-rut" class="form-input" style="padding: 9px;">
+                            </div>
+                            <div>
+                                <label style="font-size: 12px; color: #94a3b8; display: block; margin-bottom: 4px;">Banco</label>
+                                <input type="text" id="cfg-pago-banco" class="form-input" style="padding: 9px;">
+                            </div>
+                            <div>
+                                <label style="font-size: 12px; color: #94a3b8; display: block; margin-bottom: 4px;">Tipo de cuenta</label>
+                                <input type="text" id="cfg-pago-tipo" class="form-input" style="padding: 9px;">
+                            </div>
+                            <div>
+                                <label style="font-size: 12px; color: #94a3b8; display: block; margin-bottom: 4px;">Número de cuenta</label>
+                                <input type="text" id="cfg-pago-numero" class="form-input" style="padding: 9px;">
+                            </div>
+                            <div>
+                                <label style="font-size: 12px; color: #94a3b8; display: block; margin-bottom: 4px;">Correo para comprobantes</label>
+                                <input type="email" id="cfg-pago-correo" class="form-input" style="padding: 9px;">
+                            </div>
+                        </div>
+                        <div style="margin-top: 14px; display: flex; flex-wrap: wrap; align-items: center; gap: 16px;">
+                            <span style="font-size: 13px; color: #cbd5e1; font-weight: 600;">Días de pago permitidos al cliente:</span>
+                            <label style="display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: #e2e8f0; cursor: pointer;">
+                                <input type="checkbox" class="cfg-dia-pago-cb" value="30" checked> Día 30
+                            </label>
+                            <label style="display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: #e2e8f0; cursor: pointer;">
+                                <input type="checkbox" class="cfg-dia-pago-cb" value="1" checked> Día 1
+                            </label>
+                            <label style="display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: #e2e8f0; cursor: pointer;">
+                                <input type="checkbox" class="cfg-dia-pago-cb" value="5" checked> Día 5
+                            </label>
+                        </div>
+                    </div>
+
+                    <div class="module-card" style="margin-top: 18px;">
+                        <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 10px;">
+                            <div>
+                                <h3 style="margin: 0;">Políticas y Responsabilidades del Servicio</h3>
+                                <p style="margin: 4px 0 0 0; font-size: 12px; color: #94a3b8;">El cliente debe aceptar explícitamente estas condiciones antes de confirmar su Plan Inteligente.</p>
+                            </div>
+                            <div style="display: flex; align-items: center; gap: 8px;">
+                                <label for="cfg-pol-dia-docs" style="font-size: 12px; color: #94a3b8;">Día límite entrega docs:</label>
+                                <input type="number" id="cfg-pol-dia-docs" class="form-input" min="1" max="28" value="5" style="width: 72px; padding: 6px 8px;">
+                            </div>
+                        </div>
+                        <textarea id="cfg-pol-texto" rows="6" class="form-input" style="width: 100%; padding: 12px; line-height: 1.5; resize: vertical;"></textarea>
+                        <div id="cfg-servicios-status" style="margin-top: 10px; font-size: 12px; color: #94a3b8;"></div>
+                    </div>
+                </div>
+
+                <!-- PESTAÑA 2: INDICADORES ECONÓMICOS -->
+                <div id="cfg-panel-indicadores" class="sv-tab-panel">
                 <!-- INDICADORES ECONÓMICOS (UF DIARIA / UTM MENSUAL + RESPALDO MANUAL) -->
-                <div class="module-card" style="margin-top: 10px;">
+                <div class="module-card">
                     <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; border-bottom: 1px solid rgba(255,255,255,0.1); padding-bottom: 10px;">
                         <div>
                             <h3 style="margin: 0;">Indicadores Económicos (UF / UTM)</h3>
@@ -2629,8 +2817,11 @@
                         </div>
                     </details>
                 </div>
+                </div>
 
-                <div class="module-card" style="margin-top: 20px;">
+                <!-- PESTAÑA 3: PARÁMETROS LEGALES -->
+                <div id="cfg-panel-parametros" class="sv-tab-panel">
+                <div class="module-card">
                     <h3 style="margin-top: 0; border-bottom: 1px solid rgba(255,255,255,0.1); padding-bottom: 10px;">Parámetros Legales (Remuneraciones)</h3>
                     <div style="display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-top: 15px; margin-bottom: 20px;">
                         <label for="config-anio" style="color: #aaa; font-size: 14px;">Año Comercial:</label>
@@ -2701,9 +2892,12 @@
                         </div>
                     </div>
                 </div>
+                </div>
 
+                <!-- PESTAÑA 4: APERTURA DE EJERCICIO -->
+                <div id="cfg-panel-ejercicio" class="sv-tab-panel">
                 <!-- SECCIÓN APERTURA DE EJERCICIO / AÑO TRIBUTARIO POR CLIENTE -->
-                <div class="module-card" id="card-apertura-ejercicio" style="margin-top: 24px;">
+                <div class="module-card" id="card-apertura-ejercicio">
                     <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; border-bottom: 1px solid rgba(255,255,255,0.1); padding-bottom: 10px;">
                         <div>
                             <h3 style="margin: 0;">Apertura de Año Comercial / Ejercicio Tributario</h3>
@@ -2810,9 +3004,12 @@
                         </table>
                     </div>
                 </div>
+                </div>
 
+                <!-- PESTAÑA 5: PLAN DE CUENTAS -->
+                <div id="cfg-panel-cuentas" class="sv-tab-panel">
                 <!-- SECCIÓN PLAN DE CUENTAS -->
-                <div class="module-card" style="margin-top: 30px;">
+                <div class="module-card">
                     <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid rgba(255,255,255,0.1); padding-bottom: 10px;">
                         <h3 style="margin: 0;">Plan de Cuentas (maestroCuentas)</h3>
                         <button class="btn-primary" onclick="abrirModalCuenta()" style="padding: 6px 12px; font-size: 13px;">+ Agregar Cuenta</button>
@@ -2836,6 +3033,7 @@
                             </tbody>
                         </table>
                     </div>
+                </div>
                 </div>
 
             </div>
@@ -3280,6 +3478,7 @@
                 if(typeof window.syncActiveTenantIntoView === 'function') window.syncActiveTenantIntoView(viewId);
             } else if (viewId === 'view-configuracion') {
                 document.getElementById('topbar-title').innerText = "Configuración del Sistema";
+                if (typeof loadAdminConfigServicios === 'function') loadAdminConfigServicios();
                 if (typeof loadAdminIndicadores === 'function') loadAdminIndicadores(false);
                 if (typeof loadParametrosLegales === 'function') loadParametrosLegales();
                 if (typeof loadEjerciciosAnualesAdmin === 'function') loadEjerciciosAnualesAdmin();
