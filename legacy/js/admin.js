@@ -1321,35 +1321,70 @@ async function loadReconciliationData() {
                 return;
             }
 
-            tbody.innerHTML = '';
+            tbody.replaceChildren();
             sinConciliar.forEach(mov => {
-                let matchHtml = '<span class="badge" style="background: transparent; border: 1px solid #555; color: #888;">Sin match</span>';
-                let actionsHtml = '-';
+                const tr = document.createElement('tr');
 
-                if (mov.posibleMatch && mov.posibleMatch.facturaId) {
-                    const factura = facturas.find(f => f.id === mov.posibleMatch.facturaId);
-                    if (factura) {
-                        const icon = mov.posibleMatch.confianza === 'alta' ? '🔥' : '🤔';
-                        const color = mov.posibleMatch.confianza === 'alta' ? '#4ade80' : '#ffc107';
-                        matchHtml = `<span class="badge" style="background: rgba(255,255,255,0.05); color: ${color}; border: 1px solid ${color};">
-                            ${icon} Match IA: ${factura.tipo || 'Fac'} N°${factura.folio || ''}
-                        </span>`;
-                        
-                        actionsHtml = `
-                            <button class="btn btn-sm btn-success" title="Confirmar" onclick="confirmMatch('${mov.id}', '${factura.id}', 'confirm')"><i class="fas fa-check"></i></button>
-                            <button class="btn btn-sm btn-danger" title="Rechazar" onclick="confirmMatch('${mov.id}', '${factura.id}', 'reject')"><i class="fas fa-times"></i></button>
-                        `;
-                    }
+                const tdFecha = document.createElement('td');
+                tdFecha.style.color = '#aaa';
+                tdFecha.textContent = mov.fecha || '-';
+                tr.appendChild(tdFecha);
+
+                const tdGlosa = document.createElement('td');
+                tdGlosa.style.cssText = 'color: white; font-weight: 500;';
+                tdGlosa.textContent = mov.glosaBanco || '-';
+                tr.appendChild(tdGlosa);
+
+                const tdMonto = document.createElement('td');
+                tdMonto.style.cssText = 'color: white; text-align: right; font-weight: 600;';
+                tdMonto.textContent = `$${Number(mov.monto).toLocaleString('es-CL')}`;
+                tr.appendChild(tdMonto);
+
+                const tdMatch = document.createElement('td');
+                const tdActions = document.createElement('td');
+                tdActions.style.textAlign = 'right';
+
+                const factura = mov.posibleMatch && mov.posibleMatch.facturaId
+                    ? facturas.find(f => f.id === mov.posibleMatch.facturaId)
+                    : null;
+
+                if (factura) {
+                    const icon = mov.posibleMatch.confianza === 'alta' ? '🔥' : '🤔';
+                    const color = mov.posibleMatch.confianza === 'alta' ? '#4ade80' : '#ffc107';
+                    const badge = document.createElement('span');
+                    badge.className = 'badge';
+                    badge.style.cssText = `background: rgba(255,255,255,0.05); color: ${color}; border: 1px solid ${color};`;
+                    badge.textContent = `${icon} Match IA: ${factura.tipo || 'Fac'} N°${factura.folio || ''}`;
+                    tdMatch.appendChild(badge);
+
+                    const btnConfirm = document.createElement('button');
+                    btnConfirm.type = 'button';
+                    btnConfirm.className = 'btn btn-sm btn-success';
+                    btnConfirm.title = 'Confirmar';
+                    btnConfirm.innerHTML = '<i class="fas fa-check"></i>';
+                    btnConfirm.addEventListener('click', () => confirmMatch(mov.id, factura.id, 'confirm'));
+
+                    const btnReject = document.createElement('button');
+                    btnReject.type = 'button';
+                    btnReject.className = 'btn btn-sm btn-danger';
+                    btnReject.title = 'Rechazar';
+                    btnReject.innerHTML = '<i class="fas fa-times"></i>';
+                    btnReject.addEventListener('click', () => confirmMatch(mov.id, factura.id, 'reject'));
+
+                    tdActions.appendChild(btnConfirm);
+                    tdActions.appendChild(document.createTextNode(' '));
+                    tdActions.appendChild(btnReject);
+                } else {
+                    const badge = document.createElement('span');
+                    badge.className = 'badge';
+                    badge.style.cssText = 'background: transparent; border: 1px solid #555; color: #888;';
+                    badge.textContent = 'Sin match';
+                    tdMatch.appendChild(badge);
+                    tdActions.textContent = '-';
                 }
 
-                const tr = document.createElement('tr');
-                tr.innerHTML = `
-                    <td style="color: #aaa;">${mov.fecha || '-'}</td>
-                    <td style="color: white; font-weight: 500;">${mov.glosaBanco || '-'}</td>
-                    <td style="color: white; text-align: right; font-weight: 600;">$${Number(mov.monto).toLocaleString('es-CL')}</td>
-                    <td>${matchHtml}</td>
-                    <td style="text-align: right;">${actionsHtml}</td>
-                `;
+                tr.appendChild(tdMatch);
+                tr.appendChild(tdActions);
                 tbody.appendChild(tr);
             });
         }
@@ -1413,21 +1448,38 @@ async function loadInvoicesData() {
                     tbody.innerHTML = '<tr><td colspan="4" style="text-align:center; padding: 20px; color: #888;">No hay registros.</td></tr>';
                     return;
                 }
-                tbody.innerHTML = '';
+                tbody.replaceChildren();
                 list.forEach(f => {
                     const tr = document.createElement('tr');
-                    const folioStr = f.folio || f.FOLIO || '-';
-                    const contraparteStr = f.nombre || f.razonSocial || f.RAZON_SOCIAL || f.razon_social || f.razon_social_contraparte || 'Desconocido';
+                    const folioStr = String(f.folio || f.FOLIO || '-');
+                    const contraparteStr = String(f.nombre || f.razonSocial || f.RAZON_SOCIAL || f.razon_social || f.razon_social_contraparte || 'Desconocido');
                     const totalNum = Number(f.total || f.TOTAL || f.monto_total || f.MONTO_TOTAL || 0);
-                    const estadoStr = f.ESTADO || f.estado || 'PENDIENTE';
+                    const estadoStr = String(f.ESTADO || f.estado || 'PENDIENTE');
                     const colorEstado = estadoStr === 'CONCILIADO' ? '#4ade80' : '#ffc107';
-                    
-                    tr.innerHTML = `
-                        <td style="color: white; font-weight: 500;">${folioStr}</td>
-                        <td style="color: white;">${contraparteStr}</td>
-                        <td style="color: white; text-align: right; font-weight: 600;">$${totalNum.toLocaleString('es-CL')}</td>
-                        <td><span class="badge" style="background: rgba(255,255,255,0.05); color: ${colorEstado}; border: 1px solid ${colorEstado};">${estadoStr}</span></td>
-                    `;
+
+                    const tdFolio = document.createElement('td');
+                    tdFolio.style.cssText = 'color: white; font-weight: 500;';
+                    tdFolio.textContent = folioStr;
+
+                    const tdContraparte = document.createElement('td');
+                    tdContraparte.style.color = 'white';
+                    tdContraparte.textContent = contraparteStr;
+
+                    const tdTotal = document.createElement('td');
+                    tdTotal.style.cssText = 'color: white; text-align: right; font-weight: 600;';
+                    tdTotal.textContent = `$${totalNum.toLocaleString('es-CL')}`;
+
+                    const tdEstado = document.createElement('td');
+                    const badge = document.createElement('span');
+                    badge.className = 'badge';
+                    badge.style.cssText = `background: rgba(255,255,255,0.05); color: ${colorEstado}; border: 1px solid ${colorEstado};`;
+                    badge.textContent = estadoStr;
+                    tdEstado.appendChild(badge);
+
+                    tr.appendChild(tdFolio);
+                    tr.appendChild(tdContraparte);
+                    tr.appendChild(tdTotal);
+                    tr.appendChild(tdEstado);
                     tbody.appendChild(tr);
                 });
             };
@@ -1463,30 +1515,49 @@ async function loadContabilidadData() {
                 return;
             }
 
-            tbody.innerHTML = '';
+            tbody.replaceChildren();
             procesados.forEach(m => {
                 const tr = document.createElement('tr');
-                
-                let clasificacionTexto = '';
-                if (m.conciliado && m.facturaConciliadaId) {
-                    clasificacionTexto = `<span style="color: #4ade80;">Cruce Factura (${m.facturaConciliadaId})</span>`;
-                } else if (m.clasificacionManual) {
-                    clasificacionTexto = `<span style="color: #c432f5;">Manual: ${m.clasificacionManual}</span>`;
-                }
-                
-                // Determinar si es Cargo (egreso) o Abono (ingreso)
-                // Usamos la regla básica o lo que diga el objeto
-                let esAbono = m.cargosAbonos === 'ABONO' || Number(m.monto) > 0;
-                let cargoStr = esAbono ? '-' : `$${Math.abs(Number(m.monto)).toLocaleString('es-CL')}`;
-                let abonoStr = esAbono ? `$${Math.abs(Number(m.monto)).toLocaleString('es-CL')}` : '-';
 
-                tr.innerHTML = `
-                    <td style="color: #aaa;">${m.fecha || '-'}</td>
-                    <td style="color: white; font-weight: 500;">${m.glosaBanco || '-'}</td>
-                    <td>${clasificacionTexto}</td>
-                    <td style="color: #ff6b6b; text-align: right;">${cargoStr}</td>
-                    <td style="color: #4ade80; text-align: right;">${abonoStr}</td>
-                `;
+                const tdFecha = document.createElement('td');
+                tdFecha.style.color = '#aaa';
+                tdFecha.textContent = m.fecha || '-';
+
+                const tdGlosa = document.createElement('td');
+                tdGlosa.style.cssText = 'color: white; font-weight: 500;';
+                tdGlosa.textContent = m.glosaBanco || '-';
+
+                const tdClasif = document.createElement('td');
+                if (m.conciliado && m.facturaConciliadaId) {
+                    const span = document.createElement('span');
+                    span.style.color = '#4ade80';
+                    span.textContent = `Cruce Factura (${m.facturaConciliadaId})`;
+                    tdClasif.appendChild(span);
+                } else if (m.clasificacionManual) {
+                    const span = document.createElement('span');
+                    span.style.color = '#c432f5';
+                    span.textContent = `Manual: ${m.clasificacionManual}`;
+                    tdClasif.appendChild(span);
+                }
+
+                // Determinar si es Cargo (egreso) o Abono (ingreso)
+                const esAbono = m.cargosAbonos === 'ABONO' || Number(m.monto) > 0;
+                const cargoStr = esAbono ? '-' : `$${Math.abs(Number(m.monto)).toLocaleString('es-CL')}`;
+                const abonoStr = esAbono ? `$${Math.abs(Number(m.monto)).toLocaleString('es-CL')}` : '-';
+
+                const tdCargo = document.createElement('td');
+                tdCargo.style.cssText = 'color: #ff6b6b; text-align: right;';
+                tdCargo.textContent = cargoStr;
+
+                const tdAbono = document.createElement('td');
+                tdAbono.style.cssText = 'color: #4ade80; text-align: right;';
+                tdAbono.textContent = abonoStr;
+
+                tr.appendChild(tdFecha);
+                tr.appendChild(tdGlosa);
+                tr.appendChild(tdClasif);
+                tr.appendChild(tdCargo);
+                tr.appendChild(tdAbono);
                 tbody.appendChild(tr);
             });
         } else {
@@ -1525,21 +1596,47 @@ async function loadClientWorkers(rutCliente) {
 
         // Update the badge count if there is one (we don't know the exact ID but maybe we can update the pill)
         
-        tbody.innerHTML = '';
+        tbody.replaceChildren();
         trabajadoresDelCliente.forEach(t => {
             const nombre = `${t.NOMBRES || ''} ${t.APELLIDO_PATERNO || ''}`.trim() || '-';
             const sueldo = t.SUELDO_BASE ? '$' + Number(t.SUELDO_BASE).toLocaleString('es-CL') : '-';
             const tr = document.createElement('tr');
-            tr.innerHTML = `
-                <td style="font-size:13px; font-weight: 600;">${t.id || '-'}</td>
-                <td style="font-weight:600;">${nombre}</td>
-                <td>${t.TIPO_CONTRATO || 'INDEFINIDO'}</td>
-                <td>${sueldo}</td>
-                <td><span class="badge" style="background: rgba(52, 152, 219, 0.15); color: #3498db; border: 1px solid rgba(52, 152, 219, 0.3);">${t.AFP || '-'} / ${t.SALUD || '-'}</span></td>
-                <td>
-                    <button class="btn btn-primary" style="background: rgba(255,255,255,0.05); color: #ccc; border: 1px solid rgba(255,255,255,0.1); padding: 4px 10px; font-size: 12px; border-radius: 6px;">Ver ficha</button>
-                </td>
-            `;
+
+            const tdId = document.createElement('td');
+            tdId.style.cssText = 'font-size:13px; font-weight: 600;';
+            tdId.textContent = t.id || '-';
+
+            const tdNombre = document.createElement('td');
+            tdNombre.style.fontWeight = '600';
+            tdNombre.textContent = nombre;
+
+            const tdContrato = document.createElement('td');
+            tdContrato.textContent = t.TIPO_CONTRATO || 'INDEFINIDO';
+
+            const tdSueldo = document.createElement('td');
+            tdSueldo.textContent = sueldo;
+
+            const tdPrev = document.createElement('td');
+            const badge = document.createElement('span');
+            badge.className = 'badge';
+            badge.style.cssText = 'background: rgba(52, 152, 219, 0.15); color: #3498db; border: 1px solid rgba(52, 152, 219, 0.3);';
+            badge.textContent = `${t.AFP || '-'} / ${t.SALUD || '-'}`;
+            tdPrev.appendChild(badge);
+
+            const tdAction = document.createElement('td');
+            const btnFicha = document.createElement('button');
+            btnFicha.type = 'button';
+            btnFicha.className = 'btn btn-primary';
+            btnFicha.style.cssText = 'background: rgba(255,255,255,0.05); color: #ccc; border: 1px solid rgba(255,255,255,0.1); padding: 4px 10px; font-size: 12px; border-radius: 6px;';
+            btnFicha.textContent = 'Ver ficha';
+            tdAction.appendChild(btnFicha);
+
+            tr.appendChild(tdId);
+            tr.appendChild(tdNombre);
+            tr.appendChild(tdContrato);
+            tr.appendChild(tdSueldo);
+            tr.appendChild(tdPrev);
+            tr.appendChild(tdAction);
             tbody.appendChild(tr);
         });
 

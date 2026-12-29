@@ -1,4 +1,4 @@
-/**
+﻿/**
  * @file cliente.js
  * @description Lógica del Portal Cliente (SV Contabilidades): resumen ejecutivo aislado por tenant,
  *              adaptación por régimen (`PRO_PYME_GENERAL` vs `SEGUNDA_CATEGORIA_HONORARIOS`),
@@ -48,7 +48,7 @@ window.getLoggedRut = function() {
     return localStorage.getItem('rutCliente') || '';
 };
 
-const GOOGLE_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbz6wInpopMFnEzAhN4QmamGUIxJOR2xJTYqz9OOMHXZiCkGJJU1c1aFLKuiPOAW_qjU/exec";
+// Webhook externo removido del frontend por seguridad; toda comunicacion pasa por /api en el backend.
 
 let dashboardDataCache = [];
 let currentDashboardTab = 'pendientes';
