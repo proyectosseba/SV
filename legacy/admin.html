@@ -3191,7 +3191,7 @@
             };
 
             try {
-                const res = await fetch('http://localhost:3000/api/admin/create-client', {
+                const res = await fetch('/api/admin/create-client', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify(payload)

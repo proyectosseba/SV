@@ -20,6 +20,7 @@ const PUBLIC_ROOT_FILES = new Map([
     ['/admin.html', 'admin.html'],
     ['/cliente.html', 'cliente.html'],
     ['/onboarding.html', 'onboarding.html'],
+    ['/privacidad.html', 'privacidad.html'],
     ['/style.css', 'style.CSS'],
     ['/honorariosdomain.js', 'honorariosDomain.js'],
     ['/taxparametersdomain.js', 'taxParametersDomain.js']

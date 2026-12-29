@@ -1314,6 +1314,9 @@ document.addEventListener('DOMContentLoaded', () => {
 
             const hasTaxProfile = Boolean(regimen !== 'No configurado' || registeredVat !== undefined || onboardingVat !== undefined);
             if (modalOnboarding) modalOnboarding.style.display = hasTaxProfile ? 'none' : 'flex';
+            if (typeof window.loadClientCarpetaChecklist === 'function') {
+                window.loadClientCarpetaChecklist();
+            }
         } catch (error) {
             console.error('Error al cargar el perfil tributario:', error);
             setText('dash-regimen', 'No disponible');
@@ -2116,6 +2119,135 @@ function formatClientDocumentError(data, httpStatus, fallback) {
     return safeClientError(serverMsg, fallback || 'No se pudo completar la operación documental.', httpStatus);
 }
 
+let selectedChecklistItemId = null;
+
+window.clearSelectedChecklistItem = function() {
+    selectedChecklistItemId = null;
+    const banner = document.getElementById('selected-checklist-item-banner');
+    if (banner) banner.style.display = 'none';
+};
+
+window.startChecklistItemUpload = function(itemId, itemLabel) {
+    if (window.clientIsReadOnly) {
+        alert('Tu cuenta está en estado Suspendido (solo lectura). No es posible subir nuevos documentos.');
+        return;
+    }
+    selectedChecklistItemId = itemId || null;
+    const categoriaEl = document.getElementById('client-doc-categoria');
+    if (categoriaEl) categoriaEl.value = 'carpeta_tributaria';
+    const banner = document.getElementById('selected-checklist-item-banner');
+    const bannerText = document.getElementById('selected-checklist-item-text');
+    if (banner && bannerText && itemLabel) {
+        bannerText.textContent = `Subiendo respaldo para: ${itemLabel}`;
+        banner.style.display = 'flex';
+    }
+    const fileInput = document.getElementById('client-doc-upload');
+    if (fileInput) fileInput.click();
+};
+
+window.loadClientCarpetaChecklist = async function() {
+    const dashBadge = document.getElementById('dash-carpeta-badge');
+    const dashSummary = document.getElementById('dash-carpeta-resumen');
+    const listEl = document.getElementById('client-carpeta-checklist-list');
+    const summaryEl = document.getElementById('client-carpeta-checklist-summary');
+    try {
+        const token = await getClientAuthToken();
+        const response = await fetch('/api/cliente/carpeta-checklist', {
+            headers: { 'Authorization': `Bearer ${token}` }
+        });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok || !data.success || !data.checklist) {
+            throw new Error(data.error || 'No se pudo cargar el checklist.');
+        }
+        const ck = data.checklist;
+        const total = Number(ck.total) || (Array.isArray(ck.items) ? ck.items.length : 0);
+        const confirmados = Number(ck.confirmados) || 0;
+        const enviados = Number(ck.enviados) || 0;
+        const pendientes = Number(ck.pendientes) || 0;
+        const completo = total > 0 && pendientes === 0 && enviados === 0;
+
+        if (dashBadge) {
+            if (completo) {
+                dashBadge.textContent = 'Al día';
+                dashBadge.style.background = 'rgba(74,222,128,0.18)';
+                dashBadge.style.color = '#4ade80';
+            } else if (pendientes === 0 && enviados > 0) {
+                dashBadge.textContent = 'En revisión';
+                dashBadge.style.background = 'rgba(96,165,250,0.18)';
+                dashBadge.style.color = '#93c5fd';
+            } else {
+                dashBadge.textContent = `${pendientes} pendiente${pendientes === 1 ? '' : 's'}`;
+                dashBadge.style.background = 'rgba(251,191,36,0.18)';
+                dashBadge.style.color = '#fde68a';
+            }
+        }
+        const summaryText = completo
+            ? `Carpeta completa (${confirmados} de ${total} confirmados por tu contador).`
+            : `${confirmados} de ${total} confirmados · ${enviados} en revisión · ${pendientes} pendiente${pendientes === 1 ? '' : 's'}.`;
+        if (dashSummary) dashSummary.textContent = summaryText;
+        if (summaryEl) summaryEl.textContent = summaryText;
+
+        if (listEl && Array.isArray(ck.items)) {
+            listEl.replaceChildren();
+            ck.items.forEach((item) => {
+                const row = document.createElement('div');
+                row.style.cssText = 'display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; padding:12px 14px; border-radius:10px; background:rgba(255,255,255,0.03); border:1px solid rgba(255,255,255,0.08);';
+
+                const left = document.createElement('div');
+                left.style.cssText = 'display:flex; flex-direction:column; gap:3px; min-width:0; flex:1;';
+                const title = document.createElement('strong');
+                title.style.cssText = 'font-size:14px; color:#f8fafc;';
+                title.textContent = item.label || item.id;
+                left.appendChild(title);
+
+                const sub = document.createElement('span');
+                sub.style.cssText = 'font-size:12px; color:#94a3b8;';
+                sub.textContent = item.nota || item.descripcion || 'Documento requerido para habilitación.';
+                left.appendChild(sub);
+                row.appendChild(left);
+
+                const right = document.createElement('div');
+                right.style.cssText = 'display:flex; align-items:center; gap:8px; flex-wrap:wrap;';
+
+                const badge = document.createElement('span');
+                const estado = String(item.estado || 'pendiente').toLowerCase();
+                badge.style.cssText = 'font-size:11px; font-weight:700; padding:4px 10px; border-radius:999px;';
+                if (estado === 'confirmado') {
+                    badge.textContent = '✓ Confirmado';
+                    badge.style.background = 'rgba(74,222,128,0.18)';
+                    badge.style.color = '#4ade80';
+                } else if (estado === 'enviado') {
+                    badge.textContent = 'En revisión';
+                    badge.style.background = 'rgba(96,165,250,0.18)';
+                    badge.style.color = '#93c5fd';
+                } else {
+                    badge.textContent = 'Pendiente';
+                    badge.style.background = 'rgba(251,191,36,0.18)';
+                    badge.style.color = '#fde68a';
+                }
+                right.appendChild(badge);
+
+                if (estado !== 'confirmado' && !window.clientIsReadOnly) {
+                    const uploadBtn = document.createElement('button');
+                    uploadBtn.type = 'button';
+                    uploadBtn.className = 'btn-primary';
+                    uploadBtn.style.cssText = 'padding:6px 12px; font-size:12px;';
+                    uploadBtn.textContent = estado === 'enviado' ? 'Reemplazar' : 'Subir';
+                    uploadBtn.addEventListener('click', () => window.startChecklistItemUpload(item.id, item.label || item.id));
+                    right.appendChild(uploadBtn);
+                }
+                row.appendChild(right);
+                listEl.appendChild(row);
+            });
+        }
+    } catch (err) {
+        if (dashBadge) dashBadge.textContent = 'Sin datos';
+        if (dashSummary) dashSummary.textContent = 'Abre Documentos para revisar tu carpeta tributaria.';
+        if (summaryEl) summaryEl.textContent = 'No se pudo cargar el checklist en este momento.';
+        if (listEl) listEl.innerHTML = '<div style="color:#94a3b8; font-size:13px;">No se pudo cargar el checklist. Intenta actualizar.</div>';
+    }
+};
+
 window.uploadClientDocument = async function() {
     if (window.clientIsReadOnly) {
         alert('Tu cuenta está en estado Suspendido (solo lectura). No es posible subir nuevos documentos.');
@@ -2129,7 +2261,7 @@ window.uploadClientDocument = async function() {
     const categoriaEl = document.getElementById('client-doc-categoria');
     const categoria = categoriaEl ? String(categoriaEl.value || 'documentos').trim() : 'documentos';
 
-    const fingerprint = `${categoria}::${currentFileToUpload.name}::${currentFileToUpload.size}::${currentFileToUpload.lastModified}`;
+    const fingerprint = `${categoria}::${selectedChecklistItemId || ''}::${currentFileToUpload.name}::${currentFileToUpload.size}::${currentFileToUpload.lastModified}`;
     if (!pendingClientUploadAttemptKey || pendingClientUploadFingerprint !== fingerprint) {
         pendingClientUploadAttemptKey = createClientUploadIdempotencyKey();
         pendingClientUploadFingerprint = fingerprint;
@@ -2154,6 +2286,7 @@ window.uploadClientDocument = async function() {
                 filename: currentFileToUpload.name,
                 mimeType: currentFileToUpload.type,
                 categoria,
+                ...(selectedChecklistItemId ? { checklistItemId: selectedChecklistItemId } : {}),
                 idempotencyKey: pendingClientUploadAttemptKey
             })
         });
@@ -2162,17 +2295,21 @@ window.uploadClientDocument = async function() {
         if (response.ok && result.success) {
             pendingClientUploadAttemptKey = null;
             pendingClientUploadFingerprint = '';
+            window.clearSelectedChecklistItem();
             alert(result.posibleDuplicado
                 ? "⚠️ Documento subido. Detectamos un archivo similar cargado previamente; el contador lo revisará evitando duplicidades."
                 : "✅ Documento subido con éxito y enviado al contador.");
             currentFileToUpload = null;
             fileInput.value = '';
             if (categoriaEl) categoriaEl.value = 'documentos';
-            display.innerText = "Ningún archivo seleccionado (Max 10MB)";
+            display.innerText = "Ningún archivo seleccionado (PDF, foto o Excel · Máx 10 MB)";
             btn.style.display = 'none';
 
             if (typeof loadMisDocumentos === 'function') {
                 loadMisDocumentos();
+            }
+            if (typeof window.loadClientCarpetaChecklist === 'function') {
+                window.loadClientCarpetaChecklist();
             }
             return;
         }
@@ -2203,6 +2340,9 @@ window.uploadClientDocument = async function() {
 };
 
 window.loadMisDocumentos = async function() {
+    if (typeof window.loadClientCarpetaChecklist === 'function') {
+        window.loadClientCarpetaChecklist();
+    }
     const tbody = document.getElementById('mis-documentos-body');
     if (!tbody) return;
     

@@ -306,10 +306,15 @@
         }
 
         /* ========== RESPONSIVE MÓVIL ========== */
+        #client-doc-categoria option {
+            background: var(--color-sidebar);
+            color: #ffffff;
+        }
+
         @media (max-width: 991px) {
-            /* Eliminar scroll horizontal de raíz */
+            /* Eliminar scroll horizontal de raíz y permitir scroll vertical natural en móvil */
             html { overflow-x: hidden; }
-            body { overflow-x: hidden !important; display: block !important; width: 100vw !important; max-width: 100vw !important; }
+            body { height: auto !important; min-height: 100vh; overflow-y: auto !important; overflow-x: hidden !important; display: block !important; width: 100vw !important; max-width: 100vw !important; }
             #app-content { display: flex !important; flex-direction: column !important; width: 100% !important; max-width: 100vw !important; overflow-x: hidden !important; }
             .main-wrapper { width: 100% !important; min-width: 0 !important; max-width: 100vw !important; overflow-x: hidden !important; }
             .content-area { padding: 20px 15px; overflow-x: hidden !important; width: 100% !important; box-sizing: border-box !important; }
@@ -373,6 +378,7 @@
 
             /* Copilot */
             .copilot-trigger { bottom: 15px; right: 10px; padding: 8px 14px; font-size: 12px; border-radius: 40px; }
+            #sv-copilot-container { width: calc(100vw - 24px) !important; right: 12px !important; bottom: 70px !important; }
 
             /* Modal */
             .modal-content { padding: 20px 15px; margin: 10px; border-radius: 12px; max-width: 95vw; }
@@ -467,6 +473,9 @@
                 <i class="fas fa-chart-bar menu-icon"></i> <span class="menu-text">Reportes</span>
             </a>
         </nav>
+        <div style="padding: 12px 16px; border-top: 1px solid var(--color-glass-border); font-size: 11px; text-align: center;">
+            <a href="/privacidad" target="_blank" rel="noopener noreferrer" style="color: var(--color-text-muted); text-decoration: none;">Privacidad y Términos</a>
+        </div>
     </aside>
 
     <!-- Contenido Principal -->
@@ -502,6 +511,22 @@
                 <div class="header-banner" style="background: rgba(156,2,186,0.1); border: 1px solid rgba(156,2,186,0.3); margin-bottom: 20px; border-radius: 12px; padding: 25px;">
                     <h2 style="margin: 0; font-size: 28px;">Resumen Global Operativo</h2>
                     <p style="margin: 5px 0 0 0; color: #fff; opacity: 0.9; font-size: 15px;">Bienvenido/a a tu panel de control centralizado.</p>
+                </div>
+
+                <!-- Acceso rápido y semáforo de Carpeta Tributaria -->
+                <div class="module-card" id="card-dash-carpeta" style="margin-bottom: 20px; padding: 18px 20px; border-color: rgba(156,2,186,0.35); background: rgba(156,2,186,0.07);">
+                    <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px;">
+                        <div>
+                            <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                                <h3 style="margin: 0; font-size: 16px; color: #fff;"><i class="fas fa-folder-open" style="color: #d870f0; margin-right: 6px;"></i>Carpeta Tributaria</h3>
+                                <span id="dash-carpeta-badge" style="font-size: 11px; font-weight: 700; padding: 3px 10px; border-radius: 999px; background: rgba(251,191,36,0.16); color: #fde68a;">Verificando...</span>
+                            </div>
+                            <p id="dash-carpeta-resumen" style="margin: 6px 0 0 0; font-size: 13px; color: #cbd5e1;">Revisando documentos de habilitación...</p>
+                        </div>
+                        <button type="button" class="btn-primary" style="padding: 10px 18px; font-size: 13px;" onclick="document.querySelector('[data-view=\'view-documentos\']').click()">
+                            <i class="fas fa-cloud-upload-alt" style="margin-right: 6px;"></i>Subir documentos
+                        </button>
+                    </div>
                 </div>
 
                 <div class="module-card" id="card-perfil-tributario" style="margin-bottom: 20px; background: rgba(156,2,186,0.05); border-color: rgba(156,2,186,0.2);">
@@ -1036,12 +1061,29 @@
                     <p style="margin: 5px 0 0 0; color: #fff; opacity: 0.9; font-size: 15px;">Sube tus boletas, facturas o comprobantes aquí para que el contador los revise.</p>
                 </div>
 
-                <div class="module-card">
+                <div class="module-card" id="card-client-carpeta-checklist">
+                    <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
+                        <div>
+                            <h3 style="margin: 0; font-size: 18px;">Checklist de Carpeta Tributaria</h3>
+                            <p id="client-carpeta-checklist-summary" style="margin: 4px 0 0 0; font-size: 13px; color: #94a3b8;">Cargando estado de habilitación...</p>
+                        </div>
+                        <button type="button" class="btn-secondary" style="font-size: 12px;" onclick="loadClientCarpetaChecklist()"><i class="fas fa-sync"></i> Actualizar</button>
+                    </div>
+                    <div id="client-carpeta-checklist-list" style="display: flex; flex-direction: column; gap: 10px;">
+                        <div style="color: #94a3b8; font-size: 13px;">Cargando checklist...</div>
+                    </div>
+                </div>
+
+                <div class="module-card" id="card-upload-doc">
                     <h3 style="margin-top: 0;">Subir Nuevo Documento</h3>
-                    <div style="background: rgba(255,255,255,0.02); border: 1px dashed rgba(255,255,255,0.2); border-radius: 12px; padding: 30px; text-align: center;">
+                    <div id="selected-checklist-item-banner" style="display: none; background: rgba(156,2,186,0.14); border: 1px solid rgba(156,2,186,0.4); border-radius: 8px; padding: 10px 14px; font-size: 13px; color: #f3e8ff; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;">
+                        <span id="selected-checklist-item-text"></span>
+                        <button type="button" class="btn-secondary" style="padding: 4px 10px; font-size: 12px;" onclick="clearSelectedChecklistItem()">Quitar vínculo</button>
+                    </div>
+                    <div style="background: rgba(255,255,255,0.02); border: 1px dashed rgba(255,255,255,0.2); border-radius: 12px; padding: 24px 16px; text-align: center;">
                         <div style="max-width: 320px; margin: 0 auto 15px auto; text-align: left;">
                             <label for="client-doc-categoria" style="display: block; margin-bottom: 6px; font-size: 13px; color: #aaa;">Categoría del Documento</label>
-                            <select id="client-doc-categoria" class="form-input" style="width: 100%; padding: 8px 10px; border-radius: 8px; background: rgba(255,255,255,0.06); color: #fff; border: 1px solid rgba(255,255,255,0.15);">
+                            <select id="client-doc-categoria" class="form-input" style="width: 100%; padding: 10px; border-radius: 8px; background: #1a1a24; color: #fff; border: 1px solid rgba(255,255,255,0.15);">
                                 <option value="documentos">Documentos Generales</option>
                                 <option value="compras">Compras</option>
                                 <option value="ventas">Ventas</option>
@@ -1054,15 +1096,15 @@
                                 <option value="comprobantes">Comprobantes</option>
                             </select>
                         </div>
-                        <input type="file" id="client-doc-upload" accept=".pdf,.png,.jpg,.jpeg,.csv,.xlsx" style="display: none;" onchange="handleFileSelect(event)">
-                        <button id="btn-select-client-doc" onclick="document.getElementById('client-doc-upload').click()" class="btn-primary" style="padding: 10px 20px; font-size: 16px;">
-                            <i class="fas fa-cloud-upload-alt"></i> Seleccionar Archivo
+                        <input type="file" id="client-doc-upload" accept=".pdf,image/*,.csv,.xlsx" style="display: none;" onchange="handleFileSelect(event)">
+                        <button id="btn-select-client-doc" onclick="document.getElementById('client-doc-upload').click()" class="btn-primary" style="padding: 12px 22px; font-size: 15px;">
+                            <i class="fas fa-cloud-upload-alt"></i> Seleccionar PDF o Foto
                         </button>
-                        <p id="file-name-display" style="margin-top: 15px; color: #aaa; font-size: 14px;">Ningún archivo seleccionado (Max 10MB)</p>
+                        <p id="file-name-display" style="margin-top: 15px; color: #aaa; font-size: 13px;">Ningún archivo seleccionado (PDF, foto o Excel · Máx 10 MB)</p>
                         
-                        <div style="margin-top: 20px;">
-                            <button id="btn-upload-doc" class="btn-secondary" style="display: none; padding: 10px 20px;" onclick="uploadClientDocument()">
-                                Subir Archivo
+                        <div style="margin-top: 16px;">
+                            <button id="btn-upload-doc" class="btn-primary" style="display: none; padding: 12px 24px;" onclick="uploadClientDocument()">
+                                Confirmar y Subir Archivo
                             </button>
                         </div>
                     </div>

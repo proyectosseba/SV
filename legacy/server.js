@@ -244,9 +244,12 @@ mcpServer.mountMcpRoutes(app, {
     env: process.env
 });
 
-// Ruta limpia /onboarding (sin tocar la lista blanca ni la CSP de httpSecurity.js)
+// Rutas limpias /onboarding y /privacidad (sin tocar la lista blanca ni la CSP de httpSecurity.js)
 app.get('/onboarding', (req, res) => {
     return res.sendFile(path.join(__dirname, 'onboarding.html'), { dotfiles: 'deny' });
+});
+app.get('/privacidad', (req, res) => {
+    return res.sendFile(path.join(__dirname, 'privacidad.html'), { dotfiles: 'deny' });
 });
 
 // Lista blanca estricta de activos estáticos públicos (sin express.static(__dirname) ni dotfiles)
@@ -761,6 +764,7 @@ function isAllowedClientApiRequest(req) {
 
     if ([
         '/api/cliente/perfil',
+        '/api/cliente/carpeta-checklist',
         '/api/cliente/guardar-trabajador',
         '/api/cliente/guardar-variables',
         '/api/cliente/trabajadores',
@@ -1160,6 +1164,32 @@ app.post('/api/mobile/assistant/chat', mobileAssistantRateLimiter.middleware, as
             code: 'ASSISTANT_UPSTREAM_ERROR',
             error: 'No se pudo obtener respuesta del asistente remoto en este momento.'
         });
+    }
+});
+
+// GET /api/cliente/carpeta-checklist — obtiene el checklist de habilitación del cliente autenticado
+app.get('/api/cliente/carpeta-checklist', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const activeDb = getActiveDb();
+    if (!activeDb) {
+        return res.status(503).json({ success: false, code: 'DB_UNAVAILABLE', error: 'Base de datos no disponible.' });
+    }
+    const clientId = req.clientId || (req.authUser && req.authUser.clientId);
+    if (!clientId) {
+        return res.status(403).json({ success: false, code: 'CLIENT_NOT_FOUND', error: 'No se encontró tu ficha de empresa.' });
+    }
+    try {
+        const docsSnap = await activeDb.collection(`clientes/${clientId}/documentos`).get();
+        const uploadedDocs = docsSnap.docs.map((d) => ({ id: d.id, ...(d.data() || {}) }));
+        const checklist = await carpetaChecklist.loadClientChecklist(activeDb, clientId, uploadedDocs);
+        return res.json({
+            success: true,
+            clienteId: clientId,
+            checklist
+        });
+    } catch (error) {
+        console.error('Error consultando checklist cliente:', errorSanitizer.sanitizeForLog(error));
+        return res.status(500).json({ success: false, error: 'No se pudo cargar el checklist de carpeta tributaria.' });
     }
 });
 

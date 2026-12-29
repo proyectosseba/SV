@@ -19,7 +19,8 @@
 
         body {
             margin: 0;
-            padding: 0;
+            padding: 24px 16px;
+            box-sizing: border-box;
             background-color: var(--color-bg);
             color: var(--color-text);
             font-family: 'Inter', sans-serif;
@@ -34,13 +35,62 @@
 
         .login-container {
             background: var(--color-surface);
-            padding: 50px 40px;
+            padding: 44px 36px;
             border-radius: 16px;
             border: 1px solid rgba(255, 255, 255, 0.05);
             width: 100%;
-            max-width: 400px;
+            max-width: 410px;
+            box-sizing: border-box;
             box-shadow: 0 20px 40px rgba(0,0,0,0.5);
             text-align: center;
+        }
+
+        .forgot-password-btn {
+            background: none;
+            border: 0;
+            color: var(--color-text-muted);
+            font-size: 12px;
+            cursor: pointer;
+            margin-top: 12px;
+            text-decoration: underline;
+        }
+
+        .forgot-password-btn:hover {
+            color: #e9b8f5;
+        }
+
+        .info-message {
+            color: #4ade80;
+            font-size: 13px;
+            margin-top: 12px;
+            display: none;
+        }
+
+        .login-footer-links {
+            margin-top: 22px;
+            padding-top: 16px;
+            border-top: 1px solid rgba(255, 255, 255, 0.08);
+            display: flex;
+            justify-content: center;
+            flex-wrap: wrap;
+            gap: 14px;
+            font-size: 12px;
+        }
+
+        .login-footer-links a {
+            color: var(--color-text-muted);
+            text-decoration: none;
+        }
+
+        .login-footer-links a:hover {
+            color: #ffffff;
+            text-decoration: underline;
+        }
+
+        @media (max-width: 480px) {
+            .login-container {
+                padding: 32px 22px;
+            }
         }
 
         .logo-container h1 {
@@ -229,6 +279,7 @@
             </div>
 
             <button type="submit" id="login-btn" class="btn-login">Ingresar</button>
+            <button type="button" id="forgot-password-btn" class="forgot-password-btn">¿Olvidaste tu contraseña?</button>
         </form>
         <button type="button" class="registration-toggle" id="registration-toggle">
             ¿Eres nuevo? Registra tu empresa
@@ -287,7 +338,12 @@
             <button type="button" class="registration-back" id="registration-back">Volver a iniciar sesión</button>
             <div id="registration-error" class="error-message" role="alert" aria-live="polite"></div>
         </section>
+        <div id="login-info" class="info-message" role="status" aria-live="polite"></div>
         <div id="login-error" class="error-message" role="alert"></div>
+        <div class="login-footer-links">
+            <a href="/">Volver al inicio</a>
+            <a href="/privacidad">Privacidad y Términos</a>
+        </div>
     </div>
 
     <!-- Error sanitizer & Firebase SDK Compat -->
@@ -313,6 +369,8 @@
         const registerPasswordConfirmInput = document.getElementById('register-password-confirm');
         const loginForm = document.getElementById('client-login-form');
         const loginButton = document.getElementById('login-btn');
+        const forgotPasswordButton = document.getElementById('forgot-password-btn');
+        const infoDiv = document.getElementById('login-info');
         const errorDiv = document.getElementById('login-error');
         const registrationToggle = document.getElementById('registration-toggle');
         const registrationPanel = document.getElementById('registration-panel');
@@ -338,8 +396,15 @@
         }
 
         function showError(err, fallback) {
+            infoDiv.style.display = 'none';
             errorDiv.textContent = sanitizeLoginError(err, fallback);
             errorDiv.style.display = 'block';
+        }
+
+        function showInfo(message) {
+            errorDiv.style.display = 'none';
+            infoDiv.textContent = message;
+            infoDiv.style.display = 'block';
         }
 
         function setGoogleRegistrationMode(user) {
@@ -518,11 +583,31 @@
         googleButton.addEventListener('click', () => handleGoogleAuth(false));
         googleRegisterButton.addEventListener('click', () => handleGoogleAuth(true));
 
+        forgotPasswordButton.addEventListener('click', async () => {
+            const emailInput = document.getElementById('login-email');
+            const email = emailInput.value.trim();
+            if (!email) {
+                showError('Ingresa primero tu correo electrónico arriba y luego vuelve a presionar "¿Olvidaste tu contraseña?".');
+                emailInput.focus();
+                return;
+            }
+            forgotPasswordButton.disabled = true;
+            try {
+                await auth.sendPasswordResetEmail(email);
+                showInfo('Si el correo está registrado, te enviamos un enlace para restablecer tu contraseña. Revisa también Spam.');
+            } catch (error) {
+                showError(error, 'No se pudo enviar el correo de recuperación. Verifica el correo ingresado.');
+            } finally {
+                forgotPasswordButton.disabled = false;
+            }
+        });
+
         loginForm.addEventListener('submit', async (e) => {
             e.preventDefault();
             authAction = 'password';
             loginButton.disabled = true;
             loginButton.innerText = 'Verificando...';
+            infoDiv.style.display = 'none';
             errorDiv.style.display = 'none';
             try {
                 const result = await auth.signInWithEmailAndPassword(

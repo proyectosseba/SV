@@ -3184,41 +3184,6 @@ function formatearFecha(fechaStr) {
     }
 }
 
-async function loadAdminRemuneraciones() {
-    const tbody = document.getElementById('table-admin-rem-body');
-    if (!tbody) return;
-
-    tbody.innerHTML = `<tr><td colspan="7" style="text-align:center; padding: 20px;">⏳ Obteniendo variables de los clientes...</td></tr>`;
-
-    try {
-        const response = await fetch('http://localhost:3000/api/get-variables');
-        const result = await response.json();
-
-        if (!result.success || !result.data || result.data.length === 0) {
-            tbody.innerHTML = `<tr><td colspan="7" style="text-align:center; padding: 20px; color: #ffc107;">No hay variables recibidas este mes.</td></tr>`;
-            return;
-        }
-
-        tbody.innerHTML = '';
-        result.data.reverse().forEach(row => {
-            const tr = document.createElement('tr');
-            tr.innerHTML = `
-                <td>${escapeDocHtml(row.RUT_EMPRESA || '-')}</td>
-                <td>${escapeDocHtml(row.RUT_TRABAJADOR || '-')}</td>
-                <td><span class="badge badge-warning">${escapeDocHtml(formatMesAnoExport(row['MES_AÑO'] || row.MES_AÑO))}</span></td>
-                <td>${escapeDocHtml(row.DIAS_AUSENTES || '0')}</td>
-                <td>${escapeDocHtml(row.HORAS_EXTRAS || '0')}</td>
-                <td>${new Intl.NumberFormat('es-CL', { style: 'currency', currency: 'CLP' }).format(Number(row.BONOS) || 0)}</td>
-                <td>${new Intl.NumberFormat('es-CL', { style: 'currency', currency: 'CLP' }).format(Number(row.ANTICIPOS) || 0)}</td>
-            `;
-            tbody.appendChild(tr);
-        });
-
-    } catch (error) {
-        console.error(error);
-        tbody.innerHTML = `<tr><td colspan="7" style="text-align:center; padding: 20px; color: #ff6b6b;">Error de conexión con el servidor.</td></tr>`;
-    }
-}
 
 // ==========================================
 // MÓDULO REMUNERACIONES - FLUJO COMPLETO
@@ -3977,7 +3942,7 @@ function formatMesAnoExport(val) {
 
 async function fetchLiquidaciones() {
     try {
-        const response = await fetch('http://localhost:3000/api/get-liquidaciones');
+        const response = await fetch(`${API_BASE_URL}/get-liquidaciones`);
         const result = await response.json();
         if (result.success && result.data && result.data.length > 0) {
             return result.data;
@@ -4397,7 +4362,7 @@ async function processMotorCentral() {
             rowIndexes: window.facturasDTE.map(f => f._rowIndex).filter(i => i)
         };
 
-        const response = await fetch('http://localhost:3000/api/procesar-facturas', {
+        const response = await fetch(`${API_BASE_URL}/procesar-facturas`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', ...await adminAuthHeaders() },
             body: JSON.stringify(payload)

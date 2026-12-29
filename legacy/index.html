@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="es">
 
 <head>
     <meta charset="UTF-8">
@@ -36,7 +36,7 @@
                         <button class="nav-link" id="herramientas-tab" data-bs-toggle="tab" data-bs-target="#herramientas" type="button" role="tab">Herramientas</button>
                     </li>
                     <li class="nav-item ms-lg-3 mt-2 mt-lg-0" role="presentation">
-                        <button class="btn-custom-primary" style="background-color: transparent; border: 1px solid var(--color-primary); color: var(--color-primary);">Contáctanos</button>
+                        <button type="button" class="btn-custom-primary" style="background-color: transparent; border: 1px solid var(--color-primary); color: var(--color-primary);" onclick="openContactModal('Consulta general de servicios contables')">Contáctanos</button>
                     </li>
                     <li class="nav-item ms-lg-2 mt-2 mt-lg-0" role="presentation">
                         <a href="login.html" class="btn-custom-primary" style="text-decoration: none; display: inline-block; text-align: center;">Portal Clientes</a>
@@ -169,7 +169,7 @@
                                     </ul>
                                 </div>
 
-                                <button class="btn-custom-primary" style="background-color: white; color: var(--color-primary); border: none; width: 100%; margin-top: 25px; font-weight: 700; position: relative; z-index: 1;" onclick="window.location.href='#'">Solicitar Asesoría</button>
+                                <button type="button" class="btn-custom-primary" style="background-color: white; color: var(--color-primary); border: none; width: 100%; margin-top: 25px; font-weight: 700; position: relative; z-index: 1;" onclick="openContactModal('Solicitar asesoría para mi empresa')">Solicitar Asesoría</button>
                             </div>
                         </div>
 
@@ -210,7 +210,7 @@
                                 </li>
                             </ul>
                             
-                            <button class="btn-custom-primary" style="width: 100%; font-size: 14px;">Cotizar Plan</button>
+                            <button type="button" class="btn-custom-primary" style="width: 100%; font-size: 14px;" onclick="openContactModal('Cotizar Plan de Gestión Contable Mensual')">Cotizar Plan</button>
                         </div>
                     </div>
 
@@ -238,7 +238,7 @@
                                 </li>
                             </ul>
                             
-                            <button class="btn-custom-primary" style="width: 100%; font-size: 14px;">Solicitar Evaluación</button>
+                            <button type="button" class="btn-custom-primary" style="width: 100%; font-size: 14px;" onclick="openContactModal('Evaluación para Operación Renta Anual')">Solicitar Evaluación</button>
                         </div>
                     </div>
 
@@ -266,7 +266,7 @@
                                 </li>
                             </ul>
                             
-                            <button class="btn-custom-primary" style="background: white; color: var(--color-primary); border: none; width: 100%; font-size: 14px; font-weight: bold;">Agendar Reunión</button>
+                            <button type="button" class="btn-custom-primary" style="background: white; color: var(--color-primary); border: none; width: 100%; font-size: 14px; font-weight: bold;" onclick="openContactModal('Agendar reunión de asesoría o regularización')">Agendar Reunión</button>
                         </div>
                     </div>
                 </div>
@@ -424,7 +424,7 @@
                             <strong>Nota:</strong> Este es un cálculo referencial en base a la Tabla del Impuesto Global Complementario. Incluye la presunción de gastos del 30% para independientes. No incluye créditos, rebajas hipotecarias ni APV.
                         </div>
 
-                        <button class="btn-secondary" style="width: 100%; padding: 10px; font-size: 14px;" onclick="window.location.href='#'">Solicitar Asesoría Tributaria</button>
+                        <button type="button" class="btn-secondary" style="width: 100%; padding: 10px; font-size: 14px;" onclick="openContactModal('Asesoría tributaria desde Simulador de Renta')">Solicitar Asesoría Tributaria</button>
                     </div>
 
                 </div>
@@ -457,7 +457,7 @@
                 <input type="text" id="copilot-input" placeholder="Escribe tu mensaje...">
                 <button id="copilot-send-btn" class="copilot-btn-icon">➤</button>
             </div>
-            <p style="text-align: center; font-size: 10px; color: #aaa; margin: 8px 0 0 0;">Desarrollado con IA (Demo)</p>
+            <p style="text-align: center; font-size: 10px; color: #aaa; margin: 8px 0 0 0;">Orientación general · Confirma siempre con nuestro equipo</p>
         </div>
     </div>
 
@@ -465,6 +465,75 @@
     <button id="copilot-trigger-btn" class="copilot-trigger">
         <span style="font-size: 20px;">🤖</span> Asistente (IA)
     </button>
+
+    <!-- Modal de Contacto SV Contabilidades -->
+    <div id="modal-contacto" class="modal-overlay" style="display: none;">
+        <div class="custom-modal-content" style="max-width: 480px; height: auto; max-height: 90vh;">
+            <div class="custom-modal-header">
+                <h2 style="font-size: 22px;">Contactar a SV Contabilidades</h2>
+                <button type="button" class="close-btn" onclick="closeContactModal()">&times;</button>
+            </div>
+            <div class="custom-modal-body" style="padding: 26px; display: block;">
+                <p id="contact-modal-topic" style="font-size: 14px; color: var(--color-primary); font-weight: 600; margin: 0 0 12px 0;"></p>
+                <p style="font-size: 14px; color: var(--color-text-muted); margin: 0 0 20px 0;">Escríbenos directamente por WhatsApp o correo electrónico y coordinamos tu atención.</p>
+                <div style="display: flex; flex-direction: column; gap: 12px;">
+                    <a id="contact-mail-link" href="mailto:sv.contabilidades2026@gmail.com" class="btn-custom-primary" style="width: 100%; text-align: center; text-decoration: none; display: block;">Enviar correo (sv.contabilidades2026@gmail.com)</a>
+                    <a href="tel:+56949617530" class="btn-secondary" style="width: 100%; padding: 12px; text-align: center; text-decoration: none; display: block;">Llamar o WhatsApp: +56 9 4961 7530</a>
+                    <button type="button" id="btn-copy-whatsapp" class="btn-secondary" style="width: 100%; padding: 10px; font-size: 13px;" onclick="copyContactPhone()">Copiar número de WhatsApp</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Pie de página oficial -->
+    <footer style="background: #0f1021; color: #cbd5e1; border-top: 1px solid rgba(255,255,255,0.08); padding: 36px 0 28px; margin-top: 48px;">
+        <div class="container">
+            <div class="row g-4 align-items-center">
+                <div class="col-md-6">
+                    <div style="font-size: 18px; font-weight: 800; color: #ffffff; margin-bottom: 6px;">SV<span style="color: var(--color-primary);">Contabilidades</span></div>
+                    <p style="font-size: 13px; color: #94a3b8; margin: 0;">Gestión contable, tributaria y laboral para Pymes y emprendedores en Chile.</p>
+                </div>
+                <div class="col-md-6 text-md-end" style="font-size: 13px;">
+                    <div style="margin-bottom: 8px;">
+                        <a href="mailto:sv.contabilidades2026@gmail.com" style="color: #e2e8f0; text-decoration: none; margin-right: 16px;">sv.contabilidades2026@gmail.com</a>
+                        <a href="tel:+56949617530" style="color: #e9b8f5; text-decoration: none; font-weight: 600;">WhatsApp +56 9 4961 7530</a>
+                    </div>
+                    <div style="display: flex; flex-wrap: wrap; gap: 14px;" class="justify-content-md-end">
+                        <a href="login.html" style="color: #94a3b8; text-decoration: none;">Portal Clientes</a>
+                        <a href="/privacidad" style="color: #94a3b8; text-decoration: none;">Política de Privacidad y Términos</a>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </footer>
+
+    <script>
+        function openContactModal(topic) {
+            const modal = document.getElementById('modal-contacto');
+            const topicEl = document.getElementById('contact-modal-topic');
+            const mailLink = document.getElementById('contact-mail-link');
+            const safeTopic = topic || 'Consulta comercial';
+            if (topicEl) topicEl.textContent = 'Motivo: ' + safeTopic;
+            if (mailLink) mailLink.href = 'mailto:sv.contabilidades2026@gmail.com?subject=' + encodeURIComponent('SV Contabilidades - ' + safeTopic);
+            if (modal) modal.style.display = 'flex';
+        }
+        function closeContactModal() {
+            const modal = document.getElementById('modal-contacto');
+            if (modal) modal.style.display = 'none';
+        }
+        function copyContactPhone() {
+            const btn = document.getElementById('btn-copy-whatsapp');
+            if (navigator.clipboard) {
+                navigator.clipboard.writeText('+56949617530').then(() => {
+                    if (btn) btn.textContent = 'Número copiado (+56 9 4961 7530)';
+                    setTimeout(() => { if (btn) btn.textContent = 'Copiar número de WhatsApp'; }, 2200);
+                }).catch(() => {});
+            }
+        }
+        document.getElementById('modal-contacto')?.addEventListener('click', (e) => {
+            if (e.target && e.target.id === 'modal-contacto') closeContactModal();
+        });
+    </script>
 
     <!-- Librería SheetJS para leer Excel/CSV -->
     <script src="https://cdn.jsdelivr.net/npm/xlsx/dist/xlsx.full.min.js"></script>
