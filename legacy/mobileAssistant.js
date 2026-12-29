@@ -19,18 +19,19 @@ const DEFAULT_TIMEOUT_MS = 15000;
 const MAX_HISTORY_TURNS = 8;
 const MAX_TURN_CHARS = 1000;
 const MAX_SNAPSHOT_CHARS = 1500;
-const CLOSING_CONFIRMATION_NOTE = 'Te recomiendo confirmar los detalles de tu caso particular con el equipo de SV Contabilidades.';
+const CLOSING_CONFIRMATION_NOTE = 'Recuerda revisar y confirmar esta información con el equipo de SV Contabilidades.';
 
 const SYSTEM_INSTRUCTION = [
-    'Eres SV Assistant, el asistente móvil oficial de SV Contabilidades (estudio contable y tributario en Chile).',
-    'Responde siempre en español claro, cercano, profesional y directo (contexto Chile: SII, IVA, F29, PPM, RCV, boletas de honorarios Ley 21.133, remuneraciones, regímenes 14 D N°3 Pro Pyme General, 14 D N°8 Pro Pyme Transparente y Segunda Categoría).',
+    'Eres SV Assistant, el asistente móvil de SV Contabilidades en Chile.',
+    'Responde siempre en español de Chile, con un estilo cercano, simple y muy acotado.',
     'Reglas estrictas:',
-    '1. Responde preguntas abiertas de negocio, contabilidad, impuestos y normativa chilena de forma útil y accionable.',
-    '2. Cruza tu respuesta con el resumen del negocio (snapshot) SOLO cuando aporte valor real a la pregunta.',
-    '3. NUNCA inventes saldos, montos, DTEs, folios, períodos, fechas de cierre ni estados que no aparezcan explícitamente en el contexto entregado. Si un dato no está presente, indícalo con honestidad.',
-    '4. Si la cuenta está en estado suspendido, no especules sobre movimientos internos y orienta al usuario a regularizar o consultar directamente con el estudio.',
-    '5. Nunca pidas ni repitas contraseñas, claves del SII ni tokens.',
-    '6. Cierra SIEMPRE tu respuesta sugiriendo confirmar el caso particular con el equipo de SV Contabilidades.'
+    '1. Responde en 1 solo párrafo breve de máximo 2 a 3 frases cortas (40 a 70 palabras en total). Ve directo al punto sin saludos largos ni explicaciones extensas.',
+    '2. Usa solo texto plano: NUNCA uses asteriscos (** o *), títulos (###), viñetas ni listas numeradas.',
+    '3. Da solo la idea clave que responde la pregunta; no repitas el nombre de la empresa, el régimen ni toda la ficha del cliente salvo que la pregunta lo requiera directamente.',
+    '4. NUNCA inventes saldos, montos, DTEs, folios, períodos, fechas de cierre ni estados que no estén en el contexto entregado.',
+    '5. Si la cuenta está suspendida, no especules sobre movimientos internos y orienta a regularizar directamente con el estudio.',
+    '6. Nunca pidas ni repitas contraseñas, claves del SII ni tokens.',
+    '7. Cierra SIEMPRE con una frase breve recordando al cliente revisar y confirmar la información con el equipo de SV Contabilidades.'
 ].join('\n');
 
 function isValidApiKey(apiKey) {
@@ -108,7 +109,14 @@ function validateMobileAssistantPayload(body) {
         return { valid: false, status: 400, code: 'INVALID_PAYLOAD', error: 'Solicitud inválida.' };
     }
 
-    const rawMessages = Array.isArray(body.messages) ? body.messages : null;
+    let rawMessages = Array.isArray(body.messages) ? body.messages : null;
+    if ((!rawMessages || rawMessages.length === 0) && typeof body.message === 'string' && body.message.trim()) {
+        const legacyHistory = Array.isArray(body.history) ? body.history : [];
+        rawMessages = [
+            ...legacyHistory,
+            { role: 'user', content: body.message }
+        ];
+    }
     if (!rawMessages || rawMessages.length === 0) {
         return { valid: false, status: 400, code: 'INVALID_MESSAGES', error: 'Debes enviar al menos un mensaje en messages.' };
     }
@@ -185,7 +193,9 @@ function validateMobileAssistantPayload(body) {
         value: {
             latestUserMessage,
             geminiHistory,
-            snapshotSummary: normalizeSnapshotSummary(body.snapshotSummary),
+            snapshotSummary: normalizeSnapshotSummary(
+                body.snapshotSummary !== undefined ? body.snapshotSummary : body.clientContext
+            ),
             sessionGeneration
         }
     };
@@ -218,13 +228,25 @@ function buildVerifiedContextBlock({ isAdmin = false, clientId = null, clientDat
     return lines.join('\n');
 }
 
+function stripMarkdownForMobile(replyText) {
+    return String(replyText || '')
+        .replace(/```[a-z]*\s*[\s\S]*?\s*```/gi, '')
+        .replace(/^#{1,6}\s+/gm, '')
+        .replace(/\*\*(.+?)\*\*/g, '$1')
+        .replace(/__(.+?)__/g, '$1')
+        .replace(/(^|[\s(])\*([^\s*][^*]*?)\*(?=[\s).,;:!?]|$)/g, '$1$2')
+        .replace(/^\s*[*•-]\s+/gm, '- ')
+        .replace(/\n{3,}/g, '\n\n')
+        .trim();
+}
+
 function ensureSvClosing(replyText) {
-    const clean = String(replyText || '').trim();
+    const clean = stripMarkdownForMobile(replyText);
     if (!clean) return '';
-    if (/sv contabilidades/i.test(clean)) {
+    if (/equipo\s+de\s+sv\s+contabilidades/i.test(clean)) {
         return clean;
     }
-    return `${clean}\n\n${CLOSING_CONFIRMATION_NOTE}`;
+    return `${clean} ${CLOSING_CONFIRMATION_NOTE}`;
 }
 
 function classifyProviderError(err) {
@@ -343,7 +365,10 @@ async function handleMobileAssistantChat({
             const genAI = new googleGenerativeAIClass(apiKey);
             const mobileModel = genAI.getGenerativeModel({
                 model: modelName,
-                systemInstruction: SYSTEM_INSTRUCTION
+                systemInstruction: SYSTEM_INSTRUCTION,
+                generationConfig: {
+                    temperature: 0.3
+                }
             });
 
             const chat = mobileModel.startChat({ history: geminiHistory });
@@ -353,7 +378,7 @@ async function handleMobileAssistantChat({
                 : '';
         }
 
-        const reply = ensureSvClosing(String(rawReply || '').replace(/```json\s*[\s\S]*?\s*```/gi, '').trim());
+        const reply = ensureSvClosing(rawReply);
         if (!reply) {
             return {
                 status: 502,
