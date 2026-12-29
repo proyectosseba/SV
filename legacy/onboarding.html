@@ -319,16 +319,6 @@
                         <input id="onb-giro" placeholder="Ej. Servicios profesionales, comercio minorista..." maxlength="140" required>
                     </div>
                     <div class="form-field">
-                        <label for="onb-estructura">Tipo societario</label>
-                        <select id="onb-estructura">
-                            <option value="SpA">SpA</option>
-                            <option value="EIRL">EIRL</option>
-                            <option value="Limitada">Sociedad Limitada</option>
-                            <option value="Persona Natural / Honorarios">Persona Natural / Honorarios</option>
-                            <option value="Otra">Otra</option>
-                        </select>
-                    </div>
-                    <div class="form-field">
                         <label for="onb-regimen">Régimen tributario</label>
                         <select id="onb-regimen">
                             <option value="PRO_PYME_GENERAL">Pro Pyme General (14 D N°3)</option>
@@ -338,20 +328,31 @@
                         </select>
                     </div>
                     <div class="form-field">
+                        <label for="onb-estructura">Tipo societario</label>
+                        <select id="onb-estructura">
+                            <option value="SpA">SpA</option>
+                            <option value="EIRL">EIRL</option>
+                            <option value="Limitada">Sociedad Limitada</option>
+                            <option value="Persona Natural / Honorarios">Persona Natural / Honorarios</option>
+                            <option value="Sociedad de Profesionales">Sociedad de Profesionales</option>
+                            <option value="Otra">Otra</option>
+                        </select>
+                    </div>
+                    <div class="form-field">
                         <label for="onb-iva">¿Afecto a IVA?</label>
                         <select id="onb-iva" required>
                             <option value="true">Sí, afecto a IVA</option>
                             <option value="false">No, exento / solo honorarios</option>
                         </select>
                     </div>
-                    <div class="form-field">
+                    <div class="form-field" id="onb-trabajadores-field">
                         <label for="onb-trabajadores">¿Tienes trabajadores?</label>
                         <select id="onb-trabajadores" required>
                             <option value="false">No por ahora</option>
                             <option value="true">Sí, tengo trabajadores</option>
                         </select>
                     </div>
-                    <div class="form-field full">
+                    <div class="form-field full" id="onb-ventas-field">
                         <label for="onb-ventas">Tramo estimado de ventas anuales</label>
                         <select id="onb-ventas">
                             <option value="Menos de 2.400 UF">Menos de 2.400 UF</option>
@@ -468,12 +469,50 @@
                 if (contactEmail) document.getElementById('onb-email-contacto').value = contactEmail;
                 if (data.telefono) document.getElementById('onb-telefono').value = data.telefono;
                 if (data.direccion) document.getElementById('onb-direccion').value = data.direccion;
+                syncOnboardingTaxRules('init');
 
                 loaderEl.hidden = true;
                 stepSuspendedEl.hidden = true;
                 stepRegisterEl.hidden = true;
                 stepCompleteEl.hidden = false;
             }
+
+            function syncOnboardingTaxRules(changedSource) {
+                const regimenEl = document.getElementById('onb-regimen');
+                const estructuraEl = document.getElementById('onb-estructura');
+                const ivaEl = document.getElementById('onb-iva');
+                const trabEl = document.getElementById('onb-trabajadores');
+                const ventasField = document.getElementById('onb-ventas-field');
+                if (!regimenEl || !estructuraEl || !ivaEl || !trabEl) return;
+
+                const HONORARIOS_ESTRUCTURAS = ['Persona Natural / Honorarios', 'Sociedad de Profesionales'];
+                if (changedSource === 'estructura' && !HONORARIOS_ESTRUCTURAS.includes(estructuraEl.value) && regimenEl.value === 'SEGUNDA_CATEGORIA_HONORARIOS') {
+                    regimenEl.value = 'PRO_PYME_GENERAL';
+                }
+
+                const isHonorarios = regimenEl.value === 'SEGUNDA_CATEGORIA_HONORARIOS';
+                Array.from(estructuraEl.options).forEach((opt) => {
+                    opt.disabled = isHonorarios && !HONORARIOS_ESTRUCTURAS.includes(opt.value);
+                });
+
+                if (isHonorarios) {
+                    if (!HONORARIOS_ESTRUCTURAS.includes(estructuraEl.value)) {
+                        estructuraEl.value = 'Persona Natural / Honorarios';
+                    }
+                    ivaEl.value = 'false';
+                    ivaEl.disabled = true;
+                    if (estructuraEl.value === 'Persona Natural / Honorarios') {
+                        trabEl.value = 'false';
+                    }
+                    if (ventasField) ventasField.hidden = true;
+                } else {
+                    ivaEl.disabled = false;
+                    if (ventasField) ventasField.hidden = false;
+                }
+            }
+
+            document.getElementById('onb-regimen').addEventListener('change', () => syncOnboardingTaxRules('regimen'));
+            document.getElementById('onb-estructura').addEventListener('change', () => syncOnboardingTaxRules('estructura'));
 
             auth.onAuthStateChanged(async (user) => {
                 if (!user) {
@@ -578,9 +617,13 @@
                             giro: document.getElementById('onb-giro').value,
                             estructura: document.getElementById('onb-estructura').value,
                             regimenTributario: document.getElementById('onb-regimen').value,
-                            afectoIva: document.getElementById('onb-iva').value === 'true',
+                            afectoIva: document.getElementById('onb-regimen').value === 'SEGUNDA_CATEGORIA_HONORARIOS'
+                                ? false
+                                : document.getElementById('onb-iva').value === 'true',
                             tieneTrabajadores: document.getElementById('onb-trabajadores').value === 'true',
-                            tramoVentas: document.getElementById('onb-ventas').value,
+                            tramoVentas: document.getElementById('onb-regimen').value === 'SEGUNDA_CATEGORIA_HONORARIOS'
+                                ? ''
+                                : document.getElementById('onb-ventas').value,
                             emailContacto: emailContactoVal || undefined,
                             telefono: document.getElementById('onb-telefono').value,
                             direccion: document.getElementById('onb-direccion').value
