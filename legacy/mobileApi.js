@@ -15,6 +15,8 @@
  */
 'use strict';
 
+const carpetaChecklist = require('./carpetaChecklist');
+
 function toIsoDate(value) {
     if (!value) return null;
     if (typeof value === 'string') return value;
@@ -208,6 +210,12 @@ async function buildClientSnapshot({
         db.collection(`${base}/notificaciones`).get()
     ]);
 
+    const uploadedDocsList = [];
+    if (docsSnap && typeof docsSnap.forEach === 'function') {
+        docsSnap.forEach((doc) => uploadedDocsList.push({ id: doc.id, ...(doc.data() || {}) }));
+    }
+    const checklist = await carpetaChecklist.loadClientChecklist(db, clientId, uploadedDocsList);
+
     const periodoActivo = resolveActivePeriodo(periodosSnap, getCurrentPeriodo(now));
     const documentosResumen = summarizeDocuments(docsSnap, periodoActivo.periodo);
     const solicitudesAbiertas = summarizeOpenRequests(solicitudesSnap);
@@ -234,6 +242,7 @@ async function buildClientSnapshot({
             },
             periodoActivo,
             documentosResumen,
+            carpetaChecklist: checklist,
             solicitudesAbiertas,
             notificacionesNoLeidas
         }
@@ -288,6 +297,11 @@ async function buildAdminBrief({
             db.collection('alertas').where('clienteId', '==', found.id).get()
         ]);
 
+        const uploadedDocsList = [];
+        if (docsSnap && typeof docsSnap.forEach === 'function') {
+            docsSnap.forEach((doc) => uploadedDocsList.push({ id: doc.id, ...(doc.data() || {}) }));
+        }
+        const checklist = await carpetaChecklist.loadClientChecklist(db, found.id, uploadedDocsList);
         const periodoActivo = resolveActivePeriodo(periodosSnap, currentPeriodo);
         const documentosResumen = summarizeDocuments(docsSnap, periodoActivo.periodo);
         const solicitudesAbiertas = summarizeOpenRequests(solicitudesSnap);
@@ -362,6 +376,7 @@ async function buildAdminBrief({
                     alertasPendientes: alertasPendientes.length,
                     f29: f29Estado
                 },
+                carpetaChecklist: checklist,
                 proximasAcciones,
                 solicitudesRecientes: solicitudesAbiertas.items.slice(0, 5),
                 alertasRecientes: alertasPendientes.slice(0, 5)

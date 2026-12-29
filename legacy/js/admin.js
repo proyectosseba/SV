@@ -857,6 +857,124 @@ window.openEditClientModal = function(cliente) {
     }
 
     modal.style.display = 'flex';
+    const targetRut = rutCheck.formatted || rutRaw || cliente.id || '';
+    if (targetRut && typeof window.loadAdminCarpetaChecklist === 'function') {
+        window.loadAdminCarpetaChecklist(targetRut);
+    }
+};
+
+window.renderAdminCarpetaChecklist = function(rut, checklist) {
+    const container = document.getElementById('edit-cli-checklist-container');
+    const badge = document.getElementById('edit-cli-checklist-badge');
+    if (!container) return;
+    container.replaceChildren();
+
+    const items = (checklist && Array.isArray(checklist.items)) ? checklist.items : [];
+    if (badge) {
+        badge.textContent = `${checklist ? checklist.confirmados : 0}/${checklist ? checklist.total : items.length} confirmados`;
+        badge.style.background = checklist && checklist.completo ? 'rgba(74,222,128,0.18)' : 'rgba(156,2,186,0.18)';
+        badge.style.color = checklist && checklist.completo ? '#4ade80' : '#e9b8f5';
+    }
+
+    if (items.length === 0) {
+        const empty = document.createElement('div');
+        empty.style.cssText = 'font-size:12px;color:#94a3b8;';
+        empty.textContent = 'Sin ítems de checklist disponibles.';
+        container.appendChild(empty);
+        return;
+    }
+
+    items.forEach((item) => {
+        const row = document.createElement('label');
+        row.style.cssText = 'display:flex;align-items:flex-start;gap:10px;padding:9px 11px;border-radius:8px;background:rgba(255,255,255,0.03);border:1px solid rgba(255,255,255,0.08);cursor:pointer;';
+
+        const checkbox = document.createElement('input');
+        checkbox.type = 'checkbox';
+        checkbox.checked = item.estado === 'confirmado';
+        checkbox.style.cssText = 'margin-top:3px;accent-color:#9C02BA;width:16px;height:16px;cursor:pointer;';
+        checkbox.addEventListener('change', async () => {
+            checkbox.disabled = true;
+            const nextEstado = checkbox.checked ? 'confirmado' : (item.documentoId ? 'recibido' : 'pendiente');
+            try {
+                const res = await fetch(`/api/admin/clientes/${encodeURIComponent(rut)}/carpeta-checklist`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ itemId: item.id, estado: nextEstado })
+                });
+                const data = await res.json();
+                if (res.ok && data && data.checklist) {
+                    window.renderAdminCarpetaChecklist(rut, data.checklist);
+                } else {
+                    checkbox.checked = !checkbox.checked;
+                    checkbox.disabled = false;
+                }
+            } catch (_) {
+                checkbox.checked = !checkbox.checked;
+                checkbox.disabled = false;
+            }
+        });
+
+        const body = document.createElement('div');
+        body.style.cssText = 'flex:1;min-width:0;';
+
+        const top = document.createElement('div');
+        top.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;';
+
+        const title = document.createElement('span');
+        title.style.cssText = 'font-size:12.5px;font-weight:600;color:#f8fafc;';
+        title.textContent = item.titulo || item.id;
+
+        const statusChip = document.createElement('span');
+        const chipLabel = item.estado === 'confirmado'
+            ? 'Confirmado'
+            : (item.estado === 'recibido' ? 'Recibido' : (item.estado === 'observado' ? 'Observado' : 'Pendiente'));
+        const chipColor = item.estado === 'confirmado'
+            ? 'background:rgba(74,222,128,0.16);color:#4ade80;'
+            : (item.estado === 'recibido' ? 'background:rgba(255,193,7,0.16);color:#ffc107;' : 'background:rgba(148,163,184,0.16);color:#cbd5e1;');
+        statusChip.style.cssText = `font-size:10.5px;font-weight:600;padding:2px 7px;border-radius:999px;${chipColor}`;
+        statusChip.textContent = chipLabel;
+
+        top.appendChild(title);
+        top.appendChild(statusChip);
+        body.appendChild(top);
+
+        if (item.nombreArchivo) {
+            const fileMeta = document.createElement('div');
+            fileMeta.style.cssText = 'font-size:11px;color:#94a3b8;margin-top:2px;';
+            fileMeta.textContent = `Archivo: ${item.nombreArchivo}`;
+            body.appendChild(fileMeta);
+        }
+
+        row.appendChild(checkbox);
+        row.appendChild(body);
+        container.appendChild(row);
+    });
+};
+
+window.loadAdminCarpetaChecklist = async function(rut) {
+    const container = document.getElementById('edit-cli-checklist-container');
+    if (container) {
+        container.replaceChildren();
+        const loading = document.createElement('div');
+        loading.style.cssText = 'font-size:12px;color:#94a3b8;';
+        loading.textContent = 'Cargando checklist...';
+        container.appendChild(loading);
+    }
+    try {
+        const res = await fetch(`/api/admin/clientes/${encodeURIComponent(rut)}/carpeta-checklist`);
+        const data = await res.json();
+        if (res.ok && data && data.checklist) {
+            window.renderAdminCarpetaChecklist(rut, data.checklist);
+        }
+    } catch (_) {
+        if (container) {
+            container.replaceChildren();
+            const err = document.createElement('div');
+            err.style.cssText = 'font-size:12px;color:#fca5a5;';
+            err.textContent = 'No se pudo cargar el checklist.';
+            container.appendChild(err);
+        }
+    }
 };
 
 window.closeEditClientModal = function() {
@@ -2173,11 +2291,11 @@ async function ejecutarConciliacionSII() {
                         const tr = document.createElement('tr');
                         tr.innerHTML = `
                             <td><span style="color: #f59e0b; font-weight: bold;">En Sistema, falta en SII</span></td>
-                            <td>${sysDte.tipoDoc}</td>
-                            <td>${sysDte.folio}</td>
-                            <td>${sysDte.rut}</td>
-                            <td>${sysDte.razonSocial || '-'}</td>
-                            <td>$${(sysDte.total || 0).toLocaleString()}</td>
+                            <td>${escapeDocHtml(sysDte.tipoDoc)}</td>
+                            <td>${escapeDocHtml(sysDte.folio)}</td>
+                            <td>${escapeDocHtml(sysDte.rut)}</td>
+                            <td>${escapeDocHtml(sysDte.razonSocial || '-')}</td>
+                            <td>$${Number(sysDte.total || 0).toLocaleString()}</td>
                         `;
                         tableBody.appendChild(tr);
                     }
@@ -2189,11 +2307,11 @@ async function ejecutarConciliacionSII() {
                         const tr = document.createElement('tr');
                         tr.innerHTML = `
                             <td><span style="color: #ef4444; font-weight: bold;">En SII, falta en Sistema</span></td>
-                            <td>${siiDte.tipoDoc}</td>
-                            <td>${siiDte.folio}</td>
-                            <td>${siiDte.rut}</td>
-                            <td>${siiDte.razonSocial}</td>
-                            <td>$${siiDte.total.toLocaleString()}</td>
+                            <td>${escapeDocHtml(siiDte.tipoDoc)}</td>
+                            <td>${escapeDocHtml(siiDte.folio)}</td>
+                            <td>${escapeDocHtml(siiDte.rut)}</td>
+                            <td>${escapeDocHtml(siiDte.razonSocial || '-')}</td>
+                            <td>$${Number(siiDte.total || 0).toLocaleString()}</td>
                         `;
                         tableBody.appendChild(tr);
                     }
@@ -2313,12 +2431,12 @@ async function loadGlobalContabilidadData() {
 
                     const tr = document.createElement('tr');
                     tr.innerHTML = `
-                        <td style="color: #aaa;">${asiento.fecha || '-'}</td>
-                        <td style="color: white; font-weight: 500;">${asiento.glosa || mov.glosa || '-'}</td>
-                        <td><span style="color: #60a5fa;">${mov.cuenta?.codigo || ''} ${mov.cuenta?.nombre || ''}</span></td>
+                        <td style="color: #aaa;">${escapeDocHtml(asiento.fecha || '-')}</td>
+                        <td style="color: white; font-weight: 500;">${escapeDocHtml(asiento.glosa || mov.glosa || '-')}</td>
+                        <td><span style="color: #60a5fa;">${escapeDocHtml(mov.cuenta?.codigo || '')} ${escapeDocHtml(mov.cuenta?.nombre || '')}</span></td>
                         <td style="color: #ff6b6b; text-align: right;">${debe > 0 ? `$${debe.toLocaleString('es-CL')}` : '-'}</td>
                         <td style="color: #4ade80; text-align: right;">${haber > 0 ? `$${haber.toLocaleString('es-CL')}` : '-'}</td>
-                        <td style="color: white; text-align: right; font-weight: bold;">${asiento.origen || 'ASIENTO'}</td>
+                        <td style="color: white; text-align: right; font-weight: bold;">${escapeDocHtml(asiento.origen || 'ASIENTO')}</td>
                     `;
                     tbody.appendChild(tr);
                 });
@@ -2408,11 +2526,11 @@ async function loadGlobalContabilidadData() {
                 
                 let clasificacionTexto = 'Sin clasificar';
                 if (m.cuentaNombre) {
-                    clasificacionTexto = `<span style="color: #60a5fa;">${m.cuentaNombre}</span>`;
+                    clasificacionTexto = `<span style="color: #60a5fa;">${escapeDocHtml(m.cuentaNombre)}</span>`;
                 } else if (m.conciliado && m.facturaConciliadaId) {
-                    clasificacionTexto = `<span style="color: #4ade80;">Match: Factura N° ${m.facturaConciliadaId}</span>`;
+                    clasificacionTexto = `<span style="color: #4ade80;">Match: Factura N° ${escapeDocHtml(m.facturaConciliadaId)}</span>`;
                 } else if (m.clasificacionManual) {
-                    clasificacionTexto = `<span style="color: #c432f5;">Manual: ${m.clasificacionManual}</span>`;
+                    clasificacionTexto = `<span style="color: #c432f5;">Manual: ${escapeDocHtml(m.clasificacionManual)}</span>`;
                 }
                 
                 let montoRaw = Number(m.monto) || 0;
@@ -2434,8 +2552,8 @@ async function loadGlobalContabilidadData() {
                 let saldoStr = saldoAcumulado < 0 ? `-$${Math.abs(saldoAcumulado).toLocaleString('es-CL')}` : `$${saldoAcumulado.toLocaleString('es-CL')}`;
 
                 tr.innerHTML = `
-                    <td style="color: #aaa;">${m.fecha || '-'}</td>
-                    <td style="color: white; font-weight: 500;">${m.glosaBanco || '-'}</td>
+                    <td style="color: #aaa;">${escapeDocHtml(m.fecha || '-')}</td>
+                    <td style="color: white; font-weight: 500;">${escapeDocHtml(m.glosaBanco || '-')}</td>
                     <td>${clasificacionTexto}</td>
                     <td style="color: #ff6b6b; text-align: right;">${cargoStr}</td>
                     <td style="color: #4ade80; text-align: right;">${abonoStr}</td>
@@ -3085,13 +3203,13 @@ async function loadAdminRemuneraciones() {
         result.data.reverse().forEach(row => {
             const tr = document.createElement('tr');
             tr.innerHTML = `
-                <td>${row.RUT_EMPRESA || '-'}</td>
-                <td>${row.RUT_TRABAJADOR || '-'}</td>
-                <td><span class="badge badge-warning">${formatMesAnoExport(row['MES_AÑO'] || row.MES_AÑO)}</span></td>
-                <td>${row.DIAS_AUSENTES || '0'}</td>
-                <td>${row.HORAS_EXTRAS || '0'}</td>
-                <td>${new Intl.NumberFormat('es-CL', { style: 'currency', currency: 'CLP' }).format(row.BONOS || 0)}</td>
-                <td>${new Intl.NumberFormat('es-CL', { style: 'currency', currency: 'CLP' }).format(row.ANTICIPOS || 0)}</td>
+                <td>${escapeDocHtml(row.RUT_EMPRESA || '-')}</td>
+                <td>${escapeDocHtml(row.RUT_TRABAJADOR || '-')}</td>
+                <td><span class="badge badge-warning">${escapeDocHtml(formatMesAnoExport(row['MES_AÑO'] || row.MES_AÑO))}</span></td>
+                <td>${escapeDocHtml(row.DIAS_AUSENTES || '0')}</td>
+                <td>${escapeDocHtml(row.HORAS_EXTRAS || '0')}</td>
+                <td>${new Intl.NumberFormat('es-CL', { style: 'currency', currency: 'CLP' }).format(Number(row.BONOS) || 0)}</td>
+                <td>${new Intl.NumberFormat('es-CL', { style: 'currency', currency: 'CLP' }).format(Number(row.ANTICIPOS) || 0)}</td>
             `;
             tbody.appendChild(tr);
         });

@@ -10,6 +10,15 @@
  */
 import { initChatbot } from './modules/chatbot.js';
 
+function escapeClientHtml(value) {
+    return String(value ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
 function safeClientError(err, fallback = 'No se pudo completar la operación. Intenta nuevamente.', httpStatus) {
     if (typeof window !== 'undefined' && window.SVErrorSanitizer) {
         return window.SVErrorSanitizer.handleUiError(err, fallback, { httpStatus });
@@ -983,17 +992,17 @@ async function processFileWithAI(file, tipoRegistro, empresa, banco, cuenta) {
                 const styleInput = isCartola ? 'background-color: transparent; border: none; color: #fff; cursor: not-allowed;' : '';
 
                 tr.innerHTML = `
-                    <td><input type="date" class="input-fecha" value="${dateForInput}" ${readonlyAttr} style="${styleInput}"></td>
-                    <td><input type="text" class="input-desc" placeholder="Descripción" value="${row.descripcion || ''}" ${readonlyAttr} style="${styleInput}"></td>
-                    <td><input type="number" class="input-monto" placeholder="Monto" step="0.01" value="${montoAbs}" ${readonlyAttr} style="${styleInput}"></td>
+                    <td><input type="date" class="input-fecha" value="${escapeClientHtml(dateForInput)}" ${readonlyAttr} style="${styleInput}"></td>
+                    <td><input type="text" class="input-desc" placeholder="Descripción" value="${escapeClientHtml(row.descripcion || '')}" ${readonlyAttr} style="${styleInput}"></td>
+                    <td><input type="number" class="input-monto" placeholder="Monto" step="0.01" value="${escapeClientHtml(montoAbs)}" ${readonlyAttr} style="${styleInput}"></td>
                     <td>
                         <select class="input-tipo" ${disabledAttr} style="${styleInput}">
                             <option value="INGRESO" ${tipo === 'INGRESO' ? 'selected' : ''}>INGRESO</option>
                             <option value="EGRESO" ${tipo === 'EGRESO' ? 'selected' : ''}>EGRESO</option>
                         </select>
                     </td>
-                    <td><input type="text" class="input-doc" placeholder="N° Documento" value="${row.numero_documento || row.documento || ''}" ${readonlyAttr} style="${styleInput}"></td>
-                    <td><input type="text" class="input-cliente" placeholder="ID Cliente/Proveedor" value="${row.rut_asociado || row.clienteProveedor || ''}" ${readonlyAttr} style="${styleInput}"></td>
+                    <td><input type="text" class="input-doc" placeholder="N° Documento" value="${escapeClientHtml(row.numero_documento || row.documento || '')}" ${readonlyAttr} style="${styleInput}"></td>
+                    <td><input type="text" class="input-cliente" placeholder="ID Cliente/Proveedor" value="${escapeClientHtml(row.rut_asociado || row.clienteProveedor || '')}" ${readonlyAttr} style="${styleInput}"></td>
                     <td>
                         ${isCartola ? 
                             '<span style="color: #4ade80; font-size: 12px; font-weight: bold;">✓ Oficial</span>' : 
@@ -1118,8 +1127,8 @@ async function loadWorkers() {
         result.data.forEach(worker => {
             const tr = document.createElement('tr');
             tr.innerHTML = `
-                <td>${worker.RUT_TRABAJADOR}</td>
-                <td>${worker.NOMBRE}</td>
+                <td>${escapeClientHtml(worker.RUT_TRABAJADOR || '-')}</td>
+                <td>${escapeClientHtml(worker.NOMBRE || '-')}</td>
                 <td><input type="number" class="var-ausencias" value="0" min="0" max="30" style="width:100%;"></td>
                 <td><input type="number" class="var-horas" value="0" min="0" style="width:100%;"></td>
                 <td><input type="number" class="var-bonos" value="0" min="0" style="width:100%;"></td>

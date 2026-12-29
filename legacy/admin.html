@@ -844,6 +844,18 @@
                                 <button type="button" id="btn-save-edit-client" class="btn-primary" onclick="saveEditedClient()" style="padding: 8px 18px; border-radius: 8px;">Guardar Cambios</button>
                             </div>
 
+                            <!-- Checklist de Habilitación de Carpeta Tributaria -->
+                            <div style="margin-top: 18px; padding-top: 16px; border-top: 1px solid rgba(255,255,255,0.08);">
+                                <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 10px;">
+                                    <div>
+                                        <div style="font-size: 13px; font-weight: 600; color: #f8fafc;">Checklist Carpeta Tributaria (Habilitación)</div>
+                                        <div style="font-size: 11px; color: #94a3b8;">Marca cada documento para confirmar su revisión. Se sincroniza con la app y SV Assistant.</div>
+                                    </div>
+                                    <span id="edit-cli-checklist-badge" style="font-size: 11px; font-weight: 600; padding: 3px 9px; border-radius: 999px; background: rgba(156,2,186,0.18); color: #e9b8f5; white-space: nowrap;">0/6</span>
+                                </div>
+                                <div id="edit-cli-checklist-container" style="display: flex; flex-direction: column; gap: 8px;"></div>
+                            </div>
+
                             <!-- Ciclo de vida no destructivo + Zona de pruebas separada -->
                             <div style="margin-top: 18px; padding-top: 16px; border-top: 1px solid rgba(255,255,255,0.08); display: flex; flex-direction: column; gap: 10px;">
                                 <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; padding: 12px; border-radius: 8px; background: rgba(255,255,255,0.02); border: 1px solid rgba(255,255,255,0.08);">

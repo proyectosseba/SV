@@ -14,6 +14,8 @@
  */
 'use strict';
 
+const carpetaChecklist = require('./carpetaChecklist');
+
 const DEFAULT_MODEL_NAME = 'gemini-2.5-flash';
 const DEFAULT_TIMEOUT_MS = 15000;
 const MAX_HISTORY_TURNS = 8;
@@ -25,13 +27,14 @@ const SYSTEM_INSTRUCTION = [
     'Eres SV Assistant, el asistente móvil de SV Contabilidades en Chile.',
     'Responde siempre en español de Chile, con un estilo cercano, simple y muy acotado.',
     'Reglas estrictas:',
-    '1. Responde en 1 solo párrafo breve de máximo 2 a 3 frases cortas (40 a 70 palabras en total). Ve directo al punto sin saludos largos ni explicaciones extensas.',
-    '2. Usa solo texto plano: NUNCA uses asteriscos (** o *), títulos (###), viñetas ni listas numeradas.',
-    '3. Da solo la idea clave que responde la pregunta; no repitas el nombre de la empresa, el régimen ni toda la ficha del cliente salvo que la pregunta lo requiera directamente.',
-    '4. NUNCA inventes saldos, montos, DTEs, folios, períodos, fechas de cierre ni estados que no estén en el contexto entregado.',
-    '5. Si la cuenta está suspendida, no especules sobre movimientos internos y orienta a regularizar directamente con el estudio.',
-    '6. Nunca pidas ni repitas contraseñas, claves del SII ni tokens.',
-    '7. Cierra SIEMPRE con una frase breve recordando al cliente revisar y confirmar la información con el equipo de SV Contabilidades.'
+    '1. Para preguntas generales, responde en 1 solo párrafo breve de máximo 2 a 3 frases cortas (40 a 70 palabras). Ve directo al punto sin saludos largos ni explicaciones extensas.',
+    '2. Usa solo texto plano: NUNCA uses asteriscos (** o *), títulos (###) ni listas largas.',
+    '3. EXCEPCIÓN CHECKLIST: Si el cliente pregunta por su carpeta tributaria o los documentos de habilitación que pide el contador, lista los documentos del checklist en líneas breves usando exactamente [x] para confirmados, [~] para recibidos en revisión y [ ] para pendientes.',
+    '4. Da solo la idea clave que responde la pregunta; no repitas el nombre de la empresa, el régimen ni toda la ficha del cliente salvo que la pregunta lo requiera directamente.',
+    '5. NUNCA inventes saldos, montos, DTEs, folios, períodos, fechas de cierre ni estados que no estén en el contexto entregado.',
+    '6. Si la cuenta está suspendida, no especules sobre movimientos internos y orienta a regularizar directamente con el estudio.',
+    '7. Nunca pidas ni repitas contraseñas, claves del SII ni tokens.',
+    '8. Cierra SIEMPRE con una frase breve recordando al cliente revisar y confirmar la información con el equipo de SV Contabilidades.'
 ].join('\n');
 
 function isValidApiKey(apiKey) {
@@ -201,7 +204,7 @@ function validateMobileAssistantPayload(body) {
     };
 }
 
-function buildVerifiedContextBlock({ isAdmin = false, clientId = null, clientData = null, snapshotSummary = '' }) {
+function buildVerifiedContextBlock({ isAdmin = false, clientId = null, clientData = null, snapshotSummary = '', checklist = null }) {
     const lines = ['[CONTEXTO VERIFICADO EN SERVIDOR — SOLO LECTURA]'];
     if (isAdmin) {
         lines.push('Rol del usuario autenticado: contador administrador de SV Contabilidades.');
@@ -222,10 +225,25 @@ function buildVerifiedContextBlock({ isAdmin = false, clientId = null, clientDat
         }
     }
 
+    const checklistBlock = carpetaChecklist.formatChecklistForPrompt(checklist);
+    if (checklistBlock) {
+        lines.push(checklistBlock);
+    }
+
     if (snapshotSummary) {
         lines.push(`Resumen de negocio enviado por la app (referencial, no inventar datos faltantes): ${snapshotSummary}`);
     }
     return lines.join('\n');
+}
+
+function inferContextualActions(userMessage, replyText) {
+    const combined = `${String(userMessage || '')} ${String(replyText || '')}`.toLowerCase();
+    const actions = [];
+    if (/carpeta|documento|habilitaci|checklist|escritura|vigencia|cartola|subir|cargar|enviar\s+archivo/.test(combined)) {
+        actions.push({ type: 'UPLOAD_DOCUMENT', label: 'Cargar documentos' });
+        actions.push({ type: 'VIEW_CHECKLIST', label: 'Ver checklist' });
+    }
+    return actions;
 }
 
 function stripMarkdownForMobile(replyText) {
@@ -300,6 +318,7 @@ async function handleMobileAssistantChat({
     isAdmin = false,
     clientId = null,
     clientData = null,
+    checklist = null,
     body = {},
     env = process.env,
     llmGenerate = null,
@@ -327,7 +346,8 @@ async function handleMobileAssistantChat({
         isAdmin: Boolean(isAdmin),
         clientId: isAdmin ? null : clientId,
         clientData: isAdmin ? null : clientData,
-        snapshotSummary
+        snapshotSummary,
+        checklist: isAdmin ? null : checklist
     });
     const promptWithContext = `${contextBlock}\n\nPregunta del usuario:\n${latestUserMessage}`;
     const timeoutMs = resolveTimeoutMs(env);
@@ -390,11 +410,13 @@ async function handleMobileAssistantChat({
             };
         }
 
+        const actions = isAdmin ? [] : inferContextualActions(latestUserMessage, reply);
         return {
             status: 200,
             body: {
                 reply,
-                source: 'REMOTE_MODEL'
+                source: 'REMOTE_MODEL',
+                ...(actions.length > 0 ? { actions } : {})
             }
         };
     } catch (err) {

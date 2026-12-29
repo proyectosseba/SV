@@ -63,6 +63,7 @@ const { formatRut, validateClientRegistration } = require('./clientRegistration.
 const clientOnboarding = require('./clientOnboarding.js');
 const mobileApi = require('./mobileApi.js');
 const mobileAssistant = require('./mobileAssistant.js');
+const carpetaChecklist = require('./carpetaChecklist.js');
 const notificationsService = require('./notificationsService.js');
 
 const documentUploadCoordinator = documentUploadTransaction.createDocumentUploadCoordinator();
@@ -771,6 +772,7 @@ function isAllowedClientApiRequest(req) {
         '/api/client/onboarding/complete',
         '/api/mobile/client/snapshot',
         '/api/mobile/assistant/chat',
+        '/api/mobile/documentos/upload',
         '/api/mobile/devices/register',
         '/api/mobile/devices/unregister',
         '/api/documentos/upload',
@@ -1125,12 +1127,25 @@ app.get('/api/mobile/admin/brief', httpSecurity.requireAdmin, async (req, res) =
 // POST /api/mobile/assistant/chat — chat autenticado para SV Assistant (móvil Android)
 app.post('/api/mobile/assistant/chat', mobileAssistantRateLimiter.middleware, async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
+    const activeDb = getActiveDb();
     try {
+        let checklist = null;
+        if (!req.isAdmin && activeDb && req.clientId) {
+            let uploadedDocs = [];
+            try {
+                const docsSnap = await activeDb.collection(`clientes/${req.clientId}/documentos`).get();
+                uploadedDocs = docsSnap.docs.map((d) => ({ id: d.id, ...(d.data() || {}) }));
+            } catch (_) {
+                uploadedDocs = [];
+            }
+            checklist = await carpetaChecklist.loadClientChecklist(activeDb, req.clientId, uploadedDocs);
+        }
         const result = await mobileAssistant.handleMobileAssistantChat({
             authUser: req.authUser,
             isAdmin: Boolean(req.isAdmin),
             clientId: req.isAdmin ? null : req.clientId,
             clientData: req.isAdmin ? null : (req.clientData || {}),
+            checklist,
             body: req.body,
             env: process.env,
             googleGenerativeAIClass: GoogleGenerativeAI,
@@ -1146,6 +1161,76 @@ app.post('/api/mobile/assistant/chat', mobileAssistantRateLimiter.middleware, as
             error: 'No se pudo obtener respuesta del asistente remoto en este momento.'
         });
     }
+});
+
+// GET /api/admin/clientes/:rut/carpeta-checklist — obtiene checklist de habilitación de un cliente
+app.get('/api/admin/clientes/:rut/carpeta-checklist', httpSecurity.requireAdmin, async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const activeDb = getActiveDb();
+    if (!activeDb) {
+        return res.status(503).json({ success: false, code: 'DB_UNAVAILABLE', error: 'Base de datos no disponible.' });
+    }
+    try {
+        const found = await findClientByIdentifier(req.params.rut);
+        if (!found) {
+            return res.status(404).json({ success: false, code: 'CLIENT_NOT_FOUND', error: 'Cliente no encontrado.' });
+        }
+        const docsSnap = await activeDb.collection(`clientes/${found.id}/documentos`).get();
+        const uploadedDocs = docsSnap.docs.map((d) => ({ id: d.id, ...(d.data() || {}) }));
+        const checklist = await carpetaChecklist.loadClientChecklist(activeDb, found.id, uploadedDocs);
+        return res.json({
+            success: true,
+            clienteId: found.id,
+            rut: (found.data && found.data.rut) || found.id,
+            checklist
+        });
+    } catch (error) {
+        console.error('Error consultando checklist carpeta tributaria:', errorSanitizer.sanitizeForLog(error));
+        return res.status(500).json({ success: false, error: 'No se pudo cargar el checklist.' });
+    }
+});
+
+// Handler compartido para confirmar/actualizar ítem del checklist (portal web y app móvil admin)
+async function handleAdminUpdateChecklistItem(req, res, targetRut) {
+    res.setHeader('Cache-Control', 'no-store');
+    const activeDb = getActiveDb();
+    if (!activeDb) {
+        return res.status(503).json({ success: false, code: 'DB_UNAVAILABLE', error: 'Base de datos no disponible.' });
+    }
+    try {
+        const found = await findClientByIdentifier(targetRut);
+        if (!found) {
+            return res.status(404).json({ success: false, code: 'CLIENT_NOT_FOUND', error: 'Cliente no encontrado.' });
+        }
+        const { itemId, estado, nota } = req.body || {};
+        const updatedBy = (req.authUser && (req.authUser.email || req.authUser.uid)) || 'admin';
+        const out = await carpetaChecklist.updateClientChecklistItem(activeDb, found.id, {
+            itemId,
+            estado,
+            nota,
+            updatedBy
+        });
+        if (!out.valid) {
+            return res.status(out.status || 400).json({ success: false, code: out.code, error: out.error });
+        }
+        return res.json({
+            success: true,
+            clienteId: found.id,
+            rut: (found.data && found.data.rut) || found.id,
+            checklist: out.checklist
+        });
+    } catch (error) {
+        console.error('Error actualizando checklist carpeta tributaria:', errorSanitizer.sanitizeForLog(error));
+        return res.status(500).json({ success: false, error: 'No se pudo actualizar el checklist.' });
+    }
+}
+
+app.post('/api/admin/clientes/:rut/carpeta-checklist', httpSecurity.requireAdmin, (req, res) => {
+    return handleAdminUpdateChecklistItem(req, res, req.params.rut);
+});
+
+app.post('/api/mobile/admin/carpeta-checklist', httpSecurity.requireAdmin, (req, res) => {
+    return handleAdminUpdateChecklistItem(req, res, (req.body && (req.body.rut || req.body.clienteId)) || '');
 });
 
 // POST /api/mobile/devices/register — registra/deduplica token FCM por uid y rol (derivados en servidor)
@@ -5363,8 +5448,8 @@ app.post('/api/cliente/guardar-variables', async (req, res) => {
     }
 });
 
-// POST /api/documentos/upload — sube documento y guarda localmente
-app.post('/api/documentos/upload', async (req, res) => {
+// POST /api/documentos/upload y /api/mobile/documentos/upload — sube documento y guarda localmente/Drive
+async function handleClientDocumentUpload(req, res) {
     let decodedToken = req.authUser;
     if (!decodedToken) {
         const authHeader = req.headers.authorization || '';
@@ -5390,7 +5475,7 @@ app.post('/api/documentos/upload', async (req, res) => {
             });
         }
 
-        const { fileBase64, filename, mimeType, periodo, modulo, categoria, tipoDocumento, idempotencyKey: bodyIdemKey } = req.body || {};
+        const { fileBase64, filename, mimeType, periodo, modulo, categoria, tipoDocumento, checklistItemId, idempotencyKey: bodyIdemKey } = req.body || {};
 
         const uploadPolicy = fileSecurity.resolveDocumentUploadPolicy(process.env);
         const validated = fileSecurity.validateUploadedFile({
@@ -5461,6 +5546,7 @@ app.post('/api/documentos/upload', async (req, res) => {
                     modulo: paths.modulo,
                     subcarpeta: persisted.subfolder || paths.modulo,
                     categoria: persisted.subfolder || paths.modulo,
+                    ...(checklistItemId ? { checklistItemId: String(checklistItemId).trim() } : {}),
                     storageProvider: persisted.storageProvider,
                     driveFileId: persisted.driveFileId,
                     storagePath: persisted.storagePath,
@@ -5527,9 +5613,29 @@ app.post('/api/documentos/upload', async (req, res) => {
             });
         }
 
+        let updatedChecklist = null;
+        if (checklistItemId && !uploadOutcome.idempotentReplay) {
+            try {
+                const currentChecklist = await carpetaChecklist.loadClientChecklist(db, clienteId);
+                const existingItem = currentChecklist.items.find((i) => i.id === String(checklistItemId).trim());
+                if (existingItem && existingItem.estado !== 'confirmado') {
+                    const out = await carpetaChecklist.updateClientChecklistItem(db, clienteId, {
+                        itemId: existingItem.id,
+                        estado: 'recibido',
+                        documentoId: uploadOutcome.result.docId,
+                        nombreArchivo: validated.value.sanitizedFilename
+                    });
+                    if (out.valid) updatedChecklist = out.checklist;
+                }
+            } catch (chkErr) {
+                console.warn('Aviso actualizando checklist al subir documento:', errorSanitizer.sanitizeForLog(chkErr));
+            }
+        }
+
         return res.json({
             success: true,
             ...uploadOutcome.result,
+            ...(updatedChecklist ? { carpetaChecklist: updatedChecklist } : {}),
             idempotentReplay: Boolean(uploadOutcome.idempotentReplay)
         });
     } catch (e) {
@@ -5541,7 +5647,10 @@ app.post('/api/documentos/upload', async (req, res) => {
             retryable: !e.status || e.status >= 500
         });
     }
-});
+}
+
+app.post('/api/documentos/upload', handleClientDocumentUpload);
+app.post('/api/mobile/documentos/upload', handleClientDocumentUpload);
 
 // POST /api/admin/documentos/upload — sube documento como contador
 app.post('/api/admin/documentos/upload', async (req, res) => {
