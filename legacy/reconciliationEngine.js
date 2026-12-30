@@ -356,6 +356,217 @@ function matchMovementsToInvoices(movimientosToMatch = [], facturasPendientes = 
     return { matches, movimientosRestantes, facturasDisponibles };
 }
 
+function normalizeHonorarioForMatch(docId, data = {}) {
+    const montoLiquido = roundMoney(Math.abs(parseMoney(data.montoLiquido ?? data.liquido)));
+    const montoCobrado = roundMoney(Math.max(0, parseMoney(data.montoCobrado)));
+    const saldoPendiente = data.saldoPendiente !== undefined && data.saldoPendiente !== null && data.saldoPendiente !== ''
+        ? roundMoney(Math.max(0, parseMoney(data.saldoPendiente)))
+        : roundMoney(Math.max(0, montoLiquido - montoCobrado));
+    const movs = Array.isArray(data.movimientosConciliados) ? data.movimientosConciliados : [];
+    const yaVinculadaBanco = Boolean(data.conciliadoBanco) || movs.some(item => item && item.movimientoId);
+
+    return {
+        id: docId || data.id || '',
+        folio: String(data.folio || '').trim(),
+        fecha: normalizeDateISO(data.fecha),
+        nombreReceptor: String(data.nombreReceptor || data.receptor || '').trim(),
+        rutReceptor: String(data.rutReceptor || '').trim(),
+        montoLiquido,
+        montoCobrado,
+        saldoPendiente,
+        estado: String(data.estado || '').trim().toUpperCase() || (saldoPendiente <= 0.01 && montoLiquido > 0 ? 'COBRADO' : 'PENDIENTE'),
+        yaVinculadaBanco
+    };
+}
+
+function matchMovementsToHonorarios(movimientosToMatch = [], honorariosList = []) {
+    let matches = [];
+    let movimientosRestantes = [...movimientosToMatch];
+    let boletasDisponibles = honorariosList
+        .map(b => normalizeHonorarioForMatch(b.id || '', b))
+        .filter(b => b.id && b.montoLiquido > 0 && !b.yaVinculadaBanco);
+
+    const tryMatch = (
+        paseName,
+        condicionFechas,
+        { requireReference = true, esConfianzaBaja = false, allowPartial = false } = {}
+    ) => {
+        const tempMatches = [];
+        const boletasAsignadas = new Set();
+        const movsAAsignar = new Set();
+
+        for (const mov of movimientosRestantes) {
+            const normMov = normalizeBankMovement(mov);
+            if (normMov.cargoAbono !== 'ABONO' || normMov.monto <= 0) continue;
+            const movMonto = normMov.monto;
+            const movNormalizado = normalizeText(normMov.glosaBanco);
+            const mencionaBhe = /\b(bhe|boleta|honorario|honorarios)\b/i.test(normMov.glosaBanco);
+
+            const candidatas = boletasDisponibles.filter(bol => {
+                const yaCobrada = bol.saldoPendiente <= 0.01;
+                if (allowPartial && yaCobrada) return false;
+                const objetivoMonto = yaCobrada ? bol.montoLiquido : bol.saldoPendiente;
+                const montoOk = allowPartial
+                    ? (movMonto > 0 && movMonto < objetivoMonto - 0.01)
+                    : (Math.abs(movMonto - objetivoMonto) < 0.01);
+                if (!montoOk) return false;
+                if (!condicionFechas(normMov.fecha, bol.fecha)) return false;
+
+                if (!requireReference) return true;
+
+                const folioOk = glosaMentionsFolio(normMov.glosaBanco, bol.folio);
+                const receptorNorm = normalizeText(bol.nombreReceptor);
+                const receptorOk = Boolean(receptorNorm && movNormalizado) &&
+                    (movNormalizado.includes(receptorNorm) || receptorNorm.includes(movNormalizado));
+
+                return folioOk || receptorOk || (mencionaBhe && Math.abs(movMonto - objetivoMonto) < 0.01);
+            });
+
+            if (candidatas.length === 1) {
+                const bol = candidatas[0];
+                const yaCobrada = bol.saldoPendiente <= 0.01;
+                const objetivoMonto = yaCobrada ? bol.montoLiquido : bol.saldoPendiente;
+                if (!boletasAsignadas.has(bol.id)) {
+                    tempMatches.push({
+                        movimientoId: mov.id,
+                        tipoMatch: 'honorario',
+                        boletaId: bol.id,
+                        folio: bol.folio,
+                        receptor: bol.nombreReceptor,
+                        montoLiquido: bol.montoLiquido,
+                        saldoPendiente: bol.saldoPendiente,
+                        yaCobrada,
+                        confianza: allowPartial ? 'media' : (esConfianzaBaja ? 'media' : 'alta'),
+                        origen: paseName,
+                        esPagoParcial: allowPartial,
+                        saldoRestanteEstimado: allowPartial ? roundMoney(objetivoMonto - movMonto) : 0,
+                        revisionManualSugerida: allowPartial || esConfianzaBaja
+                    });
+                    boletasAsignadas.add(bol.id);
+                    movsAAsignar.add(mov.id);
+                } else {
+                    const idx = tempMatches.findIndex(m => m.boletaId === bol.id);
+                    if (idx !== -1) {
+                        movsAAsignar.delete(tempMatches[idx].movimientoId);
+                        tempMatches.splice(idx, 1);
+                    }
+                }
+            }
+        }
+
+        matches = matches.concat(tempMatches);
+        movimientosRestantes = movimientosRestantes.filter(m => !movsAAsignar.has(m.id));
+        boletasDisponibles = boletasDisponibles.filter(b => !boletasAsignadas.has(b.id));
+    };
+
+    tryMatch('Honorarios Pase 1 (Referencia y monto exacto)', (fMov, fBol) => diffDays(fMov, fBol) <= 45, { requireReference: true, esConfianzaBaja: false });
+    tryMatch('Honorarios Pase 2 (Monto líquido exacto)', (fMov, fBol) => diffDays(fMov, fBol) <= 15, { requireReference: false, esConfianzaBaja: true });
+    tryMatch('Honorarios Pase 3 (Abono parcial)', (fMov, fBol) => diffDays(fMov, fBol) <= 45, { requireReference: true, esConfianzaBaja: true, allowPartial: true });
+
+    return { matches, movimientosRestantes, boletasDisponibles };
+}
+
+function matchMovementsToLiquidaciones(movimientosToMatch = [], liquidacionesList = []) {
+    let matches = [];
+    let movimientosRestantes = [...movimientosToMatch];
+    let liqsDisponibles = liquidacionesList
+        .filter(l => l && l.id && !l.conciliadoBanco)
+        .map(l => ({
+            id: l.id,
+            periodo: String(l.periodo || '').trim(),
+            trabajadorNombre: String(l.trabajadorNombre || '').trim(),
+            liquidoPago: roundMoney(Math.abs(parseMoney(l.liquidacion && l.liquidacion.liquido_pago !== undefined ? l.liquidacion.liquido_pago : l.liquido_pago)))
+        }))
+        .filter(l => l.liquidoPago > 0);
+
+    const tempMatches = [];
+    const liqsAsignadas = new Set();
+    const movsAAsignar = new Set();
+
+    for (const mov of movimientosRestantes) {
+        const normMov = normalizeBankMovement(mov);
+        if (normMov.cargoAbono !== 'CARGO' || normMov.monto <= 0) continue;
+        const movNormalizado = normalizeText(normMov.glosaBanco);
+        const mencionaSueldo = /\b(sueldo|sueldos|remuneracion|remuneraciones|liquidacion|nomina|salario|anticipo)\b/i.test(movNormalizado);
+
+        const candidatas = liqsDisponibles.filter(liq => {
+            if (Math.abs(normMov.monto - liq.liquidoPago) >= 0.01) return false;
+            const nombreNorm = normalizeText(liq.trabajadorNombre);
+            const nombreOk = Boolean(nombreNorm && movNormalizado) &&
+                (movNormalizado.includes(nombreNorm) || nombreNorm.split(' ').filter(p => p.length >= 4).every(p => movNormalizado.includes(p)));
+            return nombreOk || mencionaSueldo;
+        });
+
+        if (candidatas.length === 1 && !liqsAsignadas.has(candidatas[0].id)) {
+            const liq = candidatas[0];
+            tempMatches.push({
+                movimientoId: mov.id,
+                tipoMatch: 'remuneracion',
+                liquidacionId: liq.id,
+                trabajadorNombre: liq.trabajadorNombre,
+                periodo: liq.periodo,
+                montoLiquido: liq.liquidoPago,
+                confianza: 'alta',
+                origen: 'Remuneraciones (Liquidación emitida)'
+            });
+            liqsAsignadas.add(liq.id);
+            movsAAsignar.add(mov.id);
+        }
+    }
+
+    matches = matches.concat(tempMatches);
+    movimientosRestantes = movimientosRestantes.filter(m => !movsAAsignar.has(m.id));
+    liqsDisponibles = liqsDisponibles.filter(l => !liqsAsignadas.has(l.id));
+
+    return { matches, movimientosRestantes, liqsDisponibles };
+}
+
+function matchMovementsToF29(movimientosToMatch = [], impuestosList = []) {
+    let matches = [];
+    let movimientosRestantes = [...movimientosToMatch];
+    let f29Disponibles = impuestosList
+        .filter(imp => imp && !imp.conciliadoBanco)
+        .map(imp => ({
+            id: imp.id || imp.mesAno || '',
+            periodo: String(imp.mesAno || imp.id || '').trim(),
+            totalPagarF29: roundMoney(Math.abs(parseMoney(imp.totalPagarF29)))
+        }))
+        .filter(imp => imp.id && imp.totalPagarF29 > 0);
+
+    const tempMatches = [];
+    const f29Asignados = new Set();
+    const movsAAsignar = new Set();
+
+    for (const mov of movimientosRestantes) {
+        const normMov = normalizeBankMovement(mov);
+        if (normMov.cargoAbono !== 'CARGO' || normMov.monto <= 0) continue;
+        const movNormalizado = normalizeText(normMov.glosaBanco);
+        const mencionaF29 = /\b(f29|f-29|formulario 29|tgr|tesoreria|sii|impuesto|impuestos)\b/i.test(movNormalizado);
+        if (!mencionaF29) continue;
+
+        const candidatas = f29Disponibles.filter(imp => Math.abs(normMov.monto - imp.totalPagarF29) < 0.01);
+        if (candidatas.length === 1 && !f29Asignados.has(candidatas[0].id)) {
+            const imp = candidatas[0];
+            tempMatches.push({
+                movimientoId: mov.id,
+                tipoMatch: 'f29',
+                f29Periodo: imp.id,
+                totalPagarF29: imp.totalPagarF29,
+                confianza: 'alta',
+                origen: 'Impuestos Mensuales (F29)'
+            });
+            f29Asignados.add(imp.id);
+            movsAAsignar.add(mov.id);
+        }
+    }
+
+    matches = matches.concat(tempMatches);
+    movimientosRestantes = movimientosRestantes.filter(m => !movsAAsignar.has(m.id));
+    f29Disponibles = f29Disponibles.filter(f => !f29Asignados.has(f.id));
+
+    return { matches, movimientosRestantes, f29Disponibles };
+}
+
 module.exports = {
     normalizeDateISO,
     parseMoney,
@@ -370,5 +581,9 @@ module.exports = {
     diffDays,
     normalizePendingInvoice,
     applyPaymentToInvoice,
-    matchMovementsToInvoices
+    matchMovementsToInvoices,
+    normalizeHonorarioForMatch,
+    matchMovementsToHonorarios,
+    matchMovementsToLiquidaciones,
+    matchMovementsToF29
 };

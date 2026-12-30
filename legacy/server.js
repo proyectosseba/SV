@@ -4703,11 +4703,13 @@ ${String(cartolaText).substring(0, 15000)}`;
         let movimientosToMatch = [...nuevosMovimientos];
 
         if (movimientosToMatch.length === 0) {
-            // Si todos ya existían, intentar cruzar los movimientos sin conciliar que aún no tienen match
+            // Si todos ya existían, re-evaluar movimientos sin conciliar que no tienen match o solo tienen regla IA
             const unconciliatedSnap = await movsRef.where('conciliado', '==', false).get();
             unconciliatedSnap.forEach(doc => {
                 const data = doc.data();
-                if (!data.posibleMatch) movimientosToMatch.push({ id: doc.id, ...data });
+                if (!data.posibleMatch || data.posibleMatch.tipoMatch === 'regla') {
+                    movimientosToMatch.push({ id: doc.id, ...data });
+                }
             });
 
             if (movimientosToMatch.length === 0) {
@@ -4722,8 +4724,15 @@ ${String(cartolaText).substring(0, 15000)}`;
             }
         }
 
-        // 3. Buscar facturas pendientes para hacer match
-        const facturasSnap = await db.collection(`clientes/${targetClientId}/facturas`).get();
+        // 3. Cargar registros de todos los módulos operativos y maestro de cuentas en paralelo
+        const [facturasSnap, honorariosSnap, liquidacionesSnap, impuestosSnap, cuentasSnap] = await Promise.all([
+            db.collection(`clientes/${targetClientId}/facturas`).get(),
+            db.collection(`clientes/${targetClientId}/honorarios`).get(),
+            db.collection(`clientes/${targetClientId}/liquidaciones`).get(),
+            db.collection(`clientes/${targetClientId}/impuestos`).get(),
+            db.collection('maestroCuentas').where('activa', '==', true).get()
+        ]);
+
         const facturasPendientes = [];
         facturasSnap.forEach(doc => {
             const data = doc.data();
@@ -4732,18 +4741,32 @@ ${String(cartolaText).substring(0, 15000)}`;
             }
         });
 
-        // 4. Buscar maestro de cuentas para reglas de categorización
-        const cuentasSnap = await db.collection('maestroCuentas').where('activa', '==', true).get();
+        const honorariosList = [];
+        honorariosSnap.forEach(doc => honorariosList.push({ id: doc.id, ...doc.data() }));
+
+        const liquidacionesList = [];
+        liquidacionesSnap.forEach(doc => liquidacionesList.push({ id: doc.id, ...doc.data() }));
+
+        const impuestosList = [];
+        impuestosSnap.forEach(doc => impuestosList.push({ id: doc.id, ...doc.data() }));
+
         const cuentasActivas = [];
         cuentasSnap.forEach(doc => {
             cuentasActivas.push({ id: doc.id, codigo: doc.data().codigo, nombre: doc.data().nombre, tipo: doc.data().tipo });
         });
 
-        // 5. Motor Determinista de Conciliación (soporta folio, razón social, DD/MM/YYYY y TIPO en mayúscula/minúscula)
-        let { matches, movimientosRestantes } = reconciliationEngine.matchMovementsToInvoices(
-            movimientosToMatch,
-            facturasPendientes
-        );
+        // 4. Motor Determinista Multi-Módulo (RCV Facturas -> Honorarios -> Remuneraciones -> Impuestos F29)
+        const invRes = reconciliationEngine.matchMovementsToInvoices(movimientosToMatch, facturasPendientes);
+        const honRes = reconciliationEngine.matchMovementsToHonorarios(invRes.movimientosRestantes, honorariosList);
+        const liqRes = reconciliationEngine.matchMovementsToLiquidaciones(honRes.movimientosRestantes, liquidacionesList);
+        const f29Res = reconciliationEngine.matchMovementsToF29(liqRes.movimientosRestantes, impuestosList);
+
+        let matches = []
+            .concat(invRes.matches)
+            .concat(honRes.matches)
+            .concat(liqRes.matches)
+            .concat(f29Res.matches);
+        let movimientosRestantes = f29Res.movimientosRestantes;
 
         // 6. Preguntar a IA SOLO por reglas de categorización para movimientos huérfanos
         if (movimientosRestantes.length > 0 && model) {
@@ -4838,8 +4861,13 @@ ${JSON.stringify(cuentasActivas)}`;
 // POST /api/confirm-reconciliation
 app.post('/api/confirm-reconciliation', httpSecurity.requireAdmin, async (req, res) => {
     try {
-        const { rutEmpresa, movimientoId, facturaId, action } = req.body;
-        if (!rutEmpresa || !movimientoId || !facturaId || !action) return res.status(400).json({ error: 'Faltan datos.' });
+        const { rutEmpresa, movimientoId, facturaId, boletaId, liquidacionId, f29Periodo, tipoMatch, action } = req.body || {};
+        const resolvedTipo = String(tipoMatch || 'factura').trim().toLowerCase();
+        if (!rutEmpresa || !movimientoId || !action) return res.status(400).json({ error: 'Faltan datos.' });
+        if (action === 'confirm' && resolvedTipo === 'factura' && !facturaId) return res.status(400).json({ error: 'Falta facturaId.' });
+        if (action === 'confirm' && resolvedTipo === 'honorario' && !boletaId) return res.status(400).json({ error: 'Falta boletaId.' });
+        if (action === 'confirm' && resolvedTipo === 'remuneracion' && !liquidacionId) return res.status(400).json({ error: 'Falta liquidacionId.' });
+        if (action === 'confirm' && resolvedTipo === 'f29' && !f29Periodo) return res.status(400).json({ error: 'Falta f29Periodo.' });
 
         const client = await findClientByIdentifier(rutEmpresa);
         if (!client) return res.status(404).json({ error: 'Cliente no encontrado.' });
@@ -4849,62 +4877,157 @@ app.post('/api/confirm-reconciliation', httpSecurity.requireAdmin, async (req, r
         const batch = db.batch();
         const movRef = db.collection(`clientes/${targetClientId}/movimientos`).doc(movimientoId);
         let pagoAplicado = null;
+        let customMessage = null;
         
         if (action === 'confirm') {
             const movDoc = await movRef.get();
-            const factRef = db.collection(`clientes/${targetClientId}/facturas`).doc(facturaId);
-            const factDoc = await factRef.get();
-            if (!movDoc.exists || !factDoc.exists) {
-                return res.status(404).json({ error: 'Movimiento o factura no encontrados.' });
-            }
-
+            if (!movDoc.exists) return res.status(404).json({ error: 'Movimiento no encontrado.' });
             const movData = { id: movimientoId, ...movDoc.data() };
-            const factData = { id: facturaId, ...factDoc.data() };
             const periodoMov = accounting.periodoFromDate(movData.fecha);
             await assertClientPeriodOpen(targetClientId, periodoMov);
 
-            const paymentResult = reconciliationEngine.applyPaymentToInvoice(factData, movData.monto);
-            if (!paymentResult.success) {
-                return res.status(422).json({ success: false, error: paymentResult.error });
-            }
-            pagoAplicado = paymentResult.value;
+            if (resolvedTipo === 'honorario') {
+                const boletaRef = db.collection(`clientes/${targetClientId}/honorarios`).doc(boletaId);
+                const boletaSnap = await boletaRef.get();
+                if (!boletaSnap.exists) return res.status(404).json({ error: 'Boleta de honorarios no encontrada.' });
+                const bolData = { id: boletaSnap.id, ...boletaSnap.data() };
+                if (bolData.periodo) await assertClientPeriodOpen(targetClientId, bolData.periodo);
 
-            const asientoResult = accounting.buildInvoicePaymentAsiento({
-                clienteId: targetClientId,
-                cliente: targetClientData,
-                movimiento: movData,
-                factura: factData,
-                periodo: periodoMov
-            });
-            if (!asientoResult.success) {
-                return res.status(422).json({ error: asientoResult.error, details: asientoResult.details || {} });
-            }
+                const saldoPend = Number(bolData.saldoPendiente) || 0;
+                const montoMov = Math.abs(Number(movData.monto) || 0);
 
-            const asientoRefResult = accounting.addAsientoToBatch(db, batch, targetClientId, asientoResult);
-            if (!asientoRefResult.success) {
-                return res.status(422).json({ error: asientoRefResult.error, details: asientoRefResult.details || {} });
-            }
+                if (saldoPend > 0.01) {
+                    const applied = honorariosDomain.applyBankAbonoToBoleta(bolData, {
+                        monto: montoMov,
+                        movimientoId,
+                        fecha: movData.fecha || new Date().toISOString().slice(0, 10),
+                        glosa: movData.glosaBanco || ''
+                    });
+                    if (!applied.success) return res.status(422).json({ success: false, error: applied.error });
+                    batch.set(boletaRef, {
+                        montoCobrado: applied.value.montoCobrado,
+                        saldoPendiente: applied.value.saldoPendiente,
+                        estado: applied.value.estado,
+                        movimientosConciliados: applied.value.movimientosConciliados,
+                        conciliadoBanco: true,
+                        actualizadoEn: new Date().toISOString()
+                    }, { merge: true });
+                    customMessage = `Abono aplicado a BHE N°${bolData.folio || boletaId}. Estado: ${applied.value.estado}.`;
+                } else {
+                    batch.set(boletaRef, {
+                        conciliadoBanco: true,
+                        movimientosConciliados: FieldValue.arrayUnion({
+                            movimientoId,
+                            monto: montoMov,
+                            fecha: movData.fecha || new Date().toISOString().slice(0, 10),
+                            glosa: movData.glosaBanco || '',
+                            vinculoPosterior: true
+                        }),
+                        actualizadoEn: new Date().toISOString()
+                    }, { merge: true });
+                    customMessage = `Movimiento bancario vinculado a BHE N°${bolData.folio || boletaId} (ya marcada como cobrada).`;
+                }
 
-            batch.update(movRef, {
-                conciliado: true,
-                facturaConciliadaId: facturaId,
-                asientoPagoId: asientoRefResult.value,
-                esPagoParcial: pagoAplicado.esPagoParcial
-            });
-            
-            batch.update(factRef, {
-                estado: pagoAplicado.estado,
-                montoPagado: pagoAplicado.montoPagado,
-                saldoPendiente: pagoAplicado.saldoPendiente,
-                origen: 'BANCO',
-                asientoPagoId: asientoRefResult.value,
-                pagosAplicados: FieldValue.arrayUnion({
-                    movimientoId,
-                    monto: pagoAplicado.montoAplicado,
-                    fecha: movData.fecha || new Date().toISOString().slice(0, 10),
-                    asientoPagoId: asientoRefResult.value
-                })
-            });
+                batch.update(movRef, {
+                    conciliado: true,
+                    boletaId,
+                    matchHonorarios: true,
+                    tipoConciliacion: 'honorario',
+                    conciliadoCon: `BHE N°${bolData.folio || boletaId} - ${bolData.nombreReceptor || ''}`.trim(),
+                    actualizadoEn: new Date().toISOString()
+                });
+            } else if (resolvedTipo === 'remuneracion') {
+                const liqRef = db.collection(`clientes/${targetClientId}/liquidaciones`).doc(liquidacionId);
+                const liqSnap = await liqRef.get();
+                if (!liqSnap.exists) return res.status(404).json({ error: 'Liquidación de sueldo no encontrada.' });
+                const liqData = liqSnap.data() || {};
+                if (liqData.periodo) await assertClientPeriodOpen(targetClientId, liqData.periodo);
+
+                batch.set(liqRef, {
+                    conciliadoBanco: true,
+                    movimientoBancoId: movimientoId,
+                    fechaPagoBanco: movData.fecha || new Date().toISOString().slice(0, 10),
+                    actualizadoEn: new Date().toISOString()
+                }, { merge: true });
+                batch.update(movRef, {
+                    conciliado: true,
+                    liquidacionId,
+                    tipoConciliacion: 'remuneracion',
+                    conciliadoCon: `Liquidación ${liqData.trabajadorNombre || ''} (${liqData.periodo || ''})`.trim(),
+                    actualizadoEn: new Date().toISOString()
+                });
+                customMessage = `Pago de remuneración conciliado (${liqData.trabajadorNombre || liquidacionId}).`;
+            } else if (resolvedTipo === 'f29') {
+                const f29Ref = db.collection(`clientes/${targetClientId}/impuestos`).doc(f29Periodo);
+                const f29Snap = await f29Ref.get();
+                if (!f29Snap.exists) return res.status(404).json({ error: 'Declaración F29 no encontrada.' });
+
+                batch.set(f29Ref, {
+                    conciliadoBanco: true,
+                    movimientoBancoId: movimientoId,
+                    estado: 'pagado',
+                    fechaPagoBanco: movData.fecha || new Date().toISOString().slice(0, 10),
+                    actualizadoEn: new Date().toISOString()
+                }, { merge: true });
+                batch.update(movRef, {
+                    conciliado: true,
+                    f29Periodo,
+                    tipoConciliacion: 'f29',
+                    conciliadoCon: `F29 ${f29Periodo}`,
+                    actualizadoEn: new Date().toISOString()
+                });
+                customMessage = `Pago de F29 (${f29Periodo}) conciliado correctamente.`;
+            } else {
+                const factRef = db.collection(`clientes/${targetClientId}/facturas`).doc(facturaId);
+                const factDoc = await factRef.get();
+                if (!factDoc.exists) {
+                    return res.status(404).json({ error: 'Factura no encontrada.' });
+                }
+
+                const factData = { id: facturaId, ...factDoc.data() };
+                const paymentResult = reconciliationEngine.applyPaymentToInvoice(factData, movData.monto);
+                if (!paymentResult.success) {
+                    return res.status(422).json({ success: false, error: paymentResult.error });
+                }
+                pagoAplicado = paymentResult.value;
+
+                const asientoResult = accounting.buildInvoicePaymentAsiento({
+                    clienteId: targetClientId,
+                    cliente: targetClientData,
+                    movimiento: movData,
+                    factura: factData,
+                    periodo: periodoMov
+                });
+                if (!asientoResult.success) {
+                    return res.status(422).json({ error: asientoResult.error, details: asientoResult.details || {} });
+                }
+
+                const asientoRefResult = accounting.addAsientoToBatch(db, batch, targetClientId, asientoResult);
+                if (!asientoRefResult.success) {
+                    return res.status(422).json({ error: asientoRefResult.error, details: asientoRefResult.details || {} });
+                }
+
+                batch.update(movRef, {
+                    conciliado: true,
+                    facturaConciliadaId: facturaId,
+                    asientoPagoId: asientoRefResult.value,
+                    esPagoParcial: pagoAplicado.esPagoParcial
+                });
+                
+                batch.update(factRef, {
+                    estado: pagoAplicado.estado,
+                    montoPagado: pagoAplicado.montoPagado,
+                    saldoPendiente: pagoAplicado.saldoPendiente,
+                    origen: 'BANCO',
+                    asientoPagoId: asientoRefResult.value,
+                    pagosAplicados: FieldValue.arrayUnion({
+                        movimientoId,
+                        monto: pagoAplicado.montoAplicado,
+                        fecha: movData.fecha || new Date().toISOString().slice(0, 10),
+                        asientoPagoId: asientoRefResult.value
+                    })
+                });
+            }
         } else if (action === 'reject') {
             const movDoc = await movRef.get();
             if (movDoc.exists) {
@@ -4922,9 +5045,9 @@ app.post('/api/confirm-reconciliation', httpSecurity.requireAdmin, async (req, r
         res.json({
             success: true,
             pago: pagoAplicado,
-            message: pagoAplicado && pagoAplicado.esPagoParcial
+            message: customMessage || (pagoAplicado && pagoAplicado.esPagoParcial
                 ? `Abono parcial aplicado ($${pagoAplicado.montoAplicado.toLocaleString('es-CL')}). Saldo pendiente abierto: $${pagoAplicado.saldoPendiente.toLocaleString('es-CL')}.`
-                : 'Conciliación confirmada correctamente.'
+                : 'Conciliación confirmada correctamente.')
         });
     } catch(e) {
         console.error(e);

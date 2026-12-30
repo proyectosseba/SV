@@ -3270,7 +3270,38 @@ async function loadGlobalReconciliationData() {
                 let actionsHtml = '-';
 
                 if (mov.posibleMatch) {
-                    if (mov.posibleMatch.tipoMatch === 'regla' || mov.posibleMatch.cuentaId) {
+                    if (mov.posibleMatch.tipoMatch === 'honorario' && mov.posibleMatch.boletaId) {
+                        const folioLabel = mov.posibleMatch.folio ? `BHE N°${mov.posibleMatch.folio}` : 'BHE';
+                        const receptorLabel = mov.posibleMatch.receptor ? ` — ${mov.posibleMatch.receptor}` : '';
+                        const statusNote = mov.posibleMatch.yaCobrada
+                            ? ' · Vincular banco'
+                            : (mov.posibleMatch.esPagoParcial ? ` · Abono parcial (saldo $${Number(mov.posibleMatch.saldoRestanteEstimado || 0).toLocaleString('es-CL')})` : '');
+                        matchHtml = `<span class="badge" style="background: rgba(20, 184, 166, 0.14); color: #2dd4bf; border: 1px solid #2dd4bf;">
+                            🧾 Honorarios: ${folioLabel}${receptorLabel}${statusNote}
+                        </span>`;
+                        actionsHtml = `
+                            <button class="btn btn-sm btn-success" title="Confirmar cruce con Honorarios" onclick="confirmMatchGlobal('${mov.id}', '${mov.posibleMatch.boletaId}', 'confirm', 'honorario')"><i class="fas fa-check"></i></button>
+                            <button class="btn btn-sm btn-danger" title="Rechazar" onclick="confirmMatchGlobal('${mov.id}', '${mov.posibleMatch.boletaId}', 'reject', 'honorario')"><i class="fas fa-times"></i></button>
+                        `;
+                    } else if (mov.posibleMatch.tipoMatch === 'remuneracion' && mov.posibleMatch.liquidacionId) {
+                        const trabLabel = mov.posibleMatch.trabajadorNombre || 'Trabajador';
+                        const perLabel = mov.posibleMatch.periodo ? ` (${mov.posibleMatch.periodo})` : '';
+                        matchHtml = `<span class="badge" style="background: rgba(59, 130, 246, 0.14); color: #60a5fa; border: 1px solid #60a5fa;">
+                            👥 Remuneraciones: ${trabLabel}${perLabel}
+                        </span>`;
+                        actionsHtml = `
+                            <button class="btn btn-sm btn-success" title="Confirmar cruce con Remuneraciones" onclick="confirmMatchGlobal('${mov.id}', '${mov.posibleMatch.liquidacionId}', 'confirm', 'remuneracion')"><i class="fas fa-check"></i></button>
+                            <button class="btn btn-sm btn-danger" title="Rechazar" onclick="confirmMatchGlobal('${mov.id}', '${mov.posibleMatch.liquidacionId}', 'reject', 'remuneracion')"><i class="fas fa-times"></i></button>
+                        `;
+                    } else if (mov.posibleMatch.tipoMatch === 'f29' && mov.posibleMatch.f29Periodo) {
+                        matchHtml = `<span class="badge" style="background: rgba(245, 158, 11, 0.14); color: #fbbf24; border: 1px solid #fbbf24;">
+                            🏛️ Impuestos F29: ${mov.posibleMatch.f29Periodo}
+                        </span>`;
+                        actionsHtml = `
+                            <button class="btn btn-sm btn-success" title="Confirmar pago F29" onclick="confirmMatchGlobal('${mov.id}', '${mov.posibleMatch.f29Periodo}', 'confirm', 'f29')"><i class="fas fa-check"></i></button>
+                            <button class="btn btn-sm btn-danger" title="Rechazar" onclick="confirmMatchGlobal('${mov.id}', '${mov.posibleMatch.f29Periodo}', 'reject', 'f29')"><i class="fas fa-times"></i></button>
+                        `;
+                    } else if (mov.posibleMatch.tipoMatch === 'regla' || mov.posibleMatch.cuentaId) {
                         const icon = mov.posibleMatch.confianza === 'alta' ? '🔥' : '🤔';
                         const color = mov.posibleMatch.confianza === 'alta' ? '#8b5cf6' : '#c084fc'; // Purple tone for rules
                         const ctaCodigo = mov.posibleMatch.cuentaCodigo || '';
@@ -3359,10 +3390,16 @@ async function confirmMatchGlobal(movimientoId, targetId, action, tipoMatch = 'f
     
     try {
         let endpoint = `${API_BASE_URL}/confirm-reconciliation`;
-        let payload = { rutEmpresa: globalConciliacionRut, movimientoId, action };
+        let payload = { rutEmpresa: globalConciliacionRut, movimientoId, tipoMatch, action };
 
         if (tipoMatch === 'factura') {
             payload.facturaId = targetId;
+        } else if (tipoMatch === 'honorario') {
+            payload.boletaId = targetId;
+        } else if (tipoMatch === 'remuneracion') {
+            payload.liquidacionId = targetId;
+        } else if (tipoMatch === 'f29') {
+            payload.f29Periodo = targetId;
         } else if (tipoMatch === 'regla') {
             if (action === 'confirm') {
                 endpoint = `${API_BASE_URL}/manual-reconciliation`;
@@ -3374,9 +3411,7 @@ async function confirmMatchGlobal(movimientoId, targetId, action, tipoMatch = 'f
                     cuentaNombre 
                 };
             } else {
-                // If rejecting a rule, we just use confirm-reconciliation with action='reject' and ignore facturaId
-                // The backend just nulls the posibleMatch.
-                payload.facturaId = 'dummy'; // to pass backend validation in confirm-reconciliation
+                payload.facturaId = 'dummy';
             }
         }
 
@@ -3388,7 +3423,7 @@ async function confirmMatchGlobal(movimientoId, targetId, action, tipoMatch = 'f
         const result = await response.json();
         
         if (result.success) {
-            alert(action === 'confirm' ? '¡Match confirmado y conciliado!' : 'Sugerencia rechazada.');
+            alert(action === 'confirm' ? (result.message || '¡Match confirmado y conciliado!') : 'Sugerencia rechazada.');
             await loadGlobalReconciliationData();
         } else {
             alert(safeAdminError(result.error, 'No se pudo guardar el resultado.', response.status));

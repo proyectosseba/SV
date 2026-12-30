@@ -70,3 +70,54 @@ test('evita falsos duplicados y genera clave estable de movimiento bancario', ()
     assert.equal(keyA, keyB);
     assert.notEqual(keyA, keyC);
 });
+
+test('cruza abonos bancarios contra Boletas de Honorarios (pendientes y ya cobradas sin vínculo banco)', () => {
+    const movimientos = [
+        { id: 'm-bhe42', fecha: '07/12/2026', glosaBanco: 'TEF RECIBIDA INVERSIONES PACIFICO LTDA BHE 42', monto: 1695000, cargoAbono: 'ABONO' },
+        { id: 'm-bhe43', fecha: '23/12/2026', glosaBanco: 'TEF RECIBIDA COMERCIAL ANDINA S.A. BHE 43', monto: 1271250, cargoAbono: 'ABONO' },
+        { id: 'm-gasto', fecha: '09/12/2026', glosaBanco: 'PAGO AUTOMATICO PAC INTERNET FIBRA OPTICA', monto: 34990, cargoAbono: 'CARGO' }
+    ];
+    const honorarios = [
+        { id: 'bhe-42', folio: '42', fecha: '2026-12-05', nombreReceptor: 'Inversiones Pacífico Ltda', montoLiquido: 1695000, montoCobrado: 1695000, saldoPendiente: 0, estado: 'COBRADO' },
+        { id: 'bhe-43', folio: '43', fecha: '2026-12-22', nombreReceptor: 'Comercial Andina S.A', montoLiquido: 1271250, montoCobrado: 0, saldoPendiente: 1271250, estado: 'PENDIENTE' }
+    ];
+
+    const { matches, movimientosRestantes } = rec.matchMovementsToHonorarios(movimientos, honorarios);
+    assert.equal(matches.length, 2);
+    assert.equal(movimientosRestantes.length, 1);
+    assert.equal(movimientosRestantes[0].id, 'm-gasto');
+
+    const m42 = matches.find(m => m.movimientoId === 'm-bhe42');
+    assert.equal(m42.tipoMatch, 'honorario');
+    assert.equal(m42.boletaId, 'bhe-42');
+    assert.equal(m42.yaCobrada, true);
+
+    const m43 = matches.find(m => m.movimientoId === 'm-bhe43');
+    assert.equal(m43.tipoMatch, 'honorario');
+    assert.equal(m43.boletaId, 'bhe-43');
+    assert.equal(m43.yaCobrada, false);
+});
+
+test('cruza cargos bancarios contra Liquidaciones de Remuneraciones y F29', () => {
+    const movimientos = [
+        { id: 'm-sueldo', fecha: '30/12/2026', glosaBanco: 'TRANSFERENCIA SUELDO JUAN PEREZ DICIEMBRE', monto: 780000, cargoAbono: 'CARGO' },
+        { id: 'm-f29', fecha: '20/12/2026', glosaBanco: 'PAGO TGR FORMULARIO 29 SII', monto: 245000, cargoAbono: 'CARGO' }
+    ];
+    const liquidaciones = [
+        { id: '2026-12_11111111-1', periodo: '2026-12', trabajadorNombre: 'Juan Pérez', liquidacion: { liquido_pago: 780000 } }
+    ];
+    const impuestos = [
+        { id: '2026-11', mesAno: '2026-11', totalPagarF29: 245000 }
+    ];
+
+    const liqRes = rec.matchMovementsToLiquidaciones(movimientos, liquidaciones);
+    assert.equal(liqRes.matches.length, 1);
+    assert.equal(liqRes.matches[0].tipoMatch, 'remuneracion');
+    assert.equal(liqRes.matches[0].liquidacionId, '2026-12_11111111-1');
+
+    const f29Res = rec.matchMovementsToF29(liqRes.movimientosRestantes, impuestos);
+    assert.equal(f29Res.matches.length, 1);
+    assert.equal(f29Res.matches[0].tipoMatch, 'f29');
+    assert.equal(f29Res.matches[0].f29Periodo, '2026-11');
+    assert.equal(f29Res.movimientosRestantes.length, 0);
+});
