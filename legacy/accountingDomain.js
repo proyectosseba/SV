@@ -530,6 +530,24 @@ async function loadAccounts(db) {
     return accounts;
 }
 
+const ASIENTO_STATES = {
+    DRAFT: 'BORRADOR',
+    POSTED: 'CONTABILIZADO',
+    REVERSED: 'REVERSADO'
+};
+
+function roundClp(value) {
+    return Math.round(Number(value) || 0);
+}
+
+function formatAsientoCorrelativo(numeroCorrelativo, fecha = '') {
+    const n = Number(numeroCorrelativo);
+    if (!Number.isInteger(n) || n <= 0) return null;
+    const yearMatch = String(fecha || '').match(/^(\d{4})/);
+    const prefix = yearMatch ? `${yearMatch[1]}-` : '';
+    return `${prefix}${String(n).padStart(4, '0')}`;
+}
+
 function normalizeDateISO(value) {
     const raw = String(value || '').trim();
     if (!raw) return '';
@@ -547,6 +565,7 @@ function buildManualAsiento({
     periodo,
     tipoComprobante = 'TRASPASO',
     origen = 'ASIENTO_MANUAL',
+    estadoAsiento = ASIENTO_STATES.POSTED,
     glosa,
     movimientos = [],
     numeroCorrelativo = null,
@@ -563,6 +582,18 @@ function buildManualAsiento({
         ? String(tipoComprobante).trim().toUpperCase()
         : 'TRASPASO';
 
+    const estadoNorm = String(estadoAsiento || ASIENTO_STATES.POSTED).trim().toUpperCase() === ASIENTO_STATES.DRAFT
+        ? ASIENTO_STATES.DRAFT
+        : ASIENTO_STATES.POSTED;
+
+    // En CLP los montos de cada línea del asiento deben ser enteros exactos
+    const movimientosClp = (Array.isArray(movimientos) ? movimientos : []).map(m => ({
+        ...m,
+        glosa: String(m?.glosa || '').trim() || glosaClean,
+        debe: roundClp(m?.debe || 0),
+        haber: roundClp(m?.haber || 0)
+    }));
+
     const built = baseAsiento({
         clienteId,
         cliente,
@@ -571,16 +602,21 @@ function buildManualAsiento({
         origen: String(origen || 'ASIENTO_MANUAL').trim().toUpperCase(),
         referencia: referencia || { tipo: 'manual' },
         glosa: glosaClean,
-        movimientos
+        movimientos: movimientosClp
     });
     if (!built.success) return built;
 
     const value = {
         ...built.value,
-        tipoComprobante: tipoNorm
+        tipoComprobante: tipoNorm,
+        estadoAsiento: estadoNorm
     };
-    if (Number.isInteger(numeroCorrelativo) && numeroCorrelativo > 0) {
+    if (estadoNorm === ASIENTO_STATES.POSTED && Number.isInteger(numeroCorrelativo) && numeroCorrelativo > 0) {
         value.numeroCorrelativo = numeroCorrelativo;
+        value.codigoCorrelativo = formatAsientoCorrelativo(numeroCorrelativo, fechaIso);
+    } else if (estadoNorm === ASIENTO_STATES.DRAFT) {
+        value.numeroCorrelativo = null;
+        value.codigoCorrelativo = null;
     }
     return ok(value);
 }
@@ -590,14 +626,15 @@ function buildReversoAsiento(asientoOriginal = {}, { fechaReverso, motivo = '', 
         return fail('El asiento original no tiene movimientos válidos para reversar.');
     }
     const fechaIso = normalizeDateISO(fechaReverso || asientoOriginal.fecha || new Date().toISOString().slice(0, 10));
-    const numLabel = asientoOriginal.numeroCorrelativo ? `#${asientoOriginal.numeroCorrelativo}` : (asientoOriginal.id || '');
+    const numLabel = asientoOriginal.codigoCorrelativo
+        || (asientoOriginal.numeroCorrelativo ? `#${asientoOriginal.numeroCorrelativo}` : (asientoOriginal.id || ''));
     const motivoClean = String(motivo || '').trim();
     const glosa = `Reverso Asiento ${numLabel}${motivoClean ? ` (${motivoClean})` : ''}: ${asientoOriginal.glosa || ''}`.trim();
 
     const movimientosInvertidos = asientoOriginal.movimientos.map(m => ({
         cuenta: m.cuenta,
-        debe: roundMoney(m.haber || 0),
-        haber: roundMoney(m.debe || 0),
+        debe: roundClp(m.haber || 0),
+        haber: roundClp(m.debe || 0),
         glosa: `Reverso: ${m.glosa || asientoOriginal.glosa || ''}`.trim()
     }));
 
@@ -608,14 +645,108 @@ function buildReversoAsiento(asientoOriginal = {}, { fechaReverso, motivo = '', 
         periodo: periodoFromDate(fechaIso),
         tipoComprobante: 'REVERSO',
         origen: 'REVERSO',
+        estadoAsiento: ASIENTO_STATES.POSTED,
         glosa,
         movimientos: movimientosInvertidos,
         numeroCorrelativo,
         referencia: {
             tipo: 'reverso',
             asientoOriginalId: asientoOriginal.id || null,
-            asientoOriginalNumero: asientoOriginal.numeroCorrelativo || null
+            asientoOriginalNumero: asientoOriginal.numeroCorrelativo || null,
+            asientoOriginalCodigo: asientoOriginal.codigoCorrelativo || null
         }
+    });
+}
+
+function findAccountByCodeOrFallback(accounts = [], code, fallbackAccount) {
+    const found = (Array.isArray(accounts) ? accounts : []).find(a => a && String(a.codigo || '').trim() === String(code) && a.activa !== false);
+    return found || fallbackAccount;
+}
+
+function buildHonorarioPaymentAsiento({ clienteId, cliente = {}, movimiento = {}, boleta = {}, accounts = [], periodo, numeroCorrelativo = null } = {}) {
+    const monto = roundClp(Math.abs(movimiento.monto || 0));
+    if (monto <= 0) return fail('El abono bancario de honorarios debe ser mayor a cero.');
+    const banco = findAccountByCodeOrFallback(accounts, '1102', DEFAULT_ACCOUNTS.banco);
+    const esSegundaCat = String(cliente.regimenTributario || '').trim().toUpperCase() === 'SEGUNDA_CATEGORIA_HONORARIOS';
+    const fallbackIngHon = { id: 'default-ing-honorarios', codigo: '4102', nombre: 'Ingresos por Honorarios', tipo: 'Ingreso', imputable: true, activa: true };
+    const fallbackHonCobrar = { id: 'default-hon-cobrar', codigo: '1106', nombre: 'Honorarios por Cobrar', tipo: 'Activo', imputable: true, activa: true };
+    const contraparte = esSegundaCat
+        ? findAccountByCodeOrFallback(accounts, '4102', findAccountByCodeOrFallback(accounts, '1106', fallbackIngHon))
+        : findAccountByCodeOrFallback(accounts, '1106', findAccountByCodeOrFallback(accounts, '4102', fallbackHonCobrar));
+
+    const folio = boleta.folio || boleta.id || 's/f';
+    const glosa = `Cobro conciliado BHE N°${folio}${boleta.nombreReceptor ? ` — ${boleta.nombreReceptor}` : ''}`;
+
+    return buildManualAsiento({
+        clienteId,
+        cliente,
+        fecha: movimiento.fecha,
+        periodo: periodo || periodoFromDate(movimiento.fecha),
+        tipoComprobante: 'INGRESO',
+        origen: 'CONCILIACION_HONORARIOS',
+        estadoAsiento: ASIENTO_STATES.POSTED,
+        glosa,
+        numeroCorrelativo,
+        referencia: { tipo: 'conciliacion_honorario', movimientoId: movimiento.id || null, boletaId: boleta.id || null },
+        movimientos: [
+            { cuenta: banco, debe: monto, haber: 0, glosa },
+            { cuenta: contraparte, debe: 0, haber: monto, glosa }
+        ]
+    });
+}
+
+function buildRemuneracionPaymentAsiento({ clienteId, cliente = {}, movimiento = {}, liquidacion = {}, accounts = [], periodo, numeroCorrelativo = null } = {}) {
+    const monto = roundClp(Math.abs(movimiento.monto || 0));
+    if (monto <= 0) return fail('El pago bancario de remuneración debe ser mayor a cero.');
+    const banco = findAccountByCodeOrFallback(accounts, '1102', DEFAULT_ACCOUNTS.banco);
+    const fallbackRemPagar = { id: 'default-rem-pagar', codigo: '2104', nombre: 'Remuneraciones por Pagar', tipo: 'Pasivo', imputable: true, activa: true };
+    const contraparte = findAccountByCodeOrFallback(accounts, '2104', fallbackRemPagar);
+    const glosa = `Pago remuneración conciliado — ${liquidacion.trabajadorNombre || liquidacion.id || ''} (${liquidacion.periodo || ''})`.trim();
+
+    return buildManualAsiento({
+        clienteId,
+        cliente,
+        fecha: movimiento.fecha,
+        periodo: periodo || periodoFromDate(movimiento.fecha),
+        tipoComprobante: 'EGRESO',
+        origen: 'CONCILIACION_REMUNERACIONES',
+        estadoAsiento: ASIENTO_STATES.POSTED,
+        glosa,
+        numeroCorrelativo,
+        referencia: { tipo: 'conciliacion_remuneracion', movimientoId: movimiento.id || null, liquidacionId: liquidacion.id || null },
+        movimientos: [
+            { cuenta: contraparte, debe: monto, haber: 0, glosa },
+            { cuenta: banco, debe: 0, haber: monto, glosa }
+        ]
+    });
+}
+
+function buildF29PaymentAsiento({ clienteId, cliente = {}, movimiento = {}, f29Periodo = '', accounts = [], periodo, numeroCorrelativo = null } = {}) {
+    const monto = roundClp(Math.abs(movimiento.monto || 0));
+    if (monto <= 0) return fail('El pago bancario de F29 debe ser mayor a cero.');
+    const banco = findAccountByCodeOrFallback(accounts, '1102', DEFAULT_ACCOUNTS.banco);
+    const esSegundaCat = String(cliente.regimenTributario || '').trim().toUpperCase() === 'SEGUNDA_CATEGORIA_HONORARIOS';
+    const fallbackRetHon = { id: 'default-ret-hon-pagar', codigo: '2107', nombre: 'Retención de Honorarios por Pagar (F29)', tipo: 'Pasivo', imputable: true, activa: true };
+    const contraparte = esSegundaCat
+        ? findAccountByCodeOrFallback(accounts, '2107', fallbackRetHon)
+        : findAccountByCodeOrFallback(accounts, '2103', DEFAULT_ACCOUNTS.ivaDebito);
+    const glosa = `Pago impuestos mensuales F29 período ${f29Periodo}`;
+
+    return buildManualAsiento({
+        clienteId,
+        cliente,
+        fecha: movimiento.fecha,
+        periodo: periodo || periodoFromDate(movimiento.fecha),
+        tipoComprobante: 'EGRESO',
+        origen: 'CONCILIACION_F29',
+        estadoAsiento: ASIENTO_STATES.POSTED,
+        glosa,
+        numeroCorrelativo,
+        referencia: { tipo: 'conciliacion_f29', movimientoId: movimiento.id || null, f29Periodo },
+        movimientos: [
+            { cuenta: contraparte, debe: monto, haber: 0, glosa },
+            { cuenta: banco, debe: 0, haber: monto, glosa }
+        ]
     });
 }
 
@@ -632,8 +763,10 @@ function buildLibroMayor(asientos = [], { cuentaCodigo = '', periodo = '' } = {}
     const periodoNorm = periodo ? normalizePeriodo(periodo) : '';
     const codigoFiltro = String(cuentaCodigo || '').trim();
 
+    // Solo asientos CONTABILIZADOS / REVERSADOS (nunca borradores sin contabilizar)
     const sortedAsientos = [...asientos]
         .filter(a => a && Array.isArray(a.movimientos))
+        .filter(a => String(a.estadoAsiento || ASIENTO_STATES.POSTED).toUpperCase() !== ASIENTO_STATES.DRAFT)
         .filter(a => !periodoNorm || (a.periodo && a.periodo.id === periodoNorm) || periodoFromDate(a.fecha) === periodoNorm)
         .sort((a, b) => {
             const fa = String(a.fecha || '');
@@ -666,17 +799,18 @@ function buildLibroMayor(asientos = [], { cuentaCodigo = '', periodo = '' } = {}
                 });
             }
             const ledger = accountsMap.get(codigo);
-            const debe = roundMoney(mov.debe || 0);
-            const haber = roundMoney(mov.haber || 0);
-            ledger.totalDebe = roundMoney(ledger.totalDebe + debe);
-            ledger.totalHaber = roundMoney(ledger.totalHaber + haber);
+            const debe = roundClp(mov.debe || 0);
+            const haber = roundClp(mov.haber || 0);
+            ledger.totalDebe = roundClp(ledger.totalDebe + debe);
+            ledger.totalHaber = roundClp(ledger.totalHaber + haber);
 
             const delta = ledger.naturaleza === 'DEUDORA' ? (debe - haber) : (haber - debe);
-            ledger.saldoFinal = roundMoney(ledger.saldoFinal + delta);
+            ledger.saldoFinal = roundClp(ledger.saldoFinal + delta);
 
             ledger.movimientos.push({
                 asientoId: asiento.id || null,
                 numeroCorrelativo: asiento.numeroCorrelativo || null,
+                codigoCorrelativo: asiento.codigoCorrelativo || formatAsientoCorrelativo(asiento.numeroCorrelativo, asiento.fecha),
                 fecha: asiento.fecha || '',
                 origen: asiento.origen || 'ASIENTO',
                 tipoComprobante: asiento.tipoComprobante || asiento.origen || 'ASIENTO',
@@ -691,7 +825,7 @@ function buildLibroMayor(asientos = [], { cuentaCodigo = '', periodo = '' } = {}
     const cuentas = Array.from(accountsMap.values())
         .sort((a, b) => a.codigo.localeCompare(b.codigo, 'es', { numeric: true }))
         .map(c => {
-            const diff = roundMoney(c.totalDebe - c.totalHaber);
+            const diff = roundClp(c.totalDebe - c.totalHaber);
             return {
                 ...c,
                 saldoDeudor: diff > 0 ? diff : 0,
@@ -699,23 +833,33 @@ function buildLibroMayor(asientos = [], { cuentaCodigo = '', periodo = '' } = {}
             };
         });
 
-    const totalDebe = roundMoney(cuentas.reduce((acc, c) => acc + c.totalDebe, 0));
-    const totalHaber = roundMoney(cuentas.reduce((acc, c) => acc + c.totalHaber, 0));
+    const totalDebe = roundClp(cuentas.reduce((acc, c) => acc + c.totalDebe, 0));
+    const totalHaber = roundClp(cuentas.reduce((acc, c) => acc + c.totalHaber, 0));
 
     return {
         periodo: periodoNorm || 'TODOS',
         totalCuentas: cuentas.length,
         totalDebe,
         totalHaber,
-        diferencia: roundMoney(totalDebe - totalHaber),
+        diferencia: roundClp(totalDebe - totalHaber),
         cuentas
     };
 }
 
-function addAsientoToBatch(db, batch, clienteId, asientoResult) {
+function addAsientoToBatch(db, batch, clienteId, asientoResult, { numeroCorrelativo = null } = {}) {
     if (!asientoResult.success) return asientoResult;
     const asientoRef = db.collection(`clientes/${clienteId}/asientos`).doc();
-    batch.set(asientoRef, { ...asientoResult.value, numero: asientoRef.id });
+    const payload = {
+        ...asientoResult.value,
+        estadoAsiento: asientoResult.value.estadoAsiento || ASIENTO_STATES.POSTED,
+        numero: asientoRef.id
+    };
+    const corr = Number(numeroCorrelativo || payload.numeroCorrelativo) || null;
+    if (corr) {
+        payload.numeroCorrelativo = corr;
+        payload.codigoCorrelativo = formatAsientoCorrelativo(corr, payload.fecha);
+    }
+    batch.set(asientoRef, payload);
     return ok(asientoRef.id);
 }
 
@@ -724,7 +868,10 @@ module.exports = {
     ACCOUNT_TYPES,
     VAT_TREATMENTS,
     PERIOD_STATES,
+    ASIENTO_STATES,
     DEFAULT_ACCOUNTS,
+    roundClp,
+    formatAsientoCorrelativo,
     normalizeVatTreatment,
     clampFactor,
     normalizeDte,
@@ -745,6 +892,9 @@ module.exports = {
     computeCreditNoteBalanceAdjustment,
     buildManualBankAsiento,
     buildInvoicePaymentAsiento,
+    buildHonorarioPaymentAsiento,
+    buildRemuneracionPaymentAsiento,
+    buildF29PaymentAsiento,
     buildManualAsiento,
     buildReversoAsiento,
     accountNature,

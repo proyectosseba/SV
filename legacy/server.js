@@ -4886,12 +4886,28 @@ app.post('/api/confirm-reconciliation', httpSecurity.requireAdmin, async (req, r
             const periodoMov = accounting.periodoFromDate(movData.fecha);
             await assertClientPeriodOpen(targetClientId, periodoMov);
 
+            const activeAccounts = await accounting.loadAccounts(db);
+            const corrNum = await allocateAsientoCorrelativo(targetClientId, movData.fecha);
+
             if (resolvedTipo === 'honorario') {
                 const boletaRef = db.collection(`clientes/${targetClientId}/honorarios`).doc(boletaId);
                 const boletaSnap = await boletaRef.get();
                 if (!boletaSnap.exists) return res.status(404).json({ error: 'Boleta de honorarios no encontrada.' });
                 const bolData = { id: boletaSnap.id, ...boletaSnap.data() };
                 if (bolData.periodo) await assertClientPeriodOpen(targetClientId, bolData.periodo);
+
+                const asientoResult = accounting.buildHonorarioPaymentAsiento({
+                    clienteId: targetClientId,
+                    cliente: targetClientData,
+                    movimiento: movData,
+                    boleta: bolData,
+                    accounts: activeAccounts,
+                    periodo: periodoMov,
+                    numeroCorrelativo: corrNum
+                });
+                if (!asientoResult.success) return res.status(422).json({ error: asientoResult.error, details: asientoResult.details || {} });
+                const asientoRefResult = accounting.addAsientoToBatch(db, batch, targetClientId, asientoResult, { numeroCorrelativo: corrNum });
+                if (!asientoRefResult.success) return res.status(422).json({ error: asientoRefResult.error });
 
                 const saldoPend = Number(bolData.saldoPendiente) || 0;
                 const montoMov = Math.abs(Number(movData.monto) || 0);
@@ -4910,22 +4926,25 @@ app.post('/api/confirm-reconciliation', httpSecurity.requireAdmin, async (req, r
                         estado: applied.value.estado,
                         movimientosConciliados: applied.value.movimientosConciliados,
                         conciliadoBanco: true,
+                        asientoPagoId: asientoRefResult.value,
                         actualizadoEn: new Date().toISOString()
                     }, { merge: true });
-                    customMessage = `Abono aplicado a BHE N°${bolData.folio || boletaId}. Estado: ${applied.value.estado}.`;
+                    customMessage = `Abono aplicado a BHE N°${bolData.folio || boletaId} y contabilizado en Asiento ${asientoResult.value.codigoCorrelativo || '#' + corrNum}.`;
                 } else {
                     batch.set(boletaRef, {
                         conciliadoBanco: true,
+                        asientoPagoId: asientoRefResult.value,
                         movimientosConciliados: FieldValue.arrayUnion({
                             movimientoId,
                             monto: montoMov,
                             fecha: movData.fecha || new Date().toISOString().slice(0, 10),
                             glosa: movData.glosaBanco || '',
+                            asientoPagoId: asientoRefResult.value,
                             vinculoPosterior: true
                         }),
                         actualizadoEn: new Date().toISOString()
                     }, { merge: true });
-                    customMessage = `Movimiento bancario vinculado a BHE N°${bolData.folio || boletaId} (ya marcada como cobrada).`;
+                    customMessage = `BHE N°${bolData.folio || boletaId} vinculada al banco y contabilizada en Asiento ${asientoResult.value.codigoCorrelativo || '#' + corrNum}.`;
                 }
 
                 batch.update(movRef, {
@@ -4933,6 +4952,7 @@ app.post('/api/confirm-reconciliation', httpSecurity.requireAdmin, async (req, r
                     boletaId,
                     matchHonorarios: true,
                     tipoConciliacion: 'honorario',
+                    asientoPagoId: asientoRefResult.value,
                     conciliadoCon: `BHE N°${bolData.folio || boletaId} - ${bolData.nombreReceptor || ''}`.trim(),
                     actualizadoEn: new Date().toISOString()
                 });
@@ -4940,12 +4960,26 @@ app.post('/api/confirm-reconciliation', httpSecurity.requireAdmin, async (req, r
                 const liqRef = db.collection(`clientes/${targetClientId}/liquidaciones`).doc(liquidacionId);
                 const liqSnap = await liqRef.get();
                 if (!liqSnap.exists) return res.status(404).json({ error: 'Liquidación de sueldo no encontrada.' });
-                const liqData = liqSnap.data() || {};
+                const liqData = { id: liqSnap.id, ...(liqSnap.data() || {}) };
                 if (liqData.periodo) await assertClientPeriodOpen(targetClientId, liqData.periodo);
+
+                const asientoResult = accounting.buildRemuneracionPaymentAsiento({
+                    clienteId: targetClientId,
+                    cliente: targetClientData,
+                    movimiento: movData,
+                    liquidacion: liqData,
+                    accounts: activeAccounts,
+                    periodo: periodoMov,
+                    numeroCorrelativo: corrNum
+                });
+                if (!asientoResult.success) return res.status(422).json({ error: asientoResult.error, details: asientoResult.details || {} });
+                const asientoRefResult = accounting.addAsientoToBatch(db, batch, targetClientId, asientoResult, { numeroCorrelativo: corrNum });
+                if (!asientoRefResult.success) return res.status(422).json({ error: asientoRefResult.error });
 
                 batch.set(liqRef, {
                     conciliadoBanco: true,
                     movimientoBancoId: movimientoId,
+                    asientoPagoId: asientoRefResult.value,
                     fechaPagoBanco: movData.fecha || new Date().toISOString().slice(0, 10),
                     actualizadoEn: new Date().toISOString()
                 }, { merge: true });
@@ -4953,18 +4987,33 @@ app.post('/api/confirm-reconciliation', httpSecurity.requireAdmin, async (req, r
                     conciliado: true,
                     liquidacionId,
                     tipoConciliacion: 'remuneracion',
+                    asientoPagoId: asientoRefResult.value,
                     conciliadoCon: `Liquidación ${liqData.trabajadorNombre || ''} (${liqData.periodo || ''})`.trim(),
                     actualizadoEn: new Date().toISOString()
                 });
-                customMessage = `Pago de remuneración conciliado (${liqData.trabajadorNombre || liquidacionId}).`;
+                customMessage = `Pago de remuneración conciliado y contabilizado en Asiento ${asientoResult.value.codigoCorrelativo || '#' + corrNum}.`;
             } else if (resolvedTipo === 'f29') {
                 const f29Ref = db.collection(`clientes/${targetClientId}/impuestos`).doc(f29Periodo);
                 const f29Snap = await f29Ref.get();
                 if (!f29Snap.exists) return res.status(404).json({ error: 'Declaración F29 no encontrada.' });
 
+                const asientoResult = accounting.buildF29PaymentAsiento({
+                    clienteId: targetClientId,
+                    cliente: targetClientData,
+                    movimiento: movData,
+                    f29Periodo,
+                    accounts: activeAccounts,
+                    periodo: periodoMov,
+                    numeroCorrelativo: corrNum
+                });
+                if (!asientoResult.success) return res.status(422).json({ error: asientoResult.error, details: asientoResult.details || {} });
+                const asientoRefResult = accounting.addAsientoToBatch(db, batch, targetClientId, asientoResult, { numeroCorrelativo: corrNum });
+                if (!asientoRefResult.success) return res.status(422).json({ error: asientoRefResult.error });
+
                 batch.set(f29Ref, {
                     conciliadoBanco: true,
                     movimientoBancoId: movimientoId,
+                    asientoPagoId: asientoRefResult.value,
                     estado: 'pagado',
                     fechaPagoBanco: movData.fecha || new Date().toISOString().slice(0, 10),
                     actualizadoEn: new Date().toISOString()
@@ -4973,10 +5022,11 @@ app.post('/api/confirm-reconciliation', httpSecurity.requireAdmin, async (req, r
                     conciliado: true,
                     f29Periodo,
                     tipoConciliacion: 'f29',
+                    asientoPagoId: asientoRefResult.value,
                     conciliadoCon: `F29 ${f29Periodo}`,
                     actualizadoEn: new Date().toISOString()
                 });
-                customMessage = `Pago de F29 (${f29Periodo}) conciliado correctamente.`;
+                customMessage = `Pago de F29 (${f29Periodo}) conciliado y contabilizado en Asiento ${asientoResult.value.codigoCorrelativo || '#' + corrNum}.`;
             } else {
                 const factRef = db.collection(`clientes/${targetClientId}/facturas`).doc(facturaId);
                 const factDoc = await factRef.get();
@@ -5002,7 +5052,7 @@ app.post('/api/confirm-reconciliation', httpSecurity.requireAdmin, async (req, r
                     return res.status(422).json({ error: asientoResult.error, details: asientoResult.details || {} });
                 }
 
-                const asientoRefResult = accounting.addAsientoToBatch(db, batch, targetClientId, asientoResult);
+                const asientoRefResult = accounting.addAsientoToBatch(db, batch, targetClientId, asientoResult, { numeroCorrelativo: corrNum });
                 if (!asientoRefResult.success) {
                     return res.status(422).json({ error: asientoRefResult.error, details: asientoRefResult.details || {} });
                 }
@@ -5088,8 +5138,9 @@ app.post('/api/manual-reconciliation', httpSecurity.requireAdmin, async (req, re
             return res.status(422).json({ error: asientoResult.error, details: asientoResult.details || {} });
         }
 
+        const corrNum = await allocateAsientoCorrelativo(targetClientId, movDoc.data().fecha);
         const batch = db.batch();
-        const asientoRefResult = accounting.addAsientoToBatch(db, batch, targetClientId, asientoResult);
+        const asientoRefResult = accounting.addAsientoToBatch(db, batch, targetClientId, asientoResult, { numeroCorrelativo: corrNum });
         if (!asientoRefResult.success) {
             return res.status(422).json({ error: asientoRefResult.error, details: asientoRefResult.details || {} });
         }
@@ -5281,14 +5332,54 @@ app.get('/api/asientos', async (req, res) => {
     }
 });
 
-async function getNextAsientoCorrelativo(clienteId) {
-    const snap = await db.collection(`clientes/${clienteId}/asientos`).get();
-    let maxNum = 0;
-    snap.forEach(doc => {
-        const n = Number(doc.data()?.numeroCorrelativo) || 0;
-        if (n > maxNum) maxNum = n;
+// Asignación atómica e inmutable de correlativo por cliente y año tributario (Firestore Transaction)
+async function allocateAsientoCorrelativo(clienteId, fechaOrPeriodo = '', count = 1) {
+    const yearMatch = String(fechaOrPeriodo || new Date().toISOString()).match(/^(\d{4})/);
+    const anio = yearMatch ? yearMatch[1] : String(new Date().getFullYear());
+    const counterRef = db.collection(`clientes/${clienteId}/contadores`).doc(`asientos_${anio}`);
+
+    const qty = Math.max(1, Number(count) || 1);
+    const startNum = await db.runTransaction(async (tx) => {
+        const counterSnap = await tx.get(counterRef);
+        let currentMax = 0;
+        if (counterSnap.exists && Number.isInteger(Number(counterSnap.data()?.ultimoCorrelativo))) {
+            currentMax = Number(counterSnap.data().ultimoCorrelativo);
+        } else {
+            const existingSnap = await db.collection(`clientes/${clienteId}/asientos`).get();
+            existingSnap.forEach(doc => {
+                const d = doc.data() || {};
+                const docYear = String(d.fecha || d.periodo?.id || '').slice(0, 4);
+                const n = Number(d.numeroCorrelativo) || 0;
+                if ((!docYear || docYear === anio) && n > currentMax) currentMax = n;
+            });
+        }
+        const nextFirst = currentMax + 1;
+        const nextLast = currentMax + qty;
+        tx.set(counterRef, {
+            anio,
+            ultimoCorrelativo: nextLast,
+            actualizadoEn: new Date().toISOString()
+        }, { merge: true });
+        return nextFirst;
     });
-    return maxNum + 1;
+
+    return qty === 1 ? startNum : Array.from({ length: qty }, (_, i) => startNum + i);
+}
+
+async function writeAsientoAuditLog(clienteId, { asientoId, numeroCorrelativo = null, codigoCorrelativo = null, accion, usuario = 'contador', detalle = '' }) {
+    try {
+        await db.collection(`clientes/${clienteId}/auditoriaAsientos`).add({
+            asientoId: asientoId || null,
+            numeroCorrelativo,
+            codigoCorrelativo,
+            accion,
+            usuario,
+            detalle,
+            creadoEn: new Date().toISOString()
+        });
+    } catch (auditErr) {
+        console.warn('No se pudo escribir auditoriaAsientos:', errorSanitizer.sanitizeForLog(auditErr));
+    }
 }
 
 async function resolveAsientoMovimientosCuentas(rawMovimientos = []) {
@@ -5303,79 +5394,67 @@ async function resolveAsientoMovimientosCuentas(rawMovimientos = []) {
         const resolved = (lookupId && byId.get(lookupId)) || (lookupCode && byCode.get(lookupCode)) || cuentaInput;
         return {
             cuenta: resolved,
-            debe: Number(line?.debe) || 0,
-            haber: Number(line?.haber) || 0,
+            debe: accounting.roundClp(line?.debe || 0),
+            haber: accounting.roundClp(line?.haber || 0),
             glosa: String(line?.glosa || '').trim()
         };
     });
 }
 
-// POST /api/admin/asientos/numerar — asigna numeración correlativa cronológica a los asientos del cliente
+// POST /api/admin/asientos/numerar — solo migración única de asientos legados sin correlativo (prohíbe renumerar existentes)
 app.post('/api/admin/asientos/numerar', httpSecurity.requireAdmin, async (req, res) => {
     try {
         if (!db) return res.status(503).json({ success: false, error: 'Firestore no está disponible.' });
         const { rutCliente, renumerarTodos = false } = req.body || {};
         if (!rutCliente) return res.status(400).json({ success: false, error: 'Falta rutCliente.' });
+        if (renumerarTodos) {
+            return res.status(409).json({
+                success: false,
+                code: 'CORRELATIVO_INMUTABLE',
+                error: 'No está permitido renumerar asientos ya contabilizados. Los correlativos son automáticos e inmutables.'
+            });
+        }
 
         const client = await findClientByIdentifier(rutCliente);
         if (!client) return res.status(404).json({ success: false, error: 'Cliente no encontrado.' });
 
         const snap = await db.collection(`clientes/${client.id}/asientos`).get();
-        const docs = snap.docs
+        const unnumbered = snap.docs
             .map(doc => ({ id: doc.id, ref: doc.ref, data: doc.data() || {} }))
-            .sort((a, b) => {
-                const fa = String(a.data.fecha || '');
-                const fb = String(b.data.fecha || '');
-                if (fa !== fb) return fa.localeCompare(fb);
-                const ca = String(a.data.creadoEn || '');
-                const cb = String(b.data.creadoEn || '');
-                if (ca !== cb) return ca.localeCompare(cb);
-                return a.id.localeCompare(b.id);
-            });
+            .filter(d => String(d.data.estadoAsiento || 'CONTABILIZADO').toUpperCase() !== 'BORRADOR')
+            .filter(d => !Number.isInteger(Number(d.data.numeroCorrelativo)) || Number(d.data.numeroCorrelativo) <= 0)
+            .sort((a, b) => String(a.data.fecha || '').localeCompare(String(b.data.fecha || '')));
 
-        let nextNum = 1;
-        if (!renumerarTodos) {
-            docs.forEach(d => {
-                const n = Number(d.data.numeroCorrelativo) || 0;
-                if (n >= nextNum) nextNum = n + 1;
+        let actualizados = 0;
+        for (const item of unnumbered) {
+            const corr = await allocateAsientoCorrelativo(client.id, item.data.fecha);
+            await item.ref.update({
+                numeroCorrelativo: corr,
+                codigoCorrelativo: accounting.formatAsientoCorrelativo(corr, item.data.fecha),
+                estadoAsiento: item.data.estadoAsiento || 'CONTABILIZADO',
+                actualizadoEn: new Date().toISOString()
             });
+            actualizados++;
         }
 
-        const batch = db.batch();
-        let actualizados = 0;
-        docs.forEach((d, idx) => {
-            if (renumerarTodos) {
-                const targetNum = idx + 1;
-                if (Number(d.data.numeroCorrelativo) !== targetNum) {
-                    batch.update(d.ref, { numeroCorrelativo: targetNum, actualizadoEn: new Date().toISOString() });
-                    actualizados++;
-                }
-            } else if (!Number.isInteger(Number(d.data.numeroCorrelativo)) || Number(d.data.numeroCorrelativo) <= 0) {
-                batch.update(d.ref, { numeroCorrelativo: nextNum++, actualizadoEn: new Date().toISOString() });
-                actualizados++;
-            }
-        });
-
-        if (actualizados > 0) await batch.commit();
         res.json({
             success: true,
-            totalAsientos: docs.length,
             numerados: actualizados,
             message: actualizados > 0
-                ? `Se numeraron ${actualizados} asiento(s) correlativamente.`
-                : 'Todos los asientos ya tienen numeración correlativa.'
+                ? `Se asignó correlativo automático a ${actualizados} asiento(s) legado(s) sin número.`
+                : 'Todos los asientos contabilizados ya tienen correlativo automático.'
         });
     } catch (e) {
-        console.error('Error numerando asientos:', errorSanitizer.sanitizeForLog(e));
-        res.status(e.status || 500).json({ success: false, error: e.message || 'No se pudieron numerar los asientos.' });
+        console.error('Error numerando asientos legados:', errorSanitizer.sanitizeForLog(e));
+        res.status(e.status || 500).json({ success: false, error: e.message || 'No se pudieron regularizar correlativos.' });
     }
 });
 
-// POST /api/admin/asientos — crear asiento contable manual (contabilidad completa)
+// POST /api/admin/asientos — crear asiento contable manual (BORRADOR editable o CONTABILIZADO inmutable con correlativo automático)
 app.post('/api/admin/asientos', httpSecurity.requireAdmin, async (req, res) => {
     try {
         if (!db) return res.status(503).json({ success: false, error: 'Firestore no está disponible.' });
-        const { rutCliente, fecha, tipoComprobante, glosa, movimientos } = req.body || {};
+        const { rutCliente, fecha, tipoComprobante, glosa, movimientos, estadoAsiento = 'CONTABILIZADO' } = req.body || {};
         if (!rutCliente) return res.status(400).json({ success: false, error: 'Falta rutCliente.' });
 
         const client = await findClientByIdentifier(rutCliente);
@@ -5385,8 +5464,10 @@ app.post('/api/admin/asientos', httpSecurity.requireAdmin, async (req, res) => {
         if (!periodoMov) return res.status(400).json({ success: false, error: 'Fecha inválida (use YYYY-MM-DD).' });
         await assertClientPeriodOpen(client.id, periodoMov);
 
+        const isDraft = String(estadoAsiento || '').trim().toUpperCase() === 'BORRADOR';
         const resolvedLines = await resolveAsientoMovimientosCuentas(movimientos);
-        const numeroCorrelativo = await getNextAsientoCorrelativo(client.id);
+        const numeroCorrelativo = isDraft ? null : await allocateAsientoCorrelativo(client.id, fecha);
+
         const built = accounting.buildManualAsiento({
             clienteId: client.id,
             cliente: client.data,
@@ -5394,6 +5475,7 @@ app.post('/api/admin/asientos', httpSecurity.requireAdmin, async (req, res) => {
             periodo: periodoMov,
             tipoComprobante: tipoComprobante || 'TRASPASO',
             origen: 'ASIENTO_MANUAL',
+            estadoAsiento: isDraft ? 'BORRADOR' : 'CONTABILIZADO',
             glosa,
             movimientos: resolvedLines,
             numeroCorrelativo
@@ -5403,19 +5485,33 @@ app.post('/api/admin/asientos', httpSecurity.requireAdmin, async (req, res) => {
         }
 
         const asientoRef = db.collection(`clientes/${client.id}/asientos`).doc();
+        const usuario = (req.authUser && req.authUser.email) || 'contador';
+        const nowIso = new Date().toISOString();
         const docPayload = {
             ...built.value,
             numero: asientoRef.id,
-            creadoPor: (req.authUser && req.authUser.email) || 'contador',
-            creadoEn: new Date().toISOString()
+            creadoPor: usuario,
+            creadoEn: nowIso,
+            ...(isDraft ? {} : { contabilizadoPor: usuario, contabilizadoEn: nowIso })
         };
         await asientoRef.set(docPayload);
+
+        await writeAsientoAuditLog(client.id, {
+            asientoId: asientoRef.id,
+            numeroCorrelativo: docPayload.numeroCorrelativo || null,
+            codigoCorrelativo: docPayload.codigoCorrelativo || null,
+            accion: isDraft ? 'CREAR_BORRADOR' : 'CONTABILIZAR_MANUAL',
+            usuario,
+            detalle: docPayload.glosa
+        });
 
         res.json({
             success: true,
             id: asientoRef.id,
             data: { id: asientoRef.id, ...docPayload },
-            message: `Asiento #${numeroCorrelativo} registrado correctamente.`
+            message: isDraft
+                ? 'Borrador guardado. Podrás editarlo o contabilizarlo cuando esté listo.'
+                : `Asiento ${docPayload.codigoCorrelativo || '#' + numeroCorrelativo} contabilizado correctamente.`
         });
     } catch (e) {
         console.error('Error creando asiento manual:', errorSanitizer.sanitizeForLog(e));
@@ -5423,12 +5519,12 @@ app.post('/api/admin/asientos', httpSecurity.requireAdmin, async (req, res) => {
     }
 });
 
-// PUT /api/admin/asientos/:asientoId — editar / regularizar un asiento existente (solo en período abierto)
-app.put('/api/admin/asientos/:asientoId', httpSecurity.requireAdmin, async (req, res) => {
+// POST /api/admin/asientos/:asientoId/contabilizar — pasa un BORRADOR a CONTABILIZADO asignando correlativo automático
+app.post('/api/admin/asientos/:asientoId/contabilizar', httpSecurity.requireAdmin, async (req, res) => {
     try {
         if (!db) return res.status(503).json({ success: false, error: 'Firestore no está disponible.' });
         const { asientoId } = req.params;
-        const { rutCliente, fecha, tipoComprobante, glosa, movimientos, motivoEdicion } = req.body || {};
+        const { rutCliente } = req.body || {};
         if (!rutCliente || !asientoId) return res.status(400).json({ success: false, error: 'Faltan parámetros.' });
 
         const client = await findClientByIdentifier(rutCliente);
@@ -5439,26 +5535,88 @@ app.put('/api/admin/asientos/:asientoId', httpSecurity.requireAdmin, async (req,
         if (!snap.exists) return res.status(404).json({ success: false, error: 'Asiento no encontrado.' });
 
         const original = snap.data() || {};
-        const periodoOrig = original.periodo?.id || accounting.periodoFromDate(original.fecha);
-        if (periodoOrig) await assertClientPeriodOpen(client.id, periodoOrig);
+        if (String(original.estadoAsiento || 'CONTABILIZADO').toUpperCase() !== 'BORRADOR') {
+            return res.status(409).json({ success: false, error: 'Este asiento ya se encuentra contabilizado.' });
+        }
+
+        const periodoMov = original.periodo?.id || accounting.periodoFromDate(original.fecha);
+        if (periodoMov) await assertClientPeriodOpen(client.id, periodoMov);
+
+        const corrNum = await allocateAsientoCorrelativo(client.id, original.fecha);
+        const codigoCorrelativo = accounting.formatAsientoCorrelativo(corrNum, original.fecha);
+        const usuario = (req.authUser && req.authUser.email) || 'contador';
+        const nowIso = new Date().toISOString();
+
+        await asientoRef.update({
+            estadoAsiento: 'CONTABILIZADO',
+            numeroCorrelativo: corrNum,
+            codigoCorrelativo,
+            contabilizadoPor: usuario,
+            contabilizadoEn: nowIso
+        });
+
+        await writeAsientoAuditLog(client.id, {
+            asientoId,
+            numeroCorrelativo: corrNum,
+            codigoCorrelativo,
+            accion: 'CONTABILIZAR_BORRADOR',
+            usuario,
+            detalle: original.glosa || ''
+        });
+
+        res.json({
+            success: true,
+            numeroCorrelativo: corrNum,
+            codigoCorrelativo,
+            message: `Borrador contabilizado con correlativo automático ${codigoCorrelativo}.`
+        });
+    } catch (e) {
+        console.error('Error contabilizando borrador:', errorSanitizer.sanitizeForLog(e));
+        res.status(e.status || 500).json({ success: false, error: e.message || 'No se pudo contabilizar el borrador.' });
+    }
+});
+
+// PUT /api/admin/asientos/:asientoId — editar permitido SOLO para asientos en estado BORRADOR (inmutabilidad estricta)
+app.put('/api/admin/asientos/:asientoId', httpSecurity.requireAdmin, async (req, res) => {
+    try {
+        if (!db) return res.status(503).json({ success: false, error: 'Firestore no está disponible.' });
+        const { asientoId } = req.params;
+        const { rutCliente, fecha, tipoComprobante, glosa, movimientos } = req.body || {};
+        if (!rutCliente || !asientoId) return res.status(400).json({ success: false, error: 'Faltan parámetros.' });
+
+        const client = await findClientByIdentifier(rutCliente);
+        if (!client) return res.status(404).json({ success: false, error: 'Cliente no encontrado.' });
+
+        const asientoRef = db.collection(`clientes/${client.id}/asientos`).doc(asientoId);
+        const snap = await asientoRef.get();
+        if (!snap.exists) return res.status(404).json({ success: false, error: 'Asiento no encontrado.' });
+
+        const original = snap.data() || {};
+        if (String(original.estadoAsiento || 'CONTABILIZADO').toUpperCase() !== 'BORRADOR') {
+            return res.status(409).json({
+                success: false,
+                code: 'ASIENTO_INMUTABLE',
+                error: 'Los asientos contabilizados son inmutables y no pueden editarse directamente. Usa "Reversar" o "Reversar y Reclasificar" para mantener la pista de auditoría.'
+            });
+        }
 
         const nuevaFecha = fecha || original.fecha;
         const periodoNuevo = accounting.periodoFromDate(nuevaFecha);
         if (!periodoNuevo) return res.status(400).json({ success: false, error: 'Fecha inválida.' });
-        if (periodoNuevo !== periodoOrig) await assertClientPeriodOpen(client.id, periodoNuevo);
+        await assertClientPeriodOpen(client.id, periodoNuevo);
 
         const resolvedLines = await resolveAsientoMovimientosCuentas(movimientos);
-        const correlativo = Number(original.numeroCorrelativo) > 0 ? Number(original.numeroCorrelativo) : await getNextAsientoCorrelativo(client.id);
         const built = accounting.buildManualAsiento({
             clienteId: client.id,
             cliente: client.data,
             fecha: nuevaFecha,
             periodo: periodoNuevo,
-            tipoComprobante: tipoComprobante || original.tipoComprobante || 'AJUSTE',
-            origen: original.origen || 'ASIENTO_MANUAL',
+            tipoComprobante: tipoComprobante || original.tipoComprobante || 'TRASPASO',
+            origen: 'ASIENTO_MANUAL',
+            estadoAsiento: 'BORRADOR',
             glosa: glosa || original.glosa,
             movimientos: resolvedLines,
-            numeroCorrelativo: correlativo,
+            numeroCorrelativo: null,
             referencia: original.referencia || { tipo: 'manual' }
         });
         if (!built.success) {
@@ -5468,8 +5626,6 @@ app.put('/api/admin/asientos/:asientoId', httpSecurity.requireAdmin, async (req,
         const updatedPayload = {
             ...built.value,
             numero: asientoId,
-            regularizado: true,
-            motivoEdicion: String(motivoEdicion || '').trim() || null,
             creadoEn: original.creadoEn || new Date().toISOString(),
             editadoPor: (req.authUser && req.authUser.email) || 'contador',
             editadoEn: new Date().toISOString()
@@ -5479,20 +5635,20 @@ app.put('/api/admin/asientos/:asientoId', httpSecurity.requireAdmin, async (req,
         res.json({
             success: true,
             data: { id: asientoId, ...updatedPayload },
-            message: `Asiento #${correlativo} actualizado y regularizado.`
+            message: 'Borrador actualizado correctamente.'
         });
     } catch (e) {
-        console.error('Error editando asiento:', errorSanitizer.sanitizeForLog(e));
-        res.status(e.status || 500).json({ success: false, error: e.message || 'No se pudo editar el asiento.' });
+        console.error('Error editando borrador:', errorSanitizer.sanitizeForLog(e));
+        res.status(e.status || 500).json({ success: false, error: e.message || 'No se pudo editar el borrador.' });
     }
 });
 
-// POST /api/admin/asientos/:asientoId/reversar — genera un contra-asiento (Debe <-> Haber) preservando historial
+// POST /api/admin/asientos/:asientoId/reversar — genera contra-asiento automático (y opcionalmente asiento de reclasificación atómico)
 app.post('/api/admin/asientos/:asientoId/reversar', httpSecurity.requireAdmin, async (req, res) => {
     try {
         if (!db) return res.status(503).json({ success: false, error: 'Firestore no está disponible.' });
         const { asientoId } = req.params;
-        const { rutCliente, fechaReverso, motivo } = req.body || {};
+        const { rutCliente, fechaReverso, motivo, nuevoAsiento = null } = req.body || {};
         if (!rutCliente || !asientoId) return res.status(400).json({ success: false, error: 'Faltan parámetros.' });
 
         const client = await findClientByIdentifier(rutCliente);
@@ -5503,49 +5659,124 @@ app.post('/api/admin/asientos/:asientoId/reversar', httpSecurity.requireAdmin, a
         if (!origSnap.exists) return res.status(404).json({ success: false, error: 'Asiento no encontrado.' });
 
         const origData = { id: origSnap.id, ...origSnap.data() };
+        if (String(origData.estadoAsiento || 'CONTABILIZADO').toUpperCase() === 'BORRADOR') {
+            return res.status(409).json({ success: false, error: 'Un borrador aún no está contabilizado; puedes editarlo o eliminarlo directamente.' });
+        }
         if (origData.reversado) {
-            return res.status(409).json({ success: false, error: `Este asiento ya fue reversado (Asiento #${origData.reversoNumero || origData.reversoAsientoId || ''}).` });
+            return res.status(409).json({ success: false, error: `Este asiento ya fue reversado (${origData.reversoCodigo || '#' + origData.reversoNumero || ''}).` });
         }
 
         const fechaTarget = fechaReverso || origData.fecha || new Date().toISOString().slice(0, 10);
         const periodoReverso = accounting.periodoFromDate(fechaTarget);
         if (periodoReverso) await assertClientPeriodOpen(client.id, periodoReverso);
 
-        const nextNum = await getNextAsientoCorrelativo(client.id);
+        const hasReclasificacion = Boolean(nuevoAsiento && Array.isArray(nuevoAsiento.movimientos) && nuevoAsiento.movimientos.length >= 2);
+        const fechaAjuste = hasReclasificacion ? (nuevoAsiento.fecha || fechaTarget) : null;
+        if (hasReclasificacion) {
+            const periodoAjuste = accounting.periodoFromDate(fechaAjuste);
+            if (!periodoAjuste) return res.status(400).json({ success: false, error: 'Fecha inválida en el asiento de reclasificación.' });
+            await assertClientPeriodOpen(client.id, periodoAjuste);
+        }
+
+        const allocated = await allocateAsientoCorrelativo(client.id, fechaTarget, hasReclasificacion ? 2 : 1);
+        const revNum = Array.isArray(allocated) ? allocated[0] : allocated;
+        const adjNum = Array.isArray(allocated) ? allocated[1] : null;
+
         const revBuilt = accounting.buildReversoAsiento(origData, {
             fechaReverso: fechaTarget,
             motivo,
-            numeroCorrelativo: nextNum
+            numeroCorrelativo: revNum
         });
         if (!revBuilt.success) {
             return res.status(422).json({ success: false, error: revBuilt.error });
         }
 
+        let adjBuilt = null;
+        if (hasReclasificacion) {
+            const resolvedAdjLines = await resolveAsientoMovimientosCuentas(nuevoAsiento.movimientos);
+            adjBuilt = accounting.buildManualAsiento({
+                clienteId: client.id,
+                cliente: client.data,
+                fecha: fechaAjuste,
+                periodo: accounting.periodoFromDate(fechaAjuste),
+                tipoComprobante: nuevoAsiento.tipoComprobante || 'AJUSTE',
+                origen: 'RECLASIFICACION',
+                estadoAsiento: 'CONTABILIZADO',
+                glosa: nuevoAsiento.glosa || `Reclasificación asiento ${origData.codigoCorrelativo || '#' + origData.numeroCorrelativo}`,
+                movimientos: resolvedAdjLines,
+                numeroCorrelativo: adjNum,
+                referencia: {
+                    tipo: 'reclasificacion',
+                    asientoOriginalId: asientoId,
+                    asientoReversoNumero: revNum
+                }
+            });
+            if (!adjBuilt.success) {
+                return res.status(422).json({ success: false, error: adjBuilt.error, details: adjBuilt.details || {} });
+            }
+        }
+
         const revRef = db.collection(`clientes/${client.id}/asientos`).doc();
         const nowIso = new Date().toISOString();
+        const usuario = (req.authUser && req.authUser.email) || 'contador';
         const revPayload = {
             ...revBuilt.value,
             numero: revRef.id,
-            creadoPor: (req.authUser && req.authUser.email) || 'contador',
-            creadoEn: nowIso
+            creadoPor: usuario,
+            contabilizadoPor: usuario,
+            creadoEn: nowIso,
+            contabilizadoEn: nowIso
         };
 
         const batch = db.batch();
         batch.set(revRef, revPayload);
+
+        let adjRef = null;
+        let adjPayload = null;
+        if (adjBuilt) {
+            adjRef = db.collection(`clientes/${client.id}/asientos`).doc();
+            adjPayload = {
+                ...adjBuilt.value,
+                numero: adjRef.id,
+                creadoPor: usuario,
+                contabilizadoPor: usuario,
+                creadoEn: nowIso,
+                contabilizadoEn: nowIso
+            };
+            batch.set(adjRef, adjPayload);
+        }
+
         batch.update(origRef, {
             reversado: true,
+            estadoAsiento: 'REVERSADO',
             reversoAsientoId: revRef.id,
-            reversoNumero: nextNum,
+            reversoNumero: revNum,
+            reversoCodigo: revPayload.codigoCorrelativo || `#${revNum}`,
+            ...(adjRef ? { reclasificacionAsientoId: adjRef.id, reclasificacionCodigo: adjPayload.codigoCorrelativo || `#${adjNum}` } : {}),
             reversadoEn: nowIso
         });
         await batch.commit();
 
+        await writeAsientoAuditLog(client.id, {
+            asientoId: revRef.id,
+            numeroCorrelativo: revNum,
+            codigoCorrelativo: revPayload.codigoCorrelativo || null,
+            accion: adjRef ? 'REVERSAR_Y_RECLASIFICAR' : 'REVERSAR',
+            usuario,
+            detalle: `Reverso de ${origData.codigoCorrelativo || asientoId}${adjPayload ? ` + Ajuste ${adjPayload.codigoCorrelativo}` : ''}`
+        });
+
         res.json({
             success: true,
             reversoId: revRef.id,
-            reversoNumero: nextNum,
+            reversoNumero: revNum,
+            reversoCodigo: revPayload.codigoCorrelativo,
+            reclasificacionId: adjRef ? adjRef.id : null,
+            reclasificacionCodigo: adjPayload ? adjPayload.codigoCorrelativo : null,
             data: { id: revRef.id, ...revPayload },
-            message: `Reverso registrado como Asiento #${nextNum}.`
+            message: adjPayload
+                ? `Reverso ${revPayload.codigoCorrelativo} y Reclasificación ${adjPayload.codigoCorrelativo} contabilizados automáticamente.`
+                : `Reverso contabilizado con correlativo automático ${revPayload.codigoCorrelativo}.`
         });
     } catch (e) {
         console.error('Error reversando asiento:', errorSanitizer.sanitizeForLog(e));
@@ -5553,7 +5784,7 @@ app.post('/api/admin/asientos/:asientoId/reversar', httpSecurity.requireAdmin, a
     }
 });
 
-// DELETE /api/admin/asientos/:asientoId — elimina un asiento en período abierto
+// DELETE /api/admin/asientos/:asientoId — permitido SOLO para asientos en estado BORRADOR (inmutabilidad estricta)
 app.delete('/api/admin/asientos/:asientoId', httpSecurity.requireAdmin, async (req, res) => {
     try {
         if (!db) return res.status(503).json({ success: false, error: 'Firestore no está disponible.' });
@@ -5569,17 +5800,25 @@ app.delete('/api/admin/asientos/:asientoId', httpSecurity.requireAdmin, async (r
         if (!snap.exists) return res.status(404).json({ success: false, error: 'Asiento no encontrado.' });
 
         const data = snap.data() || {};
+        if (String(data.estadoAsiento || 'CONTABILIZADO').toUpperCase() !== 'BORRADOR') {
+            return res.status(409).json({
+                success: false,
+                code: 'ASIENTO_INMUTABLE',
+                error: 'No está permitido eliminar asientos ya contabilizados. Usa "Reversar" para anular su efecto manteniendo el correlativo y la pista de auditoría.'
+            });
+        }
+
         const periodo = data.periodo?.id || accounting.periodoFromDate(data.fecha);
         if (periodo) await assertClientPeriodOpen(client.id, periodo);
 
         await asientoRef.delete();
         res.json({
             success: true,
-            message: `Asiento ${data.numeroCorrelativo ? `#${data.numeroCorrelativo}` : ''} eliminado correctamente.`.trim()
+            message: 'Borrador eliminado correctamente.'
         });
     } catch (e) {
-        console.error('Error eliminando asiento:', errorSanitizer.sanitizeForLog(e));
-        res.status(e.status || 500).json({ success: false, error: e.message || 'No se pudo eliminar el asiento.' });
+        console.error('Error eliminando borrador:', errorSanitizer.sanitizeForLog(e));
+        res.status(e.status || 500).json({ success: false, error: e.message || 'No se pudo eliminar el borrador.' });
     }
 });
 

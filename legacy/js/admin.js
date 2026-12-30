@@ -2737,7 +2737,13 @@ window.switchContabilidadTab = function(tabName) {
     }
 };
 
+function isAsientoBorrador(asiento) {
+    return String(asiento && asiento.estadoAsiento || '').toUpperCase() === 'BORRADOR';
+}
+
 function formatAsientoNum(asiento) {
+    if (isAsientoBorrador(asiento)) return 'BORRADOR';
+    if (asiento && asiento.codigoCorrelativo) return String(asiento.codigoCorrelativo);
     if (Number(asiento && asiento.numeroCorrelativo) > 0) {
         return `#${Number(asiento.numeroCorrelativo)}`;
     }
@@ -2776,9 +2782,13 @@ async function loadGlobalContabilidadData() {
         }
 
         currentContabilidadAsientos = Array.isArray(asientosResult.data) ? asientosResult.data : [];
+        const borradoresCount = currentContabilidadAsientos.filter(isAsientoBorrador).length;
+        const contabilizadosCount = currentContabilidadAsientos.length - borradoresCount;
         const countEl = document.getElementById('contabilidad-asientos-count');
         if (countEl) {
-            countEl.textContent = `${currentContabilidadAsientos.length} asiento${currentContabilidadAsientos.length === 1 ? '' : 's'}`;
+            countEl.textContent = borradoresCount > 0
+                ? `${contabilizadosCount} contabilizado${contabilizadosCount === 1 ? '' : 's'} · ${borradoresCount} borrador${borradoresCount === 1 ? '' : 'es'}`
+                : `${contabilizadosCount} asiento${contabilizadosCount === 1 ? '' : 's'} contabilizado${contabilizadosCount === 1 ? '' : 's'}`;
         }
 
         if (currentContabilidadAsientos.length === 0) {
@@ -2793,17 +2803,20 @@ async function loadGlobalContabilidadData() {
             let totalHaberGlobal = 0;
 
             currentContabilidadAsientos.forEach(asiento => {
+                const isBorrador = isAsientoBorrador(asiento);
                 const movs = Array.isArray(asiento.movimientos) ? asiento.movimientos : [];
-                const asientoDebe = movs.reduce((s, m) => s + (Number(m.debe) || 0), 0);
-                const asientoHaber = movs.reduce((s, m) => s + (Number(m.haber) || 0), 0);
-                totalDebeGlobal += asientoDebe;
-                totalHaberGlobal += asientoHaber;
+                const asientoDebe = Math.round(movs.reduce((s, m) => s + (Number(m.debe) || 0), 0));
+                const asientoHaber = Math.round(movs.reduce((s, m) => s + (Number(m.haber) || 0), 0));
+                if (!isBorrador) {
+                    totalDebeGlobal += asientoDebe;
+                    totalHaberGlobal += asientoHaber;
+                }
 
                 const cuentasResumen = movs.map(m => {
                     const c = m.cuenta || {};
                     const isDebe = (Number(m.debe) || 0) > 0;
                     const color = isDebe ? '#fca5a5' : '#86efac';
-                    const monto = isDebe ? Number(m.debe) : Number(m.haber);
+                    const monto = Math.round(isDebe ? Number(m.debe) : Number(m.haber));
                     return `<div style="font-size: 11px; color: #94a3b8; margin-top: 2px;">
                         <span style="color: #60a5fa;">${escapeDocHtml(c.codigo || '')} ${escapeDocHtml(c.nombre || '')}</span>
                         <span style="color: ${color}; margin-left: 6px;">${isDebe ? 'D' : 'H'}: $${monto.toLocaleString('es-CL')}</span>
@@ -2811,23 +2824,40 @@ async function loadGlobalContabilidadData() {
                 }).join('');
 
                 const badges = [];
-                badges.push(`<span class="badge" style="background: rgba(96,165,250,0.14); color: #93c5fd; font-size: 11px;">${escapeDocHtml(asiento.tipoComprobante || asiento.origen || 'ASIENTO')}</span>`);
-                if (asiento.regularizado) {
-                    badges.push('<span class="badge" style="background: rgba(251,191,36,0.15); color: #fbbf24; font-size: 10px; margin-left: 4px;">Regularizado</span>');
+                if (isBorrador) {
+                    badges.push('<span class="badge" style="background: rgba(251,191,36,0.18); color: #fbbf24; font-size: 11px;">BORRADOR</span>');
+                } else {
+                    badges.push(`<span class="badge" style="background: rgba(96,165,250,0.14); color: #93c5fd; font-size: 11px;">${escapeDocHtml(asiento.tipoComprobante || asiento.origen || 'ASIENTO')}</span>`);
                 }
                 if (asiento.reversado) {
-                    badges.push(`<span class="badge" style="background: rgba(248,113,113,0.16); color: #fca5a5; font-size: 10px; margin-left: 4px;">Reversado (#${escapeDocHtml(String(asiento.reversoNumero || ''))})</span>`);
+                    const revLabel = asiento.reversoCodigo || (asiento.reversoNumero ? `#${asiento.reversoNumero}` : '');
+                    badges.push(`<span class="badge" style="background: rgba(248,113,113,0.16); color: #fca5a5; font-size: 10px; margin-left: 4px;">Reversado (${escapeDocHtml(revLabel)})</span>`);
                 }
 
                 const tr = document.createElement('tr');
                 tr.style.cursor = 'pointer';
+                if (isBorrador) tr.style.opacity = '0.88';
                 tr.onclick = (ev) => {
                     if (ev.target && ev.target.closest('button')) return;
                     openVerAsientoModal(asiento.id);
                 };
 
+                let actionsHtml = `<button type="button" class="btn-secondary" style="padding: 4px 8px; font-size: 11px; margin-right: 3px;" onclick="openVerAsientoModal('${escapeDocHtml(asiento.id)}')" title="Ver comprobante"><i class="fas fa-eye"></i></button>`;
+                if (isBorrador) {
+                    actionsHtml += `
+                        <button type="button" class="btn-primary" style="padding: 4px 8px; font-size: 11px; margin-right: 3px;" onclick="contabilizarBorradorAsiento('${escapeDocHtml(asiento.id)}')" title="Contabilizar y asignar correlativo inmutable"><i class="fas fa-check-double"></i></button>
+                        <button type="button" class="btn-secondary" style="padding: 4px 8px; font-size: 11px; margin-right: 3px;" onclick="openAsientoEditorModal('${escapeDocHtml(asiento.id)}')" title="Editar borrador"><i class="fas fa-edit"></i></button>
+                        <button type="button" class="btn-secondary" style="padding: 4px 8px; font-size: 11px; color: #f87171; border-color: rgba(248,113,113,0.35);" onclick="eliminarAsientoContabilidad('${escapeDocHtml(asiento.id)}')" title="Eliminar borrador"><i class="fas fa-trash-alt"></i></button>
+                    `;
+                } else if (!asiento.reversado) {
+                    actionsHtml += `
+                        <button type="button" class="btn-secondary" style="padding: 4px 8px; font-size: 11px; margin-right: 3px; color: #38bdf8; border-color: rgba(56,189,248,0.35);" onclick="openReclasificarAsientoModal('${escapeDocHtml(asiento.id)}')" title="Reversar y Reclasificar (inmutable)"><i class="fas fa-exchange-alt"></i></button>
+                        <button type="button" class="btn-secondary" style="padding: 4px 8px; font-size: 11px; color: #fbbf24; border-color: rgba(251,191,36,0.35);" onclick="reversarAsientoContabilidad('${escapeDocHtml(asiento.id)}')" title="Reversar asiento"><i class="fas fa-undo"></i></button>
+                    `;
+                }
+
                 tr.innerHTML = `
-                    <td style="font-weight: 700; color: #2dd4bf; white-space: nowrap;">${escapeDocHtml(formatAsientoNum(asiento))}</td>
+                    <td style="font-weight: 700; color: ${isBorrador ? '#fbbf24' : '#2dd4bf'}; white-space: nowrap;">${escapeDocHtml(formatAsientoNum(asiento))}</td>
                     <td style="color: #cbd5e1; white-space: nowrap;">${escapeDocHtml(asiento.fecha || '-')}</td>
                     <td>
                         <div style="color: #fff; font-weight: 600;">${escapeDocHtml(asiento.glosa || '-')}</div>
@@ -2836,19 +2866,14 @@ async function loadGlobalContabilidadData() {
                     <td>${badges.join('')}</td>
                     <td style="color: #f87171; text-align: right; font-weight: 600; white-space: nowrap;">$${asientoDebe.toLocaleString('es-CL')}</td>
                     <td style="color: #4ade80; text-align: right; font-weight: 600; white-space: nowrap;">$${asientoHaber.toLocaleString('es-CL')}</td>
-                    <td style="text-align: right; white-space: nowrap;">
-                        <button type="button" class="btn-secondary" style="padding: 4px 8px; font-size: 11px; margin-right: 3px;" onclick="openVerAsientoModal('${escapeDocHtml(asiento.id)}')" title="Ver detalle del asiento"><i class="fas fa-eye"></i></button>
-                        <button type="button" class="btn-secondary" style="padding: 4px 8px; font-size: 11px; margin-right: 3px;" onclick="openAsientoEditorModal('${escapeDocHtml(asiento.id)}')" title="Editar / Regularizar"><i class="fas fa-edit"></i></button>
-                        <button type="button" class="btn-secondary" style="padding: 4px 8px; font-size: 11px; margin-right: 3px; color: #fbbf24; border-color: rgba(251,191,36,0.35);" ${asiento.reversado ? 'disabled' : ''} onclick="reversarAsientoContabilidad('${escapeDocHtml(asiento.id)}')" title="Reversar asiento"><i class="fas fa-undo"></i></button>
-                        <button type="button" class="btn-secondary" style="padding: 4px 8px; font-size: 11px; color: #f87171; border-color: rgba(248,113,113,0.35);" onclick="eliminarAsientoContabilidad('${escapeDocHtml(asiento.id)}')" title="Eliminar asiento"><i class="fas fa-trash-alt"></i></button>
-                    </td>
+                    <td style="text-align: right; white-space: nowrap;">${actionsHtml}</td>
                 `;
                 tbody.appendChild(tr);
             });
 
             document.getElementById('contabilidad-total-cargo').innerText = `$${totalDebeGlobal.toLocaleString('es-CL')}`;
             document.getElementById('contabilidad-total-abono').innerText = `$${totalHaberGlobal.toLocaleString('es-CL')}`;
-            const diff = Math.round((totalDebeGlobal - totalHaberGlobal) * 100) / 100;
+            const diff = Math.round(totalDebeGlobal - totalHaberGlobal);
             const diffElem = document.getElementById('contabilidad-diferencia');
             if (diffElem) {
                 diffElem.innerText = diff === 0 ? 'Cuadrado ($0)' : `Diferencia: $${Math.abs(diff).toLocaleString('es-CL')}`;
@@ -2869,6 +2894,7 @@ window.openVerAsientoModal = function(asientoId) {
     const asiento = currentContabilidadAsientos.find(a => a.id === asientoId);
     if (!asiento) return alert('No se encontró el asiento seleccionado.');
 
+    const isBorrador = isAsientoBorrador(asiento);
     const numLabel = formatAsientoNum(asiento);
     document.getElementById('ver-asiento-titulo').innerHTML = `<i class="fas fa-file-invoice" style="color: #2dd4bf; margin-right: 8px;"></i>Comprobante de Asiento ${escapeDocHtml(numLabel)}`;
     document.getElementById('ver-asiento-meta').textContent = `Fecha: ${asiento.fecha || '-'} · Período: ${asiento.periodo?.id || '-'} · Origen: ${asiento.origen || 'ASIENTO'}`;
@@ -2878,11 +2904,13 @@ window.openVerAsientoModal = function(asientoId) {
     const badgeList = [
         `<span class="badge" style="background: rgba(96,165,250,0.14); color: #93c5fd;">Tipo: ${escapeDocHtml(asiento.tipoComprobante || asiento.origen || 'ASIENTO')}</span>`
     ];
-    if (asiento.regularizado) {
-        badgeList.push(`<span class="badge" style="background: rgba(251,191,36,0.15); color: #fbbf24;">Regularizado${asiento.motivoEdicion ? ': ' + escapeDocHtml(asiento.motivoEdicion) : ''}</span>`);
-    }
-    if (asiento.reversado) {
-        badgeList.push(`<span class="badge" style="background: rgba(248,113,113,0.16); color: #fca5a5;">Reversado por Asiento #${escapeDocHtml(String(asiento.reversoNumero || ''))}</span>`);
+    if (isBorrador) {
+        badgeList.push('<span class="badge" style="background: rgba(251,191,36,0.18); color: #fbbf24;">Estado: BORRADOR (no incluido en Libro Mayor)</span>');
+    } else if (asiento.reversado) {
+        const revLabel = asiento.reversoCodigo || (asiento.reversoNumero ? `#${asiento.reversoNumero}` : '');
+        badgeList.push(`<span class="badge" style="background: rgba(248,113,113,0.16); color: #fca5a5;">Reversado por ${escapeDocHtml(revLabel)}</span>`);
+    } else {
+        badgeList.push('<span class="badge" style="background: rgba(74,222,128,0.15); color: #4ade80;"><i class="fas fa-lock" style="margin-right: 4px;"></i>CONTABILIZADO (Inmutable)</span>');
     }
     badgesEl.innerHTML = badgeList.join('');
 
@@ -2891,8 +2919,8 @@ window.openVerAsientoModal = function(asientoId) {
     let totD = 0;
     let totH = 0;
     (asiento.movimientos || []).forEach(m => {
-        const d = Number(m.debe) || 0;
-        const h = Number(m.haber) || 0;
+        const d = Math.round(Number(m.debe) || 0);
+        const h = Math.round(Number(m.haber) || 0);
         totD += d;
         totH += h;
         const tr = document.createElement('tr');
@@ -2908,15 +2936,32 @@ window.openVerAsientoModal = function(asientoId) {
     document.getElementById('ver-asiento-total-debe').textContent = `$${totD.toLocaleString('es-CL')}`;
     document.getElementById('ver-asiento-total-haber').textContent = `$${totH.toLocaleString('es-CL')}`;
 
+    const btnPost = document.getElementById('btn-ver-asiento-contabilizar');
     const btnEdit = document.getElementById('btn-ver-asiento-editar');
-    const btnRev = document.getElementById('btn-ver-asiento-reversar');
     const btnDel = document.getElementById('btn-ver-asiento-eliminar');
-    if (btnEdit) btnEdit.onclick = () => { closeVerAsientoModal(); openAsientoEditorModal(asiento.id); };
+    const btnRev = document.getElementById('btn-ver-asiento-reversar');
+    const btnReclas = document.getElementById('btn-ver-asiento-reclasificar');
+
+    if (btnPost) {
+        btnPost.style.display = isBorrador ? 'inline-flex' : 'none';
+        btnPost.onclick = () => { closeVerAsientoModal(); contabilizarBorradorAsiento(asiento.id); };
+    }
+    if (btnEdit) {
+        btnEdit.style.display = isBorrador ? 'inline-flex' : 'none';
+        btnEdit.onclick = () => { closeVerAsientoModal(); openAsientoEditorModal(asiento.id); };
+    }
+    if (btnDel) {
+        btnDel.style.display = isBorrador ? 'inline-flex' : 'none';
+        btnDel.onclick = () => { closeVerAsientoModal(); eliminarAsientoContabilidad(asiento.id); };
+    }
     if (btnRev) {
-        btnRev.disabled = Boolean(asiento.reversado);
+        btnRev.style.display = (!isBorrador && !asiento.reversado) ? 'inline-flex' : 'none';
         btnRev.onclick = () => { closeVerAsientoModal(); reversarAsientoContabilidad(asiento.id); };
     }
-    if (btnDel) btnDel.onclick = () => { closeVerAsientoModal(); eliminarAsientoContabilidad(asiento.id); };
+    if (btnReclas) {
+        btnReclas.style.display = (!isBorrador && !asiento.reversado) ? 'inline-flex' : 'none';
+        btnReclas.onclick = () => { closeVerAsientoModal(); openReclasificarAsientoModal(asiento.id); };
+    }
 
     const modal = document.getElementById('modal-ver-asiento');
     if (modal) modal.style.display = 'flex';
@@ -2942,8 +2987,8 @@ window.addAsientoEditorLine = function(lineData = null) {
     if (!tbody) return;
     const selectedCode = lineData && lineData.cuenta ? (lineData.cuenta.codigo || '') : '';
     const glosaVal = lineData ? (lineData.glosa || '') : '';
-    const debeVal = lineData && Number(lineData.debe) > 0 ? Number(lineData.debe) : '';
-    const haberVal = lineData && Number(lineData.haber) > 0 ? Number(lineData.haber) : '';
+    const debeVal = lineData && Number(lineData.debe) > 0 ? Math.round(Number(lineData.debe)) : '';
+    const haberVal = lineData && Number(lineData.haber) > 0 ? Math.round(Number(lineData.haber)) : '';
 
     const tr = document.createElement('tr');
     tr.className = 'asiento-editor-row';
@@ -2977,8 +3022,8 @@ window.updateAsientoEditorTotals = function() {
     let validLines = 0;
     rows.forEach(row => {
         const cuentaId = row.querySelector('.asiento-line-cuenta')?.value || '';
-        const d = Math.max(0, Number(row.querySelector('.asiento-line-debe')?.value) || 0);
-        const h = Math.max(0, Number(row.querySelector('.asiento-line-haber')?.value) || 0);
+        const d = Math.max(0, Math.round(Number(row.querySelector('.asiento-line-debe')?.value) || 0));
+        const h = Math.max(0, Math.round(Number(row.querySelector('.asiento-line-haber')?.value) || 0));
         totD += d;
         totH += h;
         if (cuentaId && ((d > 0 && h === 0) || (h > 0 && d === 0))) validLines++;
@@ -2988,12 +3033,13 @@ window.updateAsientoEditorTotals = function() {
     const elH = document.getElementById('editor-total-haber');
     const badge = document.getElementById('editor-cuadratura-badge');
     const btnSave = document.getElementById('btn-guardar-asiento-manual');
+    const btnDraft = document.getElementById('btn-guardar-borrador-asiento');
 
     if (elD) elD.textContent = `$${totD.toLocaleString('es-CL')}`;
     if (elH) elH.textContent = `$${totH.toLocaleString('es-CL')}`;
 
-    const diff = Math.round((totD - totH) * 100) / 100;
-    const isBalanced = validLines >= 2 && totD > 0 && Math.abs(diff) < 0.01;
+    const diff = totD - totH;
+    const isBalanced = validLines >= 2 && totD > 0 && diff === 0;
     if (badge) {
         if (isBalanced) {
             badge.style.background = 'rgba(74,222,128,0.16)';
@@ -3010,6 +3056,7 @@ window.updateAsientoEditorTotals = function() {
         }
     }
     if (btnSave) btnSave.disabled = !isBalanced;
+    if (btnDraft) btnDraft.disabled = !isBalanced;
 };
 
 window.openAsientoEditorModal = async function(asientoId = null) {
@@ -3020,17 +3067,34 @@ window.openAsientoEditorModal = async function(asientoId = null) {
 
     const isEdit = Boolean(asientoId);
     const asiento = isEdit ? currentContabilidadAsientos.find(a => a.id === asientoId) : null;
-    if (isEdit && !asiento) return alert('No se encontró el asiento a editar.');
+    if (isEdit && !asiento) return alert('No se encontró el asiento seleccionado.');
+    if (isEdit && !isAsientoBorrador(asiento)) {
+        return openReclasificarAsientoModal(asientoId);
+    }
 
     document.getElementById('editor-asiento-id').value = isEdit ? asiento.id : '';
+    document.getElementById('editor-asiento-reclasificar-id').value = '';
+    const banner = document.getElementById('editor-reclasificar-banner');
+    if (banner) banner.style.display = 'none';
+
     document.getElementById('editor-asiento-titulo').innerHTML = isEdit
-        ? `<i class="fas fa-edit" style="color: #fbbf24; margin-right: 8px;"></i>Editar / Regularizar Asiento ${escapeDocHtml(formatAsientoNum(asiento))}`
+        ? '<i class="fas fa-edit" style="color: #fbbf24; margin-right: 8px;"></i>Editar Borrador de Asiento'
         : '<i class="fas fa-pen-nib" style="color: #2dd4bf; margin-right: 8px;"></i>Nuevo Asiento Contable Manual';
     document.getElementById('editor-asiento-fecha').value = isEdit ? (asiento.fecha || '') : new Date().toISOString().slice(0, 10);
-    document.getElementById('editor-asiento-tipo').value = isEdit ? (asiento.tipoComprobante || 'AJUSTE') : 'TRASPASO';
+    document.getElementById('editor-asiento-tipo').value = isEdit ? (asiento.tipoComprobante || 'TRASPASO') : 'TRASPASO';
     document.getElementById('editor-asiento-glosa').value = isEdit ? (asiento.glosa || '') : '';
-    document.getElementById('editor-asiento-motivo').value = isEdit ? (asiento.motivoEdicion || '') : '';
-    document.getElementById('editor-asiento-motivo-wrap').style.display = isEdit ? 'block' : 'none';
+    document.getElementById('editor-asiento-motivo').value = '';
+    document.getElementById('editor-asiento-motivo-wrap').style.display = 'none';
+
+    const btnDraft = document.getElementById('btn-guardar-borrador-asiento');
+    const btnPost = document.getElementById('btn-guardar-asiento-manual');
+    if (btnDraft) {
+        btnDraft.style.display = 'inline-flex';
+        btnDraft.innerHTML = isEdit ? '<i class="fas fa-save"></i> Actualizar Borrador' : '<i class="fas fa-save"></i> Guardar Borrador';
+    }
+    if (btnPost) {
+        btnPost.innerHTML = '<i class="fas fa-check-double"></i> Contabilizar Asiento';
+    }
 
     const tbody = document.getElementById('asiento-editor-lines');
     tbody.innerHTML = '';
@@ -3046,13 +3110,49 @@ window.openAsientoEditorModal = async function(asientoId = null) {
     if (modal) modal.style.display = 'flex';
 };
 
+window.openReclasificarAsientoModal = async function(asientoId) {
+    if (!globalContabilidadRut || !asientoId) return;
+    if ((!window.maestroCuentas || window.maestroCuentas.length === 0) && typeof loadMaestroCuentas === 'function') {
+        await loadMaestroCuentas();
+    }
+    const asiento = currentContabilidadAsientos.find(a => a.id === asientoId);
+    if (!asiento) return alert('No se encontró el asiento a reclasificar.');
+    if (asiento.reversado) return alert('Este asiento ya fue reversado.');
+
+    document.getElementById('editor-asiento-id').value = '';
+    document.getElementById('editor-asiento-reclasificar-id').value = asiento.id;
+    const banner = document.getElementById('editor-reclasificar-banner');
+    if (banner) banner.style.display = 'block';
+
+    document.getElementById('editor-asiento-titulo').innerHTML = `<i class="fas fa-exchange-alt" style="color: #38bdf8; margin-right: 8px;"></i>Reversar y Reclasificar ${escapeDocHtml(formatAsientoNum(asiento))}`;
+    document.getElementById('editor-asiento-fecha').value = asiento.fecha || new Date().toISOString().slice(0, 10);
+    document.getElementById('editor-asiento-tipo').value = 'AJUSTE';
+    document.getElementById('editor-asiento-glosa').value = `Reclasificación ${formatAsientoNum(asiento)} — ${asiento.glosa || ''}`;
+    document.getElementById('editor-asiento-motivo').value = '';
+    document.getElementById('editor-asiento-motivo-wrap').style.display = 'block';
+
+    const btnDraft = document.getElementById('btn-guardar-borrador-asiento');
+    const btnPost = document.getElementById('btn-guardar-asiento-manual');
+    if (btnDraft) btnDraft.style.display = 'none';
+    if (btnPost) btnPost.innerHTML = '<i class="fas fa-exchange-alt"></i> Confirmar Reverso y Reclasificación';
+
+    const tbody = document.getElementById('asiento-editor-lines');
+    tbody.innerHTML = '';
+    (asiento.movimientos || []).forEach(m => addAsientoEditorLine(m));
+    updateAsientoEditorTotals();
+
+    const modal = document.getElementById('modal-editor-asiento');
+    if (modal) modal.style.display = 'flex';
+};
+
 window.closeAsientoEditorModal = function() {
     const modal = document.getElementById('modal-editor-asiento');
     if (modal) modal.style.display = 'none';
 };
 
-window.guardarAsientoManual = async function() {
+window.guardarAsientoManual = async function(estadoObjetivo = 'CONTABILIZADO') {
     const asientoId = document.getElementById('editor-asiento-id')?.value.trim() || '';
+    const reclasificarId = document.getElementById('editor-asiento-reclasificar-id')?.value.trim() || '';
     const fecha = document.getElementById('editor-asiento-fecha')?.value.trim() || '';
     const tipoComprobante = document.getElementById('editor-asiento-tipo')?.value || 'TRASPASO';
     const glosa = document.getElementById('editor-asiento-glosa')?.value.trim() || '';
@@ -3067,29 +3167,100 @@ window.guardarAsientoManual = async function() {
         const cuentaId = sel?.value || '';
         const cuentaCodigo = sel?.selectedOptions?.[0]?.dataset?.codigo || '';
         const lineGlosa = row.querySelector('.asiento-line-glosa')?.value.trim() || '';
-        const debe = Math.max(0, Number(row.querySelector('.asiento-line-debe')?.value) || 0);
-        const haber = Math.max(0, Number(row.querySelector('.asiento-line-haber')?.value) || 0);
+        const debe = Math.max(0, Math.round(Number(row.querySelector('.asiento-line-debe')?.value) || 0));
+        const haber = Math.max(0, Math.round(Number(row.querySelector('.asiento-line-haber')?.value) || 0));
         if (!cuentaId && debe === 0 && haber === 0) continue;
         movimientos.push({ cuentaId, cuentaCodigo, glosa: lineGlosa, debe, haber });
     }
 
-    const btn = document.getElementById('btn-guardar-asiento-manual');
-    if (btn) { btn.disabled = true; btn.textContent = 'Guardando...'; }
+    const btnPost = document.getElementById('btn-guardar-asiento-manual');
+    const btnDraft = document.getElementById('btn-guardar-borrador-asiento');
+    if (btnPost) btnPost.disabled = true;
+    if (btnDraft) btnDraft.disabled = true;
 
     try {
-        const isEdit = Boolean(asientoId);
-        const url = isEdit
-            ? `${API_BASE_URL}/admin/asientos/${encodeURIComponent(asientoId)}`
-            : `${API_BASE_URL}/admin/asientos`;
-        const response = await fetch(url, {
-            method: isEdit ? 'PUT' : 'POST',
-            headers: { 'Content-Type': 'application/json', ...await adminAuthHeaders() },
+        const headers = { 'Content-Type': 'application/json', ...await adminAuthHeaders() };
+
+        // Flujo 1: Reversar y Reclasificar atómico sobre asiento contabilizado
+        if (reclasificarId) {
+            const response = await fetch(`${API_BASE_URL}/admin/asientos/${encodeURIComponent(reclasificarId)}/reversar`, {
+                method: 'POST',
+                headers,
+                body: JSON.stringify({
+                    rutCliente: globalContabilidadRut,
+                    fechaReverso: fecha,
+                    motivo: motivoEdicion || 'Reclasificación contable',
+                    nuevoAsiento: {
+                        fecha,
+                        tipoComprobante,
+                        glosa,
+                        movimientos
+                    }
+                })
+            });
+            const result = await response.json();
+            if (!response.ok || !result.success) {
+                alert(safeAdminError(result.error, 'No se pudo completar el reverso y reclasificación.', response.status));
+                return;
+            }
+            closeAsientoEditorModal();
+            alert(result.message || 'Reverso y reclasificación registrados correctamente.');
+            await loadGlobalContabilidadData();
+            return;
+        }
+
+        // Flujo 2: Editar borrador existente (y opcionalmente contabilizarlo)
+        if (asientoId) {
+            const putResp = await fetch(`${API_BASE_URL}/admin/asientos/${encodeURIComponent(asientoId)}`, {
+                method: 'PUT',
+                headers,
+                body: JSON.stringify({
+                    rutCliente: globalContabilidadRut,
+                    fecha,
+                    tipoComprobante,
+                    glosa,
+                    motivoEdicion,
+                    movimientos
+                })
+            });
+            const putResult = await putResp.json();
+            if (!putResp.ok || !putResult.success) {
+                alert(safeAdminError(putResult.error, 'No se pudo actualizar el borrador.', putResp.status));
+                return;
+            }
+            if (estadoObjetivo === 'CONTABILIZADO') {
+                const postResp = await fetch(`${API_BASE_URL}/admin/asientos/${encodeURIComponent(asientoId)}/contabilizar`, {
+                    method: 'POST',
+                    headers,
+                    body: JSON.stringify({ rutCliente: globalContabilidadRut })
+                });
+                const postResult = await postResp.json();
+                if (!postResp.ok || !postResult.success) {
+                    alert(safeAdminError(postResult.error, 'El borrador se guardó, pero no se pudo contabilizar.', postResp.status));
+                    await loadGlobalContabilidadData();
+                    return;
+                }
+                closeAsientoEditorModal();
+                alert(postResult.message || 'Asiento contabilizado correctamente.');
+                await loadGlobalContabilidadData();
+                return;
+            }
+            closeAsientoEditorModal();
+            alert(putResult.message || 'Borrador actualizado.');
+            await loadGlobalContabilidadData();
+            return;
+        }
+
+        // Flujo 3: Nuevo asiento manual (BORRADOR o CONTABILIZADO)
+        const response = await fetch(`${API_BASE_URL}/admin/asientos`, {
+            method: 'POST',
+            headers,
             body: JSON.stringify({
                 rutCliente: globalContabilidadRut,
                 fecha,
                 tipoComprobante,
                 glosa,
-                motivoEdicion,
+                estadoAsiento: estadoObjetivo === 'BORRADOR' ? 'BORRADOR' : 'CONTABILIZADO',
                 movimientos
             })
         });
@@ -3104,29 +3275,29 @@ window.guardarAsientoManual = async function() {
     } catch (e) {
         alert(safeAdminError(e, 'Error de conexión al guardar el asiento.'));
     } finally {
-        if (btn) { btn.textContent = 'Guardar Asiento'; updateAsientoEditorTotals(); }
+        updateAsientoEditorTotals();
     }
 };
 
-window.numerarAsientosContabilidad = async function() {
-    if (!globalContabilidadRut) return alert('Selecciona un cliente primero.');
-    const renumerarTodos = confirm('¿Deseas renumerar TODOS los asientos cronológicamente desde #1?\n\n- Aceptar: renumera todos desde #1 por fecha.\n- Cancelar: solo numera los que todavía están sin número (S/N).');
+window.contabilizarBorradorAsiento = async function(asientoId) {
+    if (!globalContabilidadRut || !asientoId) return;
+    if (!confirm('¿Contabilizar este borrador?\n\nSe asignará un correlativo automático e inmutable y el asiento quedará firme en el Libro Diario y Libro Mayor (luego solo podrá corregirse mediante Reverso o Reclasificación).')) return;
 
     try {
-        const response = await fetch(`${API_BASE_URL}/admin/asientos/numerar`, {
+        const response = await fetch(`${API_BASE_URL}/admin/asientos/${encodeURIComponent(asientoId)}/contabilizar`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', ...await adminAuthHeaders() },
-            body: JSON.stringify({ rutCliente: globalContabilidadRut, renumerarTodos })
+            body: JSON.stringify({ rutCliente: globalContabilidadRut })
         });
         const result = await response.json();
         if (!response.ok || !result.success) {
-            alert(safeAdminError(result.error, 'No se pudieron numerar los asientos.', response.status));
+            alert(safeAdminError(result.error, 'No se pudo contabilizar el borrador.', response.status));
             return;
         }
-        alert(result.message || 'Numeración completada.');
+        alert(result.message || 'Asiento contabilizado correctamente.');
         await loadGlobalContabilidadData();
     } catch (e) {
-        alert(safeAdminError(e, 'Error de conexión al numerar asientos.'));
+        alert(safeAdminError(e, 'Error de conexión al contabilizar el borrador.'));
     }
 };
 
@@ -3134,7 +3305,7 @@ window.reversarAsientoContabilidad = async function(asientoId) {
     if (!globalContabilidadRut || !asientoId) return;
     const asiento = currentContabilidadAsientos.find(a => a.id === asientoId);
     const label = asiento ? formatAsientoNum(asiento) : asientoId;
-    const motivo = prompt(`¿Reversar el Asiento ${label}? Se creará un contra-asiento automático (Debe ↔ Haber).\n\nMotivo del reverso (opcional):`, 'Regularización contable');
+    const motivo = prompt(`¿Reversar el Asiento ${label}? Se emitirá un contra-asiento automático (Debe ↔ Haber) con correlativo propio.\n\nMotivo del reverso:`, 'Regularización contable');
     if (motivo === null) return;
 
     try {
@@ -3158,8 +3329,11 @@ window.reversarAsientoContabilidad = async function(asientoId) {
 window.eliminarAsientoContabilidad = async function(asientoId) {
     if (!globalContabilidadRut || !asientoId) return;
     const asiento = currentContabilidadAsientos.find(a => a.id === asientoId);
-    const label = asiento ? formatAsientoNum(asiento) : asientoId;
-    if (!confirm(`¿Eliminar permanentemente el Asiento ${label}?\n\nSi prefieres mantener trazabilidad contable, usa "Reversar" en lugar de eliminar.`)) return;
+    if (asiento && !isAsientoBorrador(asiento)) {
+        alert('Un asiento contabilizado no puede eliminarse por normativa contable. Usa "Reversar" o "Reversar y Reclasificar".');
+        return;
+    }
+    if (!confirm('¿Eliminar permanentemente este borrador de asiento?')) return;
 
     try {
         const response = await fetch(`${API_BASE_URL}/admin/asientos/${encodeURIComponent(asientoId)}?rutCliente=${encodeURIComponent(globalContabilidadRut)}`, {
@@ -3168,13 +3342,13 @@ window.eliminarAsientoContabilidad = async function(asientoId) {
         });
         const result = await response.json();
         if (!response.ok || !result.success) {
-            alert(safeAdminError(result.error, 'No se pudo eliminar el asiento.', response.status));
+            alert(safeAdminError(result.error, 'No se pudo eliminar el borrador.', response.status));
             return;
         }
-        alert(result.message || 'Asiento eliminado.');
+        alert(result.message || 'Borrador eliminado.');
         await loadGlobalContabilidadData();
     } catch (e) {
-        alert(safeAdminError(e, 'Error de conexión al eliminar el asiento.'));
+        alert(safeAdminError(e, 'Error de conexión al eliminar el borrador.'));
     }
 };
 

@@ -247,3 +247,71 @@ test('crea asiento manual cuadrado, genera reverso exacto y construye Libro Mayo
     assert.equal(bancoLedger.saldoFinal, 0);
     assert.equal(bancoLedger.movimientos.length, 2);
 });
+
+test('excluye borradores del Libro Mayor y formatea correlativo anual YYYY-0001', () => {
+    const ctaBanco = { id: 'b', codigo: '1102', nombre: 'Banco', tipo: 'Activo', imputable: true, activa: true };
+    const ctaHonIng = { id: 'h', codigo: '4102', nombre: 'Ingresos por Honorarios', tipo: 'Ingreso', imputable: true, activa: true };
+
+    assert.equal(accounting.formatAsientoCorrelativo(7, '2026-12-07'), '2026-0007');
+    assert.equal(accounting.roundClp(1234.6), 1235);
+
+    const borrador = accounting.buildManualAsiento({
+        clienteId: '19.232.835-7',
+        cliente: { rut: '19.232.835-7', razonSocial: 'NewTech' },
+        fecha: '2026-12-10',
+        tipoComprobante: 'TRASPASO',
+        glosa: 'Borrador de prueba',
+        estadoAsiento: 'BORRADOR',
+        movimientos: [
+            { cuenta: ctaBanco, debe: 500000, haber: 0 },
+            { cuenta: ctaHonIng, debe: 0, haber: 500000 }
+        ]
+    });
+    assert.equal(borrador.success, true);
+    assert.equal(borrador.value.estadoAsiento, 'BORRADOR');
+    assert.equal(borrador.value.numeroCorrelativo, null);
+
+    const mayor = accounting.buildLibroMayor([{ id: 'draft-1', ...borrador.value }], { periodo: '2026-12' });
+    assert.equal(mayor.totalCuentas, 0);
+    assert.equal(mayor.totalDebe, 0);
+});
+
+test('genera asientos automáticos cuadrados al conciliar Honorarios, Remuneraciones y F29', () => {
+    const extendedAccounts = [
+        ...accounts,
+        { id: 'rem-pagar', codigo: '2104', nombre: 'Remuneraciones por Pagar', tipo: 'Pasivo', imputable: true, activa: true },
+        { id: 'hon-cobrar', codigo: '1106', nombre: 'Honorarios por Cobrar', tipo: 'Activo', imputable: true, activa: true },
+        { id: 'hon-pagar', codigo: '2106', nombre: 'Honorarios por Pagar', tipo: 'Pasivo', imputable: true, activa: true }
+    ];
+    const extCtx = { ...context, accounts: extendedAccounts };
+
+    const hon = accounting.buildHonorarioPaymentAsiento({
+        ...extCtx,
+        movimiento: { id: 'm-hon', monto: 1695000, cargoAbono: 'ABONO', fecha: '2026-12-07' },
+        honorario: { id: 'bhe-42', folio: 42, tipo: 'EMITIDA', razonSocial: 'Inversiones Pacífico' }
+    });
+    assert.equal(hon.success, true);
+    assert.equal(hon.value.totalDebe, 1695000);
+    assert.equal(hon.value.totalHaber, 1695000);
+    assert.deepEqual(hon.value.movimientos.map(m => m.cuenta.codigo), ['1102', '1106']);
+
+    const rem = accounting.buildRemuneracionPaymentAsiento({
+        ...extCtx,
+        movimiento: { id: 'm-rem', monto: -950000, cargoAbono: 'CARGO', fecha: '2026-12-30' },
+        liquidacion: { id: 'liq-1', trabajadorNombre: 'Juan Pérez', periodo: '2026-12' }
+    });
+    assert.equal(rem.success, true);
+    assert.equal(rem.value.totalDebe, 950000);
+    assert.equal(rem.value.totalHaber, 950000);
+    assert.deepEqual(rem.value.movimientos.map(m => m.cuenta.codigo), ['2104', '1102']);
+
+    const f29 = accounting.buildF29PaymentAsiento({
+        ...extCtx,
+        movimiento: { id: 'm-f29', monto: -245000, cargoAbono: 'CARGO', fecha: '2026-12-20' },
+        f29: { id: 'f29-1', periodo: '2026-11' }
+    });
+    assert.equal(f29.success, true);
+    assert.equal(f29.value.totalDebe, 245000);
+    assert.equal(f29.value.totalHaber, 245000);
+    assert.deepEqual(f29.value.movimientos.map(m => m.cuenta.codigo), ['2103', '1102']);
+});

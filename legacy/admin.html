@@ -1457,9 +1457,6 @@
                             <button type="button" class="btn-primary" id="btn-nuevo-asiento-manual" onclick="openAsientoEditorModal()" style="padding: 9px 16px; font-size: 13px; display: flex; align-items: center; gap: 6px;">
                                 <i class="fas fa-plus"></i> Nuevo Asiento Manual
                             </button>
-                            <button type="button" class="btn-secondary" id="btn-numerar-asientos" onclick="numerarAsientosContabilidad()" style="padding: 9px 14px; font-size: 13px; display: flex; align-items: center; gap: 6px;" title="Asignar numeración correlativa cronológica">
-                                <i class="fas fa-list-ol"></i> Numerar
-                            </button>
                             <button type="button" class="btn-secondary" id="btn-sync-dtes-asientos" onclick="sincronizarDtesAContabilidad()" style="padding: 9px 14px; font-size: 13px; display: flex; align-items: center; gap: 6px;">
                                 <i class="fas fa-sync-alt"></i> Sincronizar DTEs
                             </button>
@@ -3839,28 +3836,35 @@
                 </div>
                 <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin-top: 18px;">
                     <div style="display: flex; gap: 8px; flex-wrap: wrap;">
-                        <button type="button" id="btn-ver-asiento-editar" class="btn-secondary" style="padding: 8px 14px; font-size: 13px;"><i class="fas fa-edit"></i> Editar / Regularizar</button>
-                        <button type="button" id="btn-ver-asiento-reversar" class="btn-secondary" style="padding: 8px 14px; font-size: 13px; color: #fbbf24; border-color: rgba(251,191,36,0.4);"><i class="fas fa-undo"></i> Reversar</button>
-                        <button type="button" id="btn-ver-asiento-eliminar" class="btn-secondary" style="padding: 8px 14px; font-size: 13px; color: #f87171; border-color: rgba(248,113,113,0.4);"><i class="fas fa-trash-alt"></i> Eliminar</button>
+                        <button type="button" id="btn-ver-asiento-contabilizar" class="btn-primary" style="display: none; padding: 8px 14px; font-size: 13px;"><i class="fas fa-check-double"></i> Contabilizar</button>
+                        <button type="button" id="btn-ver-asiento-editar" class="btn-secondary" style="display: none; padding: 8px 14px; font-size: 13px;"><i class="fas fa-edit"></i> Editar Borrador</button>
+                        <button type="button" id="btn-ver-asiento-eliminar" class="btn-secondary" style="display: none; padding: 8px 14px; font-size: 13px; color: #f87171; border-color: rgba(248,113,113,0.4);"><i class="fas fa-trash-alt"></i> Eliminar Borrador</button>
+                        <button type="button" id="btn-ver-asiento-reversar" class="btn-secondary" style="display: none; padding: 8px 14px; font-size: 13px; color: #fbbf24; border-color: rgba(251,191,36,0.4);"><i class="fas fa-undo"></i> Reversar</button>
+                        <button type="button" id="btn-ver-asiento-reclasificar" class="btn-secondary" style="display: none; padding: 8px 14px; font-size: 13px; color: #38bdf8; border-color: rgba(56,189,248,0.4);"><i class="fas fa-exchange-alt"></i> Reversar y Reclasificar</button>
                     </div>
-                    <button type="button" class="btn-primary" onclick="closeVerAsientoModal()" style="padding: 8px 16px; font-size: 13px;">Cerrar</button>
+                    <button type="button" class="btn-secondary" onclick="closeVerAsientoModal()" style="padding: 8px 16px; font-size: 13px;">Cerrar</button>
                 </div>
             </div>
         </div>
     </div>
 
-    <!-- Modal Crear / Editar (Regularizar) Asiento Contable Manual -->
+    <!-- Modal Crear / Editar Borrador / Reversar y Reclasificar Asiento Contable -->
     <div id="modal-editor-asiento" class="modal-overlay" style="display: none;">
         <div class="modal-content" style="max-width: 820px; max-height: 90vh; overflow-y: auto;">
             <div class="modal-header">
                 <div>
                     <h3 id="editor-asiento-titulo" style="margin: 0;"><i class="fas fa-pen-nib" style="color: #2dd4bf; margin-right: 8px;"></i>Nuevo Asiento Contable Manual</h3>
-                    <div id="editor-asiento-subtitulo" style="font-size: 12px; color: #94a3b8; margin-top: 4px;">Partida doble obligatoria (Total Debe = Total Haber)</div>
+                    <div id="editor-asiento-subtitulo" style="font-size: 12px; color: #94a3b8; margin-top: 4px;">Partida doble obligatoria (Total Debe = Total Haber, pesos chilenos enteros)</div>
                 </div>
                 <button type="button" class="close-modal" onclick="closeAsientoEditorModal()"><i class="fas fa-times"></i></button>
             </div>
             <div class="modal-body" style="padding: 20px;">
                 <input type="hidden" id="editor-asiento-id" value="">
+                <input type="hidden" id="editor-asiento-reclasificar-id" value="">
+                <div id="editor-reclasificar-banner" style="display: none; background: rgba(56,189,248,0.1); border: 1px solid rgba(56,189,248,0.35); border-radius: 8px; padding: 12px; margin-bottom: 14px; font-size: 12px; color: #bae6fd;">
+                    <i class="fas fa-shield-alt" style="margin-right: 6px; color: #38bdf8;"></i>
+                    <strong>Inmutabilidad Contable (Core SII):</strong> El asiento contabilizado original no se sobrescribe. Al confirmar, el sistema emitirá automáticamente el <strong>contra-asiento de reverso</strong> y el <strong>nuevo asiento de reclasificación</strong> con correlativos secuenciales en una misma transacción.
+                </div>
                 <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; margin-bottom: 14px;">
                     <div>
                         <label style="font-size: 12px; color: #94a3b8; display: block; margin-bottom: 4px;">Fecha del Asiento</label>
@@ -3882,7 +3886,7 @@
                     <input type="text" id="editor-asiento-glosa" class="form-input" style="width: 100%;" placeholder="Ej: Provisión honorarios profesionales mes diciembre 2026">
                 </div>
                 <div id="editor-asiento-motivo-wrap" style="display: none; margin-bottom: 14px;">
-                    <label style="font-size: 12px; color: #fbbf24; display: block; margin-bottom: 4px;">Motivo de Regularización / Edición (auditoría)</label>
+                    <label style="font-size: 12px; color: #fbbf24; display: block; margin-bottom: 4px;">Motivo de Reclasificación / Ajuste (auditoría)</label>
                     <input type="text" id="editor-asiento-motivo" class="form-input" style="width: 100%;" placeholder="Ej: Reclasificación de cuenta 4101 a 4102 Ingresos por Honorarios">
                 </div>
 
@@ -3913,9 +3917,10 @@
                     <span id="editor-cuadratura-badge" class="badge" style="background: rgba(248,113,113,0.16); color: #f87171;">Ingresa al menos 2 líneas cuadradas</span>
                 </div>
 
-                <div style="display: flex; justify-content: flex-end; gap: 10px;">
+                <div style="display: flex; justify-content: flex-end; gap: 10px; flex-wrap: wrap;">
                     <button type="button" class="btn-secondary" onclick="closeAsientoEditorModal()" style="padding: 8px 16px;">Cancelar</button>
-                    <button type="button" id="btn-guardar-asiento-manual" class="btn-primary" onclick="guardarAsientoManual()" style="padding: 8px 18px;" disabled>Guardar Asiento</button>
+                    <button type="button" id="btn-guardar-borrador-asiento" class="btn-secondary" onclick="guardarAsientoManual('BORRADOR')" style="padding: 8px 16px;" disabled><i class="fas fa-save"></i> Guardar Borrador</button>
+                    <button type="button" id="btn-guardar-asiento-manual" class="btn-primary" onclick="guardarAsientoManual('CONTABILIZADO')" style="padding: 8px 18px;" disabled><i class="fas fa-check-double"></i> Contabilizar Asiento</button>
                 </div>
             </div>
         </div>
