@@ -1450,7 +1450,7 @@ app.post('/api/format-cartola', formatCartolaRateLimiter.middleware, async (req,
 
     const resolvedRutEmpresa = !req.isAdmin
         ? sanitizePromptMeta((req.clientData && req.clientData.rut) || req.clientId, 24)
-        : sanitizePromptMeta(metadata.rutEmpresa, 24);
+        : sanitizePromptMeta(metadata.rutEmpresa || metadata.empresa, 24);
     const safeBanco = sanitizePromptMeta(metadata.banco, 64);
     const safeCuenta = sanitizePromptMeta(metadata.cuenta, 64);
     const safeTipoRegistro = String(metadata.tipoRegistro || '').trim().toUpperCase() === 'SISTEMA' ? 'SISTEMA' : 'CARTOLA';
@@ -1464,12 +1464,15 @@ app.post('/api/format-cartola', formatCartolaRateLimiter.middleware, async (req,
         
         let promptReglas = "";
         if (isCartola) {
-            promptReglas = `Extrae los datos en este formato exacto para CARTOLAS. Debes buscar si existe un Saldo Inicial y Saldo Final explícito en el documento y agregarlo. Devuelve un OBJETO JSON con esta estructura:
+            promptReglas = `Extrae los datos en este formato exacto para CARTOLAS. Debes buscar si existe un Saldo Inicial y Saldo Final explícito en el documento y agregarlo.
+- Usa "monto" positivo para Abonos/Ingresos y "monto" negativo para Cargos/Egresos, e incluye "tipo": "ABONO" o "CARGO".
+- Omite filas que NO sean movimientos reales (como "SALDO INICIAL PERIODO", "TOTALES DEL PERIODO" o encabezados repetidos).
+Devuelve un OBJETO JSON con esta estructura:
 {
   "saldo_inicial": 1000000,
   "saldo_final": 1500000,
   "rows": [
-    { "id_sesion": "auto", "rut_empresa": "${resolvedRutEmpresa}", "banco": "${safeBanco}", "cuenta": "${safeCuenta}", "fecha": "DD/MM/YYYY", "descripcion": "texto original", "monto": 150000, "tipo_registro": "CARTOLA" }
+    { "id_sesion": "auto", "rut_empresa": "${resolvedRutEmpresa}", "banco": "${safeBanco}", "cuenta": "${safeCuenta}", "fecha": "DD/MM/YYYY", "descripcion": "texto original", "monto": 150000, "tipo": "ABONO", "tipo_registro": "CARTOLA" }
   ]
 }`;
         } else {

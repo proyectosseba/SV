@@ -3044,6 +3044,10 @@ async function executeGlobalReconciliation() {
 }
 
 async function handleGlobalCartolaPreview(file) {
+    if (!globalConciliacionRut) {
+        const fallbackRut = document.getElementById('admin-conciliacion-rut')?.value.trim() || '';
+        if (fallbackRut) globalConciliacionRut = fallbackRut;
+    }
     if (!globalConciliacionRut) return alert("Por favor carga un cliente primero.");
     
     currentGlobalCartolaFile = file;
@@ -3055,19 +3059,21 @@ async function handleGlobalCartolaPreview(file) {
         dropZone.innerHTML = `<div style="font-size: 24px; margin-bottom: 5px;">⏳</div>
                               <div style="font-weight: 600; font-size: 14px; color: white;">Leyendo archivo...</div>`;
         
-        if (!isSheetJSLoaded()) {
-            dropZone.innerHTML = originalHtml;
-            return;
+        let csvData = '';
+        const isExcelFile = Boolean(file.name && file.name.toLowerCase().match(/\.(xlsx|xls)$/));
+        if (isExcelFile) {
+            if (!isSheetJSLoaded()) {
+                dropZone.innerHTML = originalHtml;
+                return;
+            }
+            const data = await file.arrayBuffer();
+            const workbook = window.XLSX.read(data);
+            const firstSheetName = workbook.SheetNames[0];
+            const worksheet = workbook.Sheets[firstSheetName];
+            csvData = window.XLSX.utils.sheet_to_csv(worksheet, { strip: true, blankrows: false });
+        } else {
+            csvData = await file.text();
         }
-
-        // Leer con SheetJS
-        const data = await file.arrayBuffer();
-        const workbook = window.XLSX.read(data);
-        const firstSheetName = workbook.SheetNames[0];
-        const worksheet = workbook.Sheets[firstSheetName];
-        
-        // Convertir a CSV (limpio)
-        const csvData = window.XLSX.utils.sheet_to_csv(worksheet, { strip: true, blankrows: false });
         currentGlobalCartolaCsv = csvData;
         currentGlobalCartolaRows = [];
 
@@ -3082,7 +3088,8 @@ async function handleGlobalCartolaPreview(file) {
             body: JSON.stringify({
                 fileData: csvData,
                 metadata: {
-                    empresa: globalConciliacionRut, // o el nombre de empresa si lo tuviéramos
+                    rutEmpresa: globalConciliacionRut,
+                    empresa: globalConciliacionRut,
                     banco: "Banco Carga Admin",
                     cuenta: "Cartola",
                     tipoRegistro: "CARTOLA",
