@@ -121,3 +121,9 @@ test('cruza cargos bancarios contra Liquidaciones de Remuneraciones y F29', () =
     assert.equal(f29Res.matches[0].f29Periodo, '2026-11');
     assert.equal(f29Res.movimientosRestantes.length, 0);
 });
+
+test('deduplica movimientos bancarios idénticos aunque varíen tildes o puntuación en la glosa', () => {
+    const k1 = rec.bankMovementKey({ fecha: '2026-12-07', glosaBanco: 'TEF RECIBIDA INVERSIONES PACÍFICO LTDA - BHE 42', monto: 1695000, cargoAbono: 'ABONO' });
+    const k2 = rec.bankMovementKey({ fecha: '2026-12-07', glosaBanco: 'tef recibida inversiones pacifico ltda bhe 42', monto: 1695000, cargoAbono: 'ABONO' });
+    assert.equal(k1, k2);
+});

@@ -101,7 +101,13 @@ function bankMovementKey(mov = {}) {
     if (normalized.numeroOperacion) {
         parts.push(`op:${normalized.numeroOperacion.toLowerCase()}`);
     } else {
-        parts.push(normalized.glosaBanco.toLowerCase().replace(/\s+/g, ' '));
+        const cleanGlosa = normalized.glosaBanco
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '')
+            .toLowerCase()
+            .replace(/[^a-z0-9]+/g, ' ')
+            .trim();
+        parts.push(cleanGlosa);
     }
     if (normalized.cuentaBancaria) {
         parts.push(`cta:${normalized.cuentaBancaria.toLowerCase()}`);

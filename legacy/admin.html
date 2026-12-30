@@ -1207,7 +1207,12 @@
 
                     <!-- Tabla de Resultados IA -->
                     <div class="module-card" style="background: rgba(255,255,255,0.02); border-color: rgba(255,255,255,0.05); padding: 20px;">
-                        <h3 style="margin: 0 0 15px 0; font-size: 18px; color: white;">Movimientos sin conciliar / Matches propuestos</h3>
+                        <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 15px;">
+                            <h3 style="margin: 0; font-size: 18px; color: white;">Movimientos sin conciliar / Matches propuestos</h3>
+                            <button type="button" id="btn-limpiar-pendientes-cartola" class="btn-secondary" onclick="limpiarMovimientosPendientesCartola()" style="padding: 6px 12px; font-size: 12px; color: #f87171; border-color: rgba(248,113,113,0.4);" title="Elimina solo los movimientos sin conciliar para volver a subir la cartola limpia">
+                                <i class="fas fa-broom"></i> Limpiar pendientes
+                            </button>
+                        </div>
                         <div class="table-container" style="background: transparent; border: none; max-height: 450px; overflow-y: auto; overflow-x: hidden;">
                             <table class="wrap-table" style="width: 100%; table-layout: fixed;">
                                 <thead>

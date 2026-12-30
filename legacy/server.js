@@ -5199,6 +5199,52 @@ app.get('/api/movimientos-cartola', async (req, res) => {
         res.status(500).json({ success: false, error: 'No se pudieron consultar los movimientos de cartola.' });
     }
 });
+
+// DELETE /api/admin/movimientos-pendientes — limpia SOLO movimientos bancarios sin conciliar (matches propuestos)
+app.delete('/api/admin/movimientos-pendientes', httpSecurity.requireAdmin, async (req, res) => {
+    try {
+        if (!db) return res.status(503).json({ success: false, error: 'Firestore no está disponible.' });
+        const rutCliente = req.query.rutCliente || req.body?.rutCliente;
+        if (!rutCliente) return res.status(400).json({ success: false, error: 'Falta rutCliente.' });
+
+        const client = await findClientByIdentifier(rutCliente);
+        if (!client) return res.status(404).json({ success: false, error: 'Cliente no encontrado.' });
+        const targetClientId = client.id;
+
+        const movsSnap = await db.collection(`clientes/${targetClientId}/movimientos`).get();
+        const pendingRefs = [];
+        let conservadosConciliados = 0;
+
+        movsSnap.forEach(doc => {
+            const data = doc.data() || {};
+            const isConciliado = data.conciliado === true || String(data.conciliado) === 'true';
+            if (isConciliado) {
+                conservadosConciliados++;
+            } else {
+                pendingRefs.push(doc.ref);
+            }
+        });
+
+        for (let i = 0; i < pendingRefs.length; i += 450) {
+            const batch = db.batch();
+            pendingRefs.slice(i, i + 450).forEach(ref => batch.delete(ref));
+            await batch.commit();
+        }
+
+        res.json({
+            success: true,
+            eliminados: pendingRefs.length,
+            conservadosConciliados,
+            message: pendingRefs.length > 0
+                ? `Se limpiaron ${pendingRefs.length} movimiento(s) pendiente(s). Se conservaron ${conservadosConciliados} movimiento(s) ya conciliado(s).`
+                : 'No había movimientos pendientes por limpiar.'
+        });
+    } catch (e) {
+        console.error('Error limpiando movimientos pendientes:', errorSanitizer.sanitizeForLog(e));
+        res.status(500).json({ success: false, error: 'No se pudieron limpiar los movimientos pendientes.' });
+    }
+});
+
 // GET /api/get-vencimientos-globales — lista vencimientos desde Firestore
 // POST /api/admin/asientos/sincronizar-dtes - crea una sola vez los asientos DTE faltantes
 app.post('/api/admin/asientos/sincronizar-dtes', async (req, res) => {

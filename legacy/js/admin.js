@@ -3788,6 +3788,32 @@ window.actualizarCuadraturaPreviaCartola = function() {
     }
 };
 
+window.limpiarMovimientosPendientesCartola = async function() {
+    if (!globalConciliacionRut) return alert('Por favor carga un cliente primero.');
+    if (!confirm('¿Limpiar todos los movimientos bancarios SIN CONCILIAR y sus matches propuestos?\n\nLos movimientos ya conciliados y sus asientos contables NO se tocarán.')) return;
+
+    const btn = document.getElementById('btn-limpiar-pendientes-cartola');
+    if (btn) { btn.disabled = true; btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Limpiando...'; }
+
+    try {
+        const response = await fetch(`${API_BASE_URL}/admin/movimientos-pendientes?rutCliente=${encodeURIComponent(globalConciliacionRut)}`, {
+            method: 'DELETE',
+            headers: { ...await adminAuthHeaders() }
+        });
+        const result = await response.json();
+        if (!response.ok || !result.success) {
+            alert(safeAdminError(result.error, 'No se pudieron limpiar los movimientos pendientes.', response.status));
+            return;
+        }
+        alert(result.message || 'Movimientos pendientes limpiados.');
+        await loadGlobalReconciliationData();
+    } catch (e) {
+        alert(safeAdminError(e, 'Error de conexión al limpiar movimientos pendientes.'));
+    } finally {
+        if (btn) { btn.disabled = false; btn.innerHTML = '<i class="fas fa-broom"></i> Limpiar pendientes'; }
+    }
+};
+
 async function loadGlobalReconciliationData() {
     const tbody = document.getElementById('global-table-reconciliation-body');
     if (!tbody || !globalConciliacionRut) return;
