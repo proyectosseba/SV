@@ -1247,11 +1247,55 @@ async function handleAdminUpdateChecklistItem(req, res, targetRut) {
         if (!out.valid) {
             return res.status(out.status || 400).json({ success: false, code: out.code, error: out.error });
         }
+
+        let autoClosedDocs = 0;
+        if (estado === 'confirmado' && itemId) {
+            try {
+                const docsSnap = await activeDb.collection(`clientes/${found.id}/documentos`)
+                    .where('checklistItemId', '==', String(itemId))
+                    .get();
+                if (!docsSnap.empty) {
+                    const batch = activeDb.batch();
+                    const matchedDocIds = [];
+                    const obsText = (typeof nota === 'string' && nota.trim()) ? nota.trim() : 'Validado en Carpeta Tributaria';
+                    docsSnap.forEach((docSnap) => {
+                        const d = docSnap.data() || {};
+                        const curEstado = String(d.estado || d.estadoRevision || 'sin_clasificar').toLowerCase();
+                        if (!['registrado', 'clasificado'].includes(curEstado)) {
+                            const docUpdate = {
+                                estado: 'clasificado',
+                                estadoRevision: 'clasificado',
+                                clasificacion: 'CARPETA_TRIBUTARIA',
+                                observacionContador: obsText,
+                                revisado: true,
+                                revisadoPor: updatedBy,
+                                revisadoEn: FieldValue.serverTimestamp(),
+                                actualizadoEn: FieldValue.serverTimestamp()
+                            };
+                            batch.set(docSnap.ref, docUpdate, { merge: true });
+                            batch.set(activeDb.collection('documentosGlobales').doc(docSnap.id), docUpdate, { merge: true });
+                            matchedDocIds.push(docSnap.id);
+                        }
+                    });
+                    if (matchedDocIds.length > 0) {
+                        await batch.commit();
+                        autoClosedDocs = matchedDocIds.length;
+                        for (const docId of matchedDocIds) {
+                            await resolveAlertsByField('documentoId', docId, 'Documento validado automáticamente en Carpeta Tributaria.');
+                        }
+                    }
+                }
+            } catch (syncErr) {
+                console.warn('No se pudo auto-cerrar documento/alerta del checklist:', errorSanitizer.sanitizeForLog(syncErr));
+            }
+        }
+
         return res.json({
             success: true,
             clienteId: found.id,
             rut: (found.data && found.data.rut) || found.id,
-            checklist: out.checklist
+            checklist: out.checklist,
+            autoClosedDocs
         });
     } catch (error) {
         console.error('Error actualizando checklist carpeta tributaria:', errorSanitizer.sanitizeForLog(error));
@@ -2878,6 +2922,25 @@ app.delete('/api/admin/clientes/:clienteId', async (req, res) => {
                 code: eligibility.code,
                 error: eligibility.error
             });
+        }
+
+        // Limpiar subcolecciones residuales de pruebas y alertas/solicitudes globales del cliente de prueba (nunca toca Drive)
+        const subcollectionsToClean = ['solicitudes', 'notificaciones', 'carpetaChecklist', 'trabajadores', 'liquidaciones', 'periodos', 'ejercicios', 'honorarios'];
+        for (const sub of subcollectionsToClean) {
+            const subSnap = await db.collection(`clientes/${client.id}/${sub}`).get();
+            if (!subSnap.empty) {
+                const subBatch = db.batch();
+                subSnap.forEach((docSnap) => subBatch.delete(docSnap.ref));
+                await subBatch.commit();
+            }
+        }
+        for (const globalCol of ['solicitudesGlobales', 'alertas']) {
+            const globalSnap = await db.collection(globalCol).where('clienteId', '==', client.id).get();
+            if (!globalSnap.empty) {
+                const gBatch = db.batch();
+                globalSnap.forEach((docSnap) => gBatch.delete(docSnap.ref));
+                await gBatch.commit();
+            }
         }
 
         await db.collection('clientes').doc(client.id).delete();

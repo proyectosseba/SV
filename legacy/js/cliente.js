@@ -2174,8 +2174,20 @@ window.loadClientPlanInteligente = async function() {
         if (!res.ok || !json || !json.success || !json.data) return;
 
         window.clientPlanInteligenteState = json.data;
-        const { explicacionPerfil, modulosRecomendados, planActual, datosPago, politicas } = json.data;
+        const { perfil, explicacionPerfil, modulosRecomendados, planActual, datosPago, politicas } = json.data;
         const hasPlan = Boolean(planActual && (planActual.planContratado || (Array.isArray(planActual.modulosContratados) && planActual.modulosContratados.length > 0)) && planActual.estadoPlan !== 'sin_plan');
+
+        const dashPlanBanner = document.getElementById('dash-plan-pendiente-banner');
+        if (dashPlanBanner) {
+            dashPlanBanner.style.display = hasPlan ? 'none' : 'block';
+        }
+
+        const setCuentaText = (id, val) => { const el = document.getElementById(id); if (el) el.textContent = val || 'No informado'; };
+        const profileData = window.currentClientProfile || {};
+        setCuentaText('cuenta-razon-social', profileData.razonSocial || profileData.nombre || json.data.clienteId);
+        setCuentaText('cuenta-rut', profileData.rut || json.data.clienteId);
+        setCuentaText('cuenta-regimen', (perfil && perfil.regimenTributario) || profileData.regimenTributario);
+        setCuentaText('cuenta-email', profileData.emailContacto || profileData.email || (firebase.auth().currentUser && firebase.auth().currentUser.email));
 
         card.style.display = 'block';
         if (!hasPlan) {

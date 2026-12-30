@@ -3573,7 +3573,7 @@
                     </div>
                     <div>
                         <label style="font-size: 12px; color: #aaa; display: block; margin-bottom: 4px;">Tipo Documento</label>
-                        <select id="cls-dte-tipo-doc" class="form-input" style="width: 100%;">
+                        <select id="cls-dte-tipo-doc" class="form-input" style="width: 100%;" onchange="onClassifyDocTypeChange()">
                             <option value="33">Factura Electrónica (33)</option>
                             <option value="34">Factura Exenta (34)</option>
                             <option value="39">Boleta Electrónica (39)</option>
@@ -3582,6 +3582,9 @@
                             <option value="43">Liquidación Factura (43)</option>
                             <option value="BH">Boleta Honorarios (BH)</option>
                         </select>
+                    </div>
+                    <div id="cls-dte-bh-hint" style="display: none; grid-column: span 2; padding: 9px 12px; border-radius: 8px; background: rgba(96,165,250,0.12); border: 1px solid rgba(96,165,250,0.35); color: #bfdbfe; font-size: 12px; line-height: 1.45;">
+                        <strong>Boleta de Honorarios (IVA $0):</strong> elige <strong>Venta</strong> si tu cliente (2ª Categoría) emitió la boleta por sus servicios profesionales, o <strong>Compra</strong> si recibió una boleta de un prestador externo. Para control completo de retenciones, regístrala también en el módulo <strong>Honorarios</strong>.
                     </div>
                     <div id="cls-dte-categoria-wrap" style="grid-column: span 2; display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
                         <div>

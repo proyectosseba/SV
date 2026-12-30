@@ -6198,6 +6198,17 @@ window.syncClassifyPeriodFromDate = function() {
     }
 };
 
+window.onClassifyDocTypeChange = function() {
+    const tipoDoc = document.getElementById('cls-dte-tipo-doc')?.value;
+    const bhHint = document.getElementById('cls-dte-bh-hint');
+    const ivaTrat = document.getElementById('cls-dte-tratamiento-iva');
+    if (bhHint) bhHint.style.display = tipoDoc === 'BH' ? 'block' : 'none';
+    if (tipoDoc === 'BH' && ivaTrat) {
+        ivaTrat.value = 'no_incluir';
+    }
+    window.recalcClassifyDteTotals();
+};
+
 window.recalcClassifyDteTotals = function() {
     const neto = Number(document.getElementById('cls-dte-neto')?.value) || 0;
     const tipoDoc = document.getElementById('cls-dte-tipo-doc')?.value;
