@@ -19,6 +19,61 @@ function escapeClientHtml(value) {
         .replace(/'/g, '&#39;');
 }
 
+function formatRegimenLabel(code) {
+    const raw = String(code || '').trim();
+    if (!raw) return 'No configurado';
+    const map = {
+        SEGUNDA_CATEGORIA_HONORARIOS: 'Segunda Categoría (Honorarios)',
+        PRO_PYME_GENERAL: 'Pro Pyme General (14 D3)',
+        PRO_PYME_TRANSPARENTE: 'Pro Pyme Transparente (14 D8)',
+        REGIMEN_GENERAL: 'Régimen General (14 A)',
+        RENTA_PRESUNTA: 'Renta Presunta'
+    };
+    return map[raw.toUpperCase()] || raw.replace(/_/g, ' ');
+}
+
+function inferClientToastType(message) {
+    const text = String(message || '').toLowerCase();
+    if (/error|no se pudo|no pudimos|inválid|excede|rechazad|vacío|suspendid|expir/.test(text)) return 'error';
+    if (/selecciona|completa|debe|falta|mínimo|duplicad|marcar|por favor/.test(text)) return 'warning';
+    if (/enviad|confirmad|completad|subid|éxito|guardad|actualizad|procesad|aprob/.test(text)) return 'success';
+    return 'info';
+}
+
+window.showClientToast = function (message, type, durationMs = 4600) {
+    const container = document.getElementById('sv-toast-container');
+    if (!container) return;
+    const resolvedType = type || inferClientToastType(message);
+    const styles = {
+        success: { bg: '#181424', border: '#9c02ba', icon: 'fa-check-circle', color: '#e879f9' },
+        error:   { bg: '#26131c', border: '#ef4444', icon: 'fa-exclamation-circle', color: '#fca5a5' },
+        warning: { bg: '#261e12', border: '#f59e0b', icon: 'fa-exclamation-triangle', color: '#fde68a' },
+        info:    { bg: '#1a1526', border: 'rgba(156,2,186,0.65)', icon: 'fa-info-circle', color: '#d870f0' }
+    };
+    const s = styles[resolvedType] || styles.info;
+    const toast = document.createElement('div');
+    toast.setAttribute('role', 'status');
+    toast.style.cssText = `pointer-events:auto; background:${s.bg}; border:1px solid ${s.border}; color:#f8fafc; padding:12px 16px; border-radius:12px; font-size:13px; line-height:1.45; display:flex; align-items:flex-start; gap:10px; box-shadow:0 12px 28px rgba(0,0,0,0.48); transition:opacity .25s ease, transform .25s ease; white-space:pre-line;`;
+    toast.innerHTML = `<i class="fas ${s.icon}" style="color:${s.color}; margin-top:2px; font-size:15px;"></i><span style="flex:1;">${escapeClientHtml(message)}</span>`;
+    container.appendChild(toast);
+    setTimeout(() => {
+        toast.style.opacity = '0';
+        toast.style.transform = 'translateY(-6px)';
+        setTimeout(() => toast.remove(), 260);
+    }, durationMs);
+};
+
+// Reemplaza alert() dentro del módulo Portal Cliente por Toasts no bloqueantes
+function alert(message) {
+    if (typeof window !== 'undefined' && typeof window.showClientToast === 'function' && document.getElementById('sv-toast-container')) {
+        window.showClientToast(String(message ?? ''));
+        return;
+    }
+    if (typeof window !== 'undefined' && typeof window.alert === 'function') {
+        window.alert(message);
+    }
+}
+
 function safeClientError(err, fallback = 'No se pudo completar la operación. Intenta nuevamente.', httpStatus) {
     if (typeof window !== 'undefined' && window.SVErrorSanitizer) {
         return window.SVErrorSanitizer.handleUiError(err, fallback, { httpStatus });
@@ -774,7 +829,7 @@ function exportDashboardToExcel() {
         window.XLSX.writeFile(wb, `Reporte_Conciliacion_${fecha}.xlsx`);
     } catch (e) {
         console.error(e);
-        alert("Ocurrió un error al generar el Excel. Asegúrate de tener conexión a internet para cargar la librería SheetJS.");
+        alert("No se pudo generar el archivo Excel en este momento. Verifica tu conexión e intenta nuevamente.");
     }
 }
 
@@ -1027,7 +1082,7 @@ async function processFileWithAI(file, tipoRegistro, empresa, banco, cuenta) {
 
     } catch (error) {
         console.error("Error en processFileWithAI:", error);
-        alert("Ocurrió un error al procesar el archivo con IA. Revisa la consola.");
+        alert("No pudimos leer el archivo automáticamente. Verifica que no esté dañado e intenta nuevamente.");
     } finally {
         // Restaurar Dropzone
         setTimeout(() => {
@@ -1256,7 +1311,7 @@ document.addEventListener('DOMContentLoaded', () => {
             const registeredRegime = client.regimenTributario || client.REGIMEN_TRIBUTARIO;
             const onboardingRegime = taxProfile.regimenInferido;
             const regimen = registeredRegime || onboardingRegime || 'No configurado';
-            setText('dash-regimen', regimen);
+            setText('dash-regimen', formatRegimenLabel(regimen));
 
             const registeredVat = parseBoolean(client.afectoIVA ?? client.AFECTO_IVA);
             const onboardingVat = parseBoolean(taxProfile.afectoIva);
@@ -1546,7 +1601,7 @@ async function sendCliDteToBackend() {
     const activeClientRut = getLoggedRut();
 
     if (!activeClientRut) return alert("No se pudo identificar la empresa autenticada. Vuelve a iniciar sesión.");
-    if(!mes) return alert("Debe seleccionar Mes/Ao");
+    if(!mes) return alert("Debe seleccionar Mes/Año.");
     if(window.facturasCliDTE.length === 0) return alert("No hay facturas para enviar.");
 
     const btn = document.getElementById('btn-send-cli-dte');
@@ -2065,11 +2120,14 @@ window.handleFileSelect = function(event) {
             return;
         }
         currentFileToUpload = file;
-        display.innerText = file.name;
+        const sizeLabel = file.size >= 1024 * 1024
+            ? `${(file.size / (1024 * 1024)).toFixed(2)} MB`
+            : `${Math.max(1, Math.round(file.size / 1024))} KB`;
+        display.innerText = `${file.name} · ${sizeLabel}`;
         btn.style.display = 'inline-block';
     } else {
         currentFileToUpload = null;
-        display.innerText = "Ningún archivo seleccionado (Max 10MB)";
+        display.innerText = "Arrastra tu archivo aquí o haz clic (PDF, imagen, CSV o Excel · Máx. 10 MB)";
         btn.style.display = 'none';
     }
 }

@@ -13,15 +13,17 @@
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
     <style>
         :root {
+            color-scheme: dark;
             --color-primary: #9c02ba;
             --color-primary-hover: #b804d9;
+            --color-primary-soft: rgba(156, 2, 186, 0.16);
             --color-secondary: #1a1a24;
             --color-bg: #14141c;
             --color-sidebar: #101016;
             --color-glass: rgba(255, 255, 255, 0.03);
             --color-glass-border: rgba(255, 255, 255, 0.08);
-            --color-text-main: #f0f0f0;
-            --color-text-muted: #999;
+            --color-text-main: #f4f4f8;
+            --color-text-muted: #b8c0cc;
         }
 
         * { box-sizing: border-box; }
@@ -34,10 +36,10 @@
             display: flex;
         }
 
-        /* Efecto Glow Global */
+        /* Efecto Glow Global (fiel al hero de la página principal) */
         .bg-glow {
-            position: fixed; top: -10%; left: 200px; width: 800px; height: 800px;
-            background: radial-gradient(circle, rgba(156,2,186,0.08) 0%, rgba(0,0,0,0) 60%);
+            position: fixed; top: -15%; right: -5%; width: 780px; height: 780px;
+            background: radial-gradient(circle, rgba(156,2,186,0.14) 0%, rgba(0,0,0,0) 65%);
             border-radius: 50%; z-index: 0; pointer-events: none;
         }
 
@@ -53,6 +55,7 @@
         .sidebar-minimized .sidebar-badge { display: none; }
         .sidebar-minimized .menu-title { display: none; }
         .sidebar-minimized .menu-item .menu-text { display: none; }
+        .sidebar-minimized .menu-chevron { display: none; }
         .sidebar-minimized .sub-menu { display: none; }
         .sidebar-minimized .menu-item { justify-content: center; padding: 12px 0; }
         .sidebar-minimized .sidebar-header { justify-content: center !important; padding: 15px 0; }
@@ -66,6 +69,7 @@
             .sidebar.mobile-open .sidebar-badge { display: inline-block !important; }
             .sidebar.mobile-open .menu-title { display: block !important; }
             .sidebar.mobile-open .menu-item .menu-text { display: inline !important; }
+            .sidebar.mobile-open .menu-chevron { display: inline-block !important; }
             .sidebar.mobile-open .menu-item { justify-content: flex-start !important; padding: 12px 15px !important; gap: 12px !important; }
             .sidebar.mobile-open .sidebar-header { justify-content: space-between !important; padding: 0 20px !important; }
             .sidebar.mobile-open .sidebar-logo-container { display: flex !important; }
@@ -91,7 +95,7 @@
         .sidebar-logo span { color: var(--color-primary); }
         .sidebar-badge {
             font-size: 10px; font-weight: 700; background: rgba(156,2,186,0.2); 
-            color: #d870f0; padding: 3px 8px; border-radius: 4px; align-self: flex-start;
+            color: #d870f0; padding: 3px 8px; border-radius: 999px; align-self: flex-start;
             letter-spacing: 1px; transition: opacity 0.2s;
         }
 
@@ -102,8 +106,8 @@
         .hamburger-btn:hover { color: var(--color-primary); }
 
         .sidebar-menu {
-            padding: 20px 10px; flex: 1; overflow-y: auto;
-            display: flex; flex-direction: column; gap: 5px;
+            padding: 16px 10px 20px 10px; flex: 1; overflow-y: auto;
+            display: flex; flex-direction: column; gap: 4px;
             scrollbar-width: none; /* Firefox */
             -ms-overflow-style: none; /* IE/Edge */
         }
@@ -112,27 +116,30 @@
         }
 
         .menu-title {
-            font-size: 11px; font-weight: 700; color: var(--color-text-muted);
-            text-transform: uppercase; letter-spacing: 1px; margin: 15px 0 5px 10px;
+            font-size: 10.5px; font-weight: 700; color: #8c95a6;
+            text-transform: uppercase; letter-spacing: 1.1px; margin: 14px 0 4px 10px;
         }
+        .menu-title:first-child { margin-top: 4px; }
 
         .menu-item {
             display: flex; align-items: center; gap: 12px;
-            padding: 12px 15px; border-radius: 8px; color: var(--color-text-main);
-            text-decoration: none; font-size: 14px; font-weight: 500;
+            padding: 11px 14px; border-radius: 10px; color: var(--color-text-main);
+            text-decoration: none; font-size: 13.5px; font-weight: 500;
             transition: all 0.2s ease; cursor: pointer;
         }
 
-        .menu-item:hover { background: rgba(255,255,255,0.05); }
+        .menu-item:hover { background: rgba(255,255,255,0.05); color: #fff; }
         
         .menu-item.active {
-            background: linear-gradient(90deg, rgba(156,2,186,0.2) 0%, rgba(156,2,186,0) 100%);
+            background: linear-gradient(90deg, rgba(156,2,186,0.22) 0%, rgba(156,2,186,0.02) 100%);
             border-left: 3px solid var(--color-primary);
             color: white; font-weight: 600;
         }
 
-        .menu-icon { font-size: 16px; opacity: 0.8; }
-        .menu-item.active .menu-icon { opacity: 1; }
+        .menu-icon { font-size: 15px; opacity: 0.85; width: 18px; text-align: center; }
+        .menu-item.active .menu-icon { opacity: 1; color: #d870f0; }
+        .menu-chevron { margin-left: auto; font-size: 11px; color: var(--color-text-muted); transition: transform 0.2s ease; }
+        .menu-chevron.open { transform: rotate(180deg); color: #d870f0; }
 
         .sub-menu {
             margin-left: 30px; display: flex; flex-direction: column; gap: 2px;
@@ -142,8 +149,8 @@
             padding: 8px 10px; color: var(--color-text-muted); font-size: 13px;
             text-decoration: none; border-radius: 6px; transition: all 0.2s;
         }
-        .sub-item:hover { color: white; background: rgba(255,255,255,0.03); }
-        .sub-item.active { color: var(--color-primary); font-weight: 600; }
+        .sub-item:hover { color: white; background: rgba(255,255,255,0.04); }
+        .sub-item.active { color: #d870f0; font-weight: 600; }
 
         /* --- MAIN CONTENT --- */
         .main-wrapper {
@@ -151,45 +158,63 @@
         }
 
         .topbar {
-            height: 70px; background: rgba(20, 20, 28, 0.8);
-            backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+            height: 70px; background: rgba(20, 20, 28, 0.85);
+            backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
             border-bottom: 1px solid var(--color-glass-border);
             display: flex; justify-content: space-between; align-items: center;
             padding: 0 30px;
         }
 
-        .topbar-title { font-size: 18px; font-weight: 600; margin: 0; }
+        .topbar-title { font-size: 18px; font-weight: 700; margin: 0; letter-spacing: -0.2px; }
         
-        .user-profile { display: flex; align-items: center; gap: 15px; }
+        .user-profile { display: flex; align-items: center; gap: 14px; }
         .connection-status {
-            font-size: 12px; font-weight: 500; display: flex; align-items: center; gap: 6px;
-            background: rgba(74, 222, 128, 0.1); color: #4ade80; padding: 5px 10px; border-radius: 20px;
+            font-size: 12px; font-weight: 600; display: flex; align-items: center; gap: 7px;
+            background: rgba(156, 2, 186, 0.14); border: 1px solid rgba(156, 2, 186, 0.32);
+            color: #e9d5ff; padding: 5px 12px; border-radius: 999px;
         }
         .connection-dot {
-            width: 6px; height: 6px; background-color: #4ade80; border-radius: 50%;
-            box-shadow: 0 0 8px #4ade80;
+            width: 6px; height: 6px; background-color: #d870f0; border-radius: 50%;
+            box-shadow: 0 0 8px #d870f0;
         }
         .avatar {
             width: 35px; height: 35px; border-radius: 50%; background: var(--color-primary);
             display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 14px;
+            box-shadow: 0 4px 12px rgba(156, 2, 186, 0.35);
         }
 
         .content-area {
-            flex: 1; padding: 30px; overflow-y: auto; overflow-x: hidden;
+            flex: 1; padding: 28px 30px; overflow-y: auto; overflow-x: hidden;
         }
 
-        /* --- CARD DEL MÓDULO (Conciliación) --- */
+        /* --- CARD DEL MÓDULO --- */
         .module-card { 
-            background: var(--color-glass);
+            background: rgba(255, 255, 255, 0.025);
             border: 1px solid var(--color-glass-border);
-            border-radius: 12px; padding: 30px; 
-            box-shadow: 0 10px 30px rgba(0,0,0,0.2); 
-            display: flex; flex-direction: column; gap: 20px;
-            margin-bottom: 30px; max-width: 100%; overflow-x: auto;
+            border-radius: 14px; padding: 26px; 
+            box-shadow: 0 10px 30px rgba(0,0,0,0.22); 
+            display: flex; flex-direction: column; gap: 18px;
+            margin-bottom: 24px; max-width: 100%; overflow-x: auto;
         }
 
-        .module-header h2 { color: white; margin: 0 0 5px 0; font-size: 24px; font-weight: 700; }
-        .module-header p { color: var(--color-text-muted); margin: 0; font-size: 14px; }
+        .dash-kpi-card {
+            cursor: pointer;
+            transition: transform 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+        }
+        .dash-kpi-card:hover {
+            transform: translateY(-2px);
+            border-color: rgba(156, 2, 186, 0.45);
+            box-shadow: 0 14px 32px rgba(156, 2, 186, 0.14);
+        }
+        .dash-icon-pill {
+            width: 36px; height: 36px; border-radius: 10px;
+            background: rgba(156, 2, 186, 0.16); border: 1px solid rgba(156, 2, 186, 0.3);
+            color: #d870f0; display: inline-flex; align-items: center; justify-content: center;
+            font-size: 15px; flex-shrink: 0;
+        }
+
+        .module-header h2 { color: white; margin: 0 0 5px 0; font-size: 22px; font-weight: 700; }
+        .module-header p { color: var(--color-text-muted); margin: 0; font-size: 13.5px; }
 
         .tabs-container {
             display: flex; gap: 10px; margin-bottom: 5px; border-bottom: 1px solid var(--color-glass-border);
@@ -200,7 +225,7 @@
             border-bottom: 2px solid transparent; transition: all 0.3s; margin-bottom: -1px;
         }
         .tab-btn.active {
-            color: var(--color-primary); border-bottom: 2px solid var(--color-primary);
+            color: #d870f0; border-bottom: 2px solid var(--color-primary);
         }
         .tab-btn:hover:not(.active) { color: white; }
 
@@ -210,10 +235,10 @@
         }
 
         .context-group { display: flex; flex-direction: column; flex: 1; }
-        .context-group label { font-weight: 600; margin-bottom: 8px; font-size: 12px; color: #bbb; text-transform: uppercase; letter-spacing: 0.5px;}
+        .context-group label { font-weight: 600; margin-bottom: 8px; font-size: 12px; color: var(--color-text-muted); text-transform: uppercase; letter-spacing: 0.5px;}
         .context-group select { 
-            width: 100%; padding: 10px 12px; background: rgba(0,0,0,0.5);
-            border: 1px solid var(--color-glass-border); border-radius: 6px; 
+            width: 100%; padding: 10px 12px; background: #1a1a24;
+            border: 1px solid var(--color-glass-border); border-radius: 8px; 
             font-family: inherit; color: white; transition: all 0.2s; font-size: 14px;
         }
         .context-group select:focus { outline: none; border-color: var(--color-primary); }
@@ -221,22 +246,88 @@
         
         .toolbar { display: flex; justify-content: flex-start; padding-bottom: 5px; }
         
-        .btn-secondary {
-            padding: 8px 16px; background-color: rgba(255,255,255,0.05); color: white;
-            border: 1px solid var(--color-glass-border); border-radius: 6px; cursor: pointer;
-            font-weight: 600; font-size: 13px; transition: all 0.2s;
+        /* Botones estilo Página Principal (pill morado sólido + outline blanco sutil) */
+        .btn-primary {
+            padding: 11px 22px; background-color: var(--color-primary); color: white;
+            border: 1px solid transparent; border-radius: 999px; cursor: pointer; font-weight: 600;
+            font-size: 13.5px; transition: all 0.2s ease;
+            box-shadow: 0 6px 18px rgba(156, 2, 186, 0.28);
         }
-        .btn-secondary:hover { background-color: rgba(255,255,255,0.1); }
+        .btn-primary:hover { background-color: var(--color-primary-hover); transform: translateY(-1px); box-shadow: 0 8px 22px rgba(156, 2, 186, 0.4); }
+        .btn-primary:disabled { opacity: 0.5; cursor: not-allowed; transform: none; box-shadow: none; }
+
+        .btn-secondary {
+            padding: 10px 18px; background-color: rgba(255,255,255,0.04); color: #f8fafc;
+            border: 1px solid rgba(255,255,255,0.24); border-radius: 999px; cursor: pointer;
+            font-weight: 600; font-size: 13px; transition: all 0.2s ease;
+        }
+        .btn-secondary:hover { background-color: rgba(255,255,255,0.1); border-color: rgba(255,255,255,0.42); color: #fff; }
         
         .table-container {
             flex: 1; overflow-x: auto; border: 1px solid var(--color-glass-border);
-            background-color: rgba(0,0,0,0.3); border-radius: 10px;
+            background-color: rgba(0,0,0,0.28); border-radius: 10px;
         }
 
         table { width: 100%; border-collapse: collapse; font-size: 13px; }
-        table th, table td { padding: 10px 12px; text-align: left; border-bottom: 1px solid var(--color-glass-border); white-space: nowrap; }
-        table th { background-color: rgba(255,255,255,0.02); color: #aaa; font-weight: 600; font-size: 11px; text-transform: uppercase; letter-spacing: 0.5px; }
+        table th, table td { padding: 11px 12px; text-align: left; border-bottom: 1px solid var(--color-glass-border); white-space: nowrap; }
+        table th { background-color: rgba(255,255,255,0.025); color: var(--color-text-muted); font-weight: 600; font-size: 11px; text-transform: uppercase; letter-spacing: 0.5px; }
         
+        /* Consistencia Dark-Mode para todos los inputs de fecha/mes y selects */
+        .content-area input[type="month"],
+        .content-area input[type="date"],
+        .content-area select {
+            color-scheme: dark;
+            background-color: #1a1a24 !important;
+            color: #f8fafc !important;
+            border: 1px solid rgba(255, 255, 255, 0.16) !important;
+            border-radius: 8px;
+        }
+        .content-area input[type="month"]:focus,
+        .content-area input[type="date"]:focus,
+        .content-area select:focus {
+            outline: none;
+            border-color: var(--color-primary) !important;
+            box-shadow: 0 0 0 2px rgba(156, 2, 186, 0.22);
+        }
+
+        /* Bloques colapsables limpios (Remuneraciones) */
+        details.sv-collapsible {
+            background: rgba(255, 255, 255, 0.02);
+            border: 1px solid var(--color-glass-border);
+            border-radius: 12px;
+            padding: 16px 18px;
+        }
+        details.sv-collapsible[open] {
+            border-color: rgba(156, 2, 186, 0.35);
+            background: rgba(156, 2, 186, 0.04);
+        }
+        details.sv-collapsible summary {
+            list-style: none;
+            cursor: pointer;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+            font-weight: 600;
+            font-size: 14px;
+            color: #fff;
+        }
+        details.sv-collapsible summary::-webkit-details-marker { display: none; }
+        details.sv-collapsible summary .sv-coll-chevron {
+            color: #d870f0;
+            transition: transform 0.2s ease;
+        }
+        details.sv-collapsible[open] summary .sv-coll-chevron {
+            transform: rotate(180deg);
+        }
+
+        /* Zona Drag & Drop */
+        #client-drop-zone.dragover {
+            background: rgba(156, 2, 186, 0.16) !important;
+            border-color: #d870f0 !important;
+            transform: scale(1.01);
+        }
+
         .editable-table input, .editable-table select {
             width: 100%; padding: 8px; box-sizing: border-box;
             background: rgba(255,255,255,0.03); border: 1px solid transparent;
@@ -248,8 +339,8 @@
         .editable-table select option { background: var(--color-sidebar); color: white; }
 
         .btn-danger {
-            padding: 5px 10px; background-color: rgba(220, 53, 69, 0.2); color: #ff6b6b;
-            border: 1px solid rgba(220, 53, 69, 0.3); border-radius: 4px; cursor: pointer; font-size: 12px;
+            padding: 6px 12px; background-color: rgba(220, 53, 69, 0.2); color: #ff6b6b;
+            border: 1px solid rgba(220, 53, 69, 0.35); border-radius: 999px; cursor: pointer; font-size: 12px;
         }
         .btn-danger:hover { background-color: #dc3545; color: white; }
 
@@ -257,21 +348,13 @@
             display: flex; justify-content: space-between; align-items: center; margin-top: 10px;
         }
 
-        .btn-primary {
-            padding: 12px 24px; background-color: var(--color-primary); color: white;
-            border: none; border-radius: 6px; cursor: pointer; font-weight: 600;
-            font-size: 14px; transition: all 0.2s ease;
-        }
-        .btn-primary:hover { background-color: var(--color-primary-hover); transform: translateY(-1px); }
-        .btn-primary:disabled { opacity: 0.5; cursor: not-allowed; transform: none; }
-
         /* Asistente IA Botón flotante adaptado */
         .copilot-trigger {
             position: fixed; bottom: 30px; right: 30px;
             background: linear-gradient(135deg, var(--color-primary), #610075);
             color: white; border: none; border-radius: 50px;
             padding: 12px 24px; font-size: 15px; font-weight: 700;
-            cursor: pointer; box-shadow: 0 10px 20px rgba(156, 2, 186, 0.4);
+            cursor: pointer; box-shadow: 0 10px 24px rgba(156, 2, 186, 0.42);
             display: flex; align-items: center; gap: 10px; z-index: 1000;
         }
 
@@ -416,35 +499,55 @@
             <div class="menu-title">PRINCIPAL</div>
             <a class="menu-item nav-link active" data-view="view-dashboard" data-title="Resumen Global Operativo" title="Dashboard">
                 <i class="fas fa-chart-line menu-icon"></i>
-                <span class="menu-text" style="font-size: 13px;">Dashboard</span>
+                <span class="menu-text">Dashboard</span>
             </a>
 
-            <div class="menu-title">MÓDULOS</div>
+            <div class="menu-title">MI GESTIÓN</div>
+            <a class="menu-item nav-link" data-view="view-documentos" data-title="Mis Documentos" title="Documentos">
+                <i class="fas fa-folder-open menu-icon"></i>
+                <span class="menu-text">Documentos</span>
+            </a>
+            <a class="menu-item nav-link" data-view="view-solicitudes" data-title="Solicitudes al Contador" title="Solicitudes">
+                <i class="fas fa-paper-plane menu-icon"></i>
+                <span class="menu-text">Solicitudes</span>
+            </a>
+            <a class="menu-item nav-link" data-view="view-notificaciones" data-title="Mis Notificaciones" title="Notificaciones">
+                <i class="far fa-bell menu-icon"></i>
+                <span class="menu-text">Notificaciones</span>
+            </a>
+            <a class="menu-item nav-link" data-view="view-cuenta" data-title="Mi Cuenta, Plan y Pagos" title="Mi Cuenta">
+                <i class="fas fa-user-cog menu-icon"></i>
+                <span class="menu-text">Mi Cuenta</span>
+            </a>
+
+            <div class="menu-title">CONTABILIDAD Y TRIBUTARIO</div>
             <a class="menu-item nav-link" data-view="view-ventas" data-title="Ventas y DTE Emitidos" title="Ventas y DTE">
                 <i class="fas fa-file-export menu-icon"></i>
-                <span class="menu-text" style="font-size: 13px;">Ventas y DTE</span>
+                <span class="menu-text">Ventas y DTE</span>
             </a>
             <a class="menu-item nav-link" data-view="view-compras" data-title="Compras y DTE Recibidos" title="Compras">
                 <i class="fas fa-shopping-cart menu-icon"></i>
-                <span class="menu-text" style="font-size: 13px;">Compras</span>
+                <span class="menu-text">Compras</span>
             </a>
             <a class="menu-item nav-link" data-view="view-remuneraciones" data-title="Remuneraciones de Empleados" title="Remuneraciones">
                 <i class="fas fa-users menu-icon"></i>
-                <span class="menu-text" style="font-size: 13px;">Remuneraciones</span>
+                <span class="menu-text">Remuneraciones</span>
             </a>
             <a class="menu-item nav-link" data-view="view-impuestos" data-title="Impuestos / F29" title="Impuestos (F29)">
                 <i class="fas fa-file-invoice-dollar menu-icon"></i>
-                <span class="menu-text" style="font-size: 13px;">Impuestos (F29)</span>
+                <span class="menu-text">Impuestos (F29)</span>
             </a>
             <a class="menu-item nav-link" id="nav-client-honorarios" data-view="view-honorarios-cliente" data-title="Honorarios (2ª Categoría)" title="Honorarios (2ª Categoría)" style="display: none;">
                 <i class="fas fa-file-signature menu-icon"></i>
-                <span class="menu-text" style="font-size: 13px;">Honorarios (2ª Cat.)</span>
+                <span class="menu-text">Honorarios (2ª Cat.)</span>
             </a>
             
-            <!-- Tesorería Expandido -->
+            <!-- Tesorería Expandible -->
             <div style="display: flex; flex-direction: column;">
-                <a class="menu-item" onclick="toggleSubmenu('submenu-tesoreria')" style="cursor: pointer;" title="Tesorería">
-                    <i class="fas fa-money-check-alt menu-icon"></i> <span class="menu-text">Tesorería</span>
+                <a class="menu-item" onclick="toggleSubmenu('submenu-tesoreria', 'chevron-tesoreria')" style="cursor: pointer;" title="Tesorería">
+                    <i class="fas fa-money-check-alt menu-icon"></i>
+                    <span class="menu-text">Tesorería</span>
+                    <i id="chevron-tesoreria" class="fas fa-chevron-down menu-chevron"></i>
                 </a>
                 <div id="submenu-tesoreria" class="sub-menu" style="display: none; flex-direction: column;">
                     <a class="sub-item nav-link" data-view="view-conciliacion" data-title="Tesorería / Conciliación Bancaria" style="cursor: pointer;" title="Conciliación Bancaria">Conciliación Bancaria</a>
@@ -454,27 +557,12 @@
             </div>
 
             <a class="menu-item nav-link" data-view="view-contabilidad" data-title="Contabilidad / Actividad registrada" title="Contabilidad">
-                <i class="fas fa-briefcase menu-icon"></i> <span class="menu-text">Contabilidad</span>
+                <i class="fas fa-briefcase menu-icon"></i>
+                <span class="menu-text">Contabilidad</span>
             </a>
-
-            <a class="menu-item nav-link" data-view="view-documentos" data-title="Mis Documentos" title="Documentos">
-                <i class="fas fa-folder-open menu-icon"></i> <span class="menu-text">Documentos</span>
-            </a>
-
-            <a class="menu-item nav-link" data-view="view-solicitudes" data-title="Solicitudes al Contador" title="Solicitudes">
-                <i class="fas fa-paper-plane menu-icon"></i> <span class="menu-text">Solicitudes</span>
-            </a>
-
-            <a class="menu-item nav-link" data-view="view-notificaciones" data-title="Mis Notificaciones" title="Notificaciones">
-                <i class="far fa-bell menu-icon"></i> <span class="menu-text">Notificaciones</span>
-            </a>
-
-            <a class="menu-item nav-link mt-2" data-view="view-reportes" data-title="Reportes Contables" title="Reportes">
-                <i class="fas fa-chart-bar menu-icon"></i> <span class="menu-text">Reportes</span>
-            </a>
-
-            <a class="menu-item nav-link" data-view="view-cuenta" data-title="Mi Cuenta, Plan y Pagos" title="Mi Cuenta">
-                <i class="fas fa-user-cog menu-icon"></i> <span class="menu-text">Mi Cuenta</span>
+            <a class="menu-item nav-link" data-view="view-reportes" data-title="Reportes Contables" title="Reportes">
+                <i class="fas fa-chart-bar menu-icon"></i>
+                <span class="menu-text">Reportes</span>
             </a>
         </nav>
         <div style="padding: 12px 16px; border-top: 1px solid var(--color-glass-border); font-size: 11px; text-align: center;">
@@ -512,9 +600,22 @@
             
             <!-- VISTA: DASHBOARD -->
             <div id="view-dashboard" class="module-view active" style="display: block;">
-                <div class="header-banner" style="background: rgba(156,2,186,0.1); border: 1px solid rgba(156,2,186,0.3); margin-bottom: 20px; border-radius: 12px; padding: 25px;">
-                    <h2 style="margin: 0; font-size: 28px;">Resumen Global Operativo</h2>
-                    <p style="margin: 5px 0 0 0; color: #fff; opacity: 0.9; font-size: 15px;">Bienvenido/a a tu panel de control centralizado.</p>
+                <div class="header-banner" style="background: radial-gradient(circle at top right, rgba(156,2,186,0.28) 0%, rgba(22,21,29,0.96) 55%), #16151d; border: 1px solid rgba(156,2,186,0.28); margin-bottom: 22px; border-radius: 16px; padding: 26px 28px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 18px; box-shadow: 0 12px 32px rgba(0,0,0,0.28);">
+                    <div>
+                        <h2 style="margin: 0; font-size: 26px; font-weight: 800; letter-spacing: -0.4px; color: #fff;">Tu gestión contable <span style="color: #b804d9;">al día</span></h2>
+                        <p style="margin: 6px 0 0 0; color: var(--color-text-muted); font-size: 14px;">Sube tus respaldos del mes, revisa tus declaraciones o envía una solicitud directa.</p>
+                    </div>
+                    <div style="display: flex; gap: 10px; flex-wrap: wrap;">
+                        <button type="button" class="btn-primary" onclick="document.querySelector('[data-view=\'view-documentos\']')?.click()">
+                            <i class="fas fa-cloud-upload-alt" style="margin-right: 7px;"></i>Subir documento
+                        </button>
+                        <button type="button" class="btn-secondary" onclick="document.querySelector('[data-view=\'view-solicitudes\']')?.click()">
+                            <i class="fas fa-paper-plane" style="margin-right: 7px;"></i>Nueva solicitud
+                        </button>
+                        <button type="button" class="btn-secondary" onclick="document.querySelector('[data-view=\'view-impuestos\']')?.click()">
+                            <i class="fas fa-file-invoice-dollar" style="margin-right: 7px;"></i>Ver F29
+                        </button>
+                    </div>
                 </div>
 
                 <!-- Acceso rápido inicial de Carpeta Tributaria (se oculta automáticamente al quedar completa) -->
@@ -534,74 +635,82 @@
                 </div>
 
                 <!-- Aviso breve en Dashboard solo si el cliente aún no elige su plan (se oculta al seleccionar plan) -->
-                <div class="module-card" id="dash-plan-pendiente-banner" style="display: none; margin-bottom: 20px; padding: 14px 18px; border-color: rgba(2,186,156,0.35); background: rgba(2,186,156,0.08);">
+                <div class="module-card" id="dash-plan-pendiente-banner" style="display: none; margin-bottom: 20px; padding: 14px 18px; border-color: rgba(156,2,186,0.38); background: rgba(156,2,186,0.09);">
                     <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
-                        <div style="font-size: 13px; color: #e2e8f0;">
-                            <i class="fas fa-magic" style="color: #02ba9c; margin-right: 6px;"></i>
+                        <div style="font-size: 13px; color: #f3e8ff;">
+                            <i class="fas fa-sliders-h" style="color: #d870f0; margin-right: 6px;"></i>
                             <strong>Aún no configuras tu Plan Inteligente.</strong> Elige tus servicios y fecha de pago desde <strong>Mi Cuenta</strong>.
                         </div>
-                        <button type="button" class="btn-primary" style="padding: 8px 14px; font-size: 12px;" onclick="document.querySelector('[data-view=\'view-cuenta\']').click()">
+                        <button type="button" class="btn-primary" style="padding: 8px 16px; font-size: 12px;" onclick="document.querySelector('[data-view=\'view-cuenta\']').click()">
                             Configurar en Mi Cuenta
                         </button>
                     </div>
                 </div>
 
-                <div class="module-card" id="card-perfil-tributario" style="margin-bottom: 20px; background: rgba(156,2,186,0.05); border-color: rgba(156,2,186,0.2);">
-                    <h3 style="margin: 0 0 10px 0; color: var(--color-primary); font-size: 16px;">Mi Perfil Tributario</h3>
+                <div class="module-card" id="card-perfil-tributario" style="margin-bottom: 20px; background: rgba(156,2,186,0.06); border-color: rgba(156,2,186,0.24);">
+                    <h3 style="margin: 0 0 10px 0; color: #d870f0; font-size: 15px; font-weight: 700;">Mi Perfil Tributario</h3>
                     <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 20px;">
                         <div style="flex: 1; font-size: 13px;">
-                            <p style="margin: 0 0 5px 0;"><span style="color: #888;">Régimen:</span> <strong id="dash-regimen">Cargando...</strong></p>
-                            <p style="margin: 0;"><span style="color: #888;">Tasa PPM:</span> <strong id="dash-ppm">-</strong> | <span style="color: #888;">Afecto IVA:</span> <strong id="dash-iva">-</strong></p>
+                            <p style="margin: 0 0 6px 0;"><span style="color: var(--color-text-muted);">Régimen:</span> <strong id="dash-regimen">Cargando...</strong></p>
+                            <p style="margin: 0;"><span style="color: var(--color-text-muted);">Tasa PPM:</span> <strong id="dash-ppm">-</strong> <span style="color: var(--color-glass-border); margin: 0 6px;">|</span> <span style="color: var(--color-text-muted);">Afecto IVA:</span> <strong id="dash-iva">-</strong></p>
                         </div>
                         <div style="flex: 2; font-size: 13px; border-left: 1px solid var(--color-glass-border); padding-left: 20px;">
-                            <span style="color: #888; display: block; margin-bottom: 5px;">Calendario de Obligaciones:</span>
-                            <ul id="dash-calendario" style="margin: 0; padding-left: 20px; color: #ddd;">
+                            <span style="color: var(--color-text-muted); display: block; margin-bottom: 5px;">Calendario de Obligaciones:</span>
+                            <ul id="dash-calendario" style="margin: 0; padding-left: 20px; color: #e2e8f0;">
                                 <li>Cargando calendario...</li>
                             </ul>
                         </div>
                     </div>
                 </div>
-                <div id="dash-profile-warning" role="status" style="display:none; margin-bottom:20px; padding:12px 16px; border:1px solid rgba(255,193,7,0.5); border-radius:8px; background:rgba(255,193,7,0.08); color:#ffd166;"></div>
+                <div id="dash-profile-warning" role="status" style="display:none; margin-bottom:20px; padding:12px 16px; border:1px solid rgba(255,193,7,0.5); border-radius:10px; background:rgba(255,193,7,0.08); color:#ffd166;"></div>
                 <!-- Módulos Summary Cards -->
                 <div style="display: grid; grid-template-columns: repeat(2, 1fr); gap: 20px; margin-bottom: 20px;">
                     
                     <!-- Impuestos -->
-                    <div class="module-card" style="cursor: pointer; transition: transform 0.2s;" onmouseover="this.style.transform='scale(1.02)'" onmouseout="this.style.transform='scale(1)'" onclick="document.querySelector('[data-view=\'view-impuestos\']').click()">
-                        <h3 style="display: flex; align-items: center; gap: 10px; margin-top: 0;"><i class="fas fa-file-invoice-dollar" style="color: #e91e63;"></i> Impuestos (F29)</h3>
-                        <p style="font-size: 13px; color: #bbb;">Declaraciones almacenadas para tu empresa</p>
-                        <div style="display: flex; justify-content: space-between; margin-top: 15px;">
-                            <div><span style="color:#888; font-size: 12px;">F29 registrados</span><br><span id="dash-f29-count" style="font-size: 20px; font-weight: bold; color: #94a3b8;">Sin datos</span></div>
-                            <div><span style="color:#888; font-size: 12px;">Último período</span><br><span id="dash-f29-latest" style="font-size: 20px; font-weight: bold; color: #94a3b8;">Sin datos</span></div>
+                    <div class="module-card dash-kpi-card" style="margin-bottom: 0;" onclick="document.querySelector('[data-view=\'view-impuestos\']').click()">
+                        <h3 style="display: flex; align-items: center; gap: 12px; margin: 0; font-size: 18px; font-weight: 700;">
+                            <span class="dash-icon-pill"><i class="fas fa-file-invoice-dollar"></i></span> Impuestos (F29)
+                        </h3>
+                        <p style="font-size: 13px; color: var(--color-text-muted); margin: 0;">Declaraciones almacenadas para tu empresa</p>
+                        <div style="display: flex; justify-content: space-between; margin-top: 8px;">
+                            <div><span style="color:var(--color-text-muted); font-size: 12px;">F29 registrados</span><br><span id="dash-f29-count" style="font-size: 20px; font-weight: 700; color: #94a3b8;">Sin datos</span></div>
+                            <div style="text-align: right;"><span style="color:var(--color-text-muted); font-size: 12px;">Último período</span><br><span id="dash-f29-latest" style="font-size: 20px; font-weight: 700; color: #94a3b8;">Sin datos</span></div>
                         </div>
                     </div>
 
                     <!-- Tesorería -->
-                    <div class="module-card" style="cursor: pointer; transition: transform 0.2s;" onmouseover="this.style.transform='scale(1.02)'" onmouseout="this.style.transform='scale(1)'" onclick="document.querySelector('[data-view=\'view-conciliacion\']').click()">
-                        <h3 style="display: flex; align-items: center; gap: 10px; margin-top: 0;">💰 Tesorería</h3>
-                        <p style="font-size: 13px; color: #bbb;">Estado de Conciliación Bancaria</p>
-                        <div style="display: flex; justify-content: space-between; margin-top: 15px;">
-                            <div><span style="color:#888; font-size: 12px;">Saldo conciliado</span><br><span id="dash-saldo-conciliado" style="font-size: 20px; font-weight: bold; color: #94a3b8;">Sin datos</span></div>
-                            <div><span style="color:#888; font-size: 12px;">Por revisar</span><br><span style="font-size: 20px; font-weight: bold; color: #94a3b8;" id="dash-kpi-mvts-pendientes">Sin datos</span></div>
+                    <div class="module-card dash-kpi-card" style="margin-bottom: 0;" onclick="document.querySelector('[data-view=\'view-conciliacion\']').click()">
+                        <h3 style="display: flex; align-items: center; gap: 12px; margin: 0; font-size: 18px; font-weight: 700;">
+                            <span class="dash-icon-pill"><i class="fas fa-wallet"></i></span> Tesorería
+                        </h3>
+                        <p style="font-size: 13px; color: var(--color-text-muted); margin: 0;">Estado de Conciliación Bancaria</p>
+                        <div style="display: flex; justify-content: space-between; margin-top: 8px;">
+                            <div><span style="color:var(--color-text-muted); font-size: 12px;">Saldo conciliado</span><br><span id="dash-saldo-conciliado" style="font-size: 20px; font-weight: 700; color: #94a3b8;">Sin datos</span></div>
+                            <div style="text-align: right;"><span style="color:var(--color-text-muted); font-size: 12px;">Por revisar</span><br><span style="font-size: 20px; font-weight: 700; color: #94a3b8;" id="dash-kpi-mvts-pendientes">Sin datos</span></div>
                         </div>
                     </div>
 
                     <!-- Remuneraciones -->
-                    <div class="module-card" style="cursor: pointer; transition: transform 0.2s;" onmouseover="this.style.transform='scale(1.02)'" onmouseout="this.style.transform='scale(1)'" onclick="document.querySelector('[data-view=\'view-remuneraciones\']').click()">
-                        <h3 style="display: flex; align-items: center; gap: 10px; margin-top: 0;"><i class="fas fa-users" style="color: #02ba9c;"></i> Remuneraciones</h3>
-                        <p style="font-size: 13px; color: #bbb;">Liquidaciones almacenadas</p>
-                        <div style="display: flex; justify-content: space-between; margin-top: 15px;">
-                            <div><span style="color:#888; font-size: 12px;">Liquidaciones</span><br><span id="dash-liquidaciones" style="font-size: 20px; font-weight: bold; color: #94a3b8;">Sin datos</span></div>
-                            <div><span style="color:#888; font-size: 12px;">Líquido registrado</span><br><span id="dash-sueldos-liquidos" style="font-size: 20px; font-weight: bold; color: #94a3b8;">Sin datos</span></div>
+                    <div class="module-card dash-kpi-card" style="margin-bottom: 0;" onclick="document.querySelector('[data-view=\'view-remuneraciones\']').click()">
+                        <h3 style="display: flex; align-items: center; gap: 12px; margin: 0; font-size: 18px; font-weight: 700;">
+                            <span class="dash-icon-pill"><i class="fas fa-users"></i></span> Remuneraciones
+                        </h3>
+                        <p style="font-size: 13px; color: var(--color-text-muted); margin: 0;">Liquidaciones almacenadas</p>
+                        <div style="display: flex; justify-content: space-between; margin-top: 8px;">
+                            <div><span style="color:var(--color-text-muted); font-size: 12px;">Liquidaciones</span><br><span id="dash-liquidaciones" style="font-size: 20px; font-weight: 700; color: #94a3b8;">Sin datos</span></div>
+                            <div style="text-align: right;"><span style="color:var(--color-text-muted); font-size: 12px;">Líquido registrado</span><br><span id="dash-sueldos-liquidos" style="font-size: 20px; font-weight: 700; color: #94a3b8;">Sin datos</span></div>
                         </div>
                     </div>
 
                     <!-- Ventas y Compras -->
-                    <div class="module-card" style="cursor: pointer; transition: transform 0.2s;" onmouseover="this.style.transform='scale(1.02)'" onmouseout="this.style.transform='scale(1)'" onclick="document.querySelector('[data-view=\'view-ventas\']').click()">
-                        <h3 style="display: flex; align-items: center; gap: 10px; margin-top: 0;">📄 Ventas y Compras</h3>
-                        <p style="font-size: 13px; color: #bbb;">Totales de documentos registrados</p>
-                        <div style="display: flex; justify-content: space-between; margin-top: 15px;">
-                            <div><span style="color:#888; font-size: 12px;">Ventas (Neto)</span><br><span id="dash-ventas-neto" style="font-size: 20px; font-weight: bold; color: #94a3b8;">Sin datos</span></div>
-                            <div><span style="color:#888; font-size: 12px;">Compras (Neto)</span><br><span id="dash-compras-neto" style="font-size: 20px; font-weight: bold; color: #94a3b8;">Sin datos</span></div>
+                    <div class="module-card dash-kpi-card" style="margin-bottom: 0;" onclick="document.querySelector('[data-view=\'view-ventas\']').click()">
+                        <h3 style="display: flex; align-items: center; gap: 12px; margin: 0; font-size: 18px; font-weight: 700;">
+                            <span class="dash-icon-pill"><i class="fas fa-receipt"></i></span> Ventas y Compras
+                        </h3>
+                        <p style="font-size: 13px; color: var(--color-text-muted); margin: 0;">Totales de documentos registrados</p>
+                        <div style="display: flex; justify-content: space-between; margin-top: 8px;">
+                            <div><span style="color:var(--color-text-muted); font-size: 12px;">Ventas (Neto)</span><br><span id="dash-ventas-neto" style="font-size: 20px; font-weight: 700; color: #94a3b8;">Sin datos</span></div>
+                            <div style="text-align: right;"><span style="color:var(--color-text-muted); font-size: 12px;">Compras (Neto)</span><br><span id="dash-compras-neto" style="font-size: 20px; font-weight: 700; color: #94a3b8;">Sin datos</span></div>
                         </div>
                     </div>
                 </div>
@@ -914,71 +1023,77 @@
                     <div class="module-header" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
                         <div>
                             <h2 style="margin:0;">Mi Equipo y Solicitudes de Alta</h2>
-                            <p style="margin:4px 0 0 0; color:#aaa; font-size:13px;">Ingresa los datos básicos de un trabajador nuevo; el contador recibirá una alerta para validarlo y activarlo en nómina.</p>
+                            <p style="margin:4px 0 0 0; color:var(--color-text-muted); font-size:13px;">Revisa tu nómina registrada o solicita el alta de un trabajador nuevo para validación contable.</p>
                         </div>
                     </div>
 
-                    <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap:12px; margin: 16px 0;">
-                        <div>
-                            <label style="font-size:12px; color:#aaa; display:block; margin-bottom:4px;">RUT Trabajador</label>
-                            <input type="text" id="cli-trab-rut" placeholder="Ej: 18.123.456-7" style="width:100%; padding:9px; background:rgba(255,255,255,0.06); border:1px solid var(--color-glass-border); border-radius:6px; color:white;">
+                    <details class="sv-collapsible">
+                        <summary>
+                            <span><i class="fas fa-user-plus" style="color:#d870f0; margin-right:8px;"></i>Solicitar alta de nuevo trabajador</span>
+                            <i class="fas fa-chevron-down sv-coll-chevron"></i>
+                        </summary>
+                        <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap:12px; margin: 16px 0;">
+                            <div>
+                                <label style="font-size:12px; color:var(--color-text-muted); display:block; margin-bottom:4px;">RUT Trabajador</label>
+                                <input type="text" id="cli-trab-rut" placeholder="Ej: 18.123.456-7" style="width:100%; padding:9px; background:rgba(255,255,255,0.06); border:1px solid var(--color-glass-border); border-radius:8px; color:white;">
+                            </div>
+                            <div>
+                                <label style="font-size:12px; color:var(--color-text-muted); display:block; margin-bottom:4px;">Nombre Completo</label>
+                                <input type="text" id="cli-trab-nombre" placeholder="Nombre y Apellido" style="width:100%; padding:9px; background:rgba(255,255,255,0.06); border:1px solid var(--color-glass-border); border-radius:8px; color:white;">
+                            </div>
+                            <div>
+                                <label style="font-size:12px; color:var(--color-text-muted); display:block; margin-bottom:4px;">Fecha Inicio Contrato</label>
+                                <input type="date" id="cli-trab-fecha" style="width:100%; padding:9px; background:#1a1a24; border:1px solid var(--color-glass-border); border-radius:8px; color:white; color-scheme:dark;">
+                            </div>
+                            <div>
+                                <label style="font-size:12px; color:var(--color-text-muted); display:block; margin-bottom:4px;">Tipo Contrato</label>
+                                <select id="cli-trab-tipo" style="width:100%; padding:9px; background:#1a1a24; border:1px solid var(--color-glass-border); border-radius:8px; color:white;">
+                                    <option value="INDEFINIDO">Indefinido</option>
+                                    <option value="PLAZO_FIJO">Plazo Fijo</option>
+                                </select>
+                            </div>
+                            <div>
+                                <label style="font-size:12px; color:var(--color-text-muted); display:block; margin-bottom:4px;">Sueldo Base ($)</label>
+                                <input type="number" id="cli-trab-sueldo" min="0" placeholder="Ej: 650000" style="width:100%; padding:9px; background:rgba(255,255,255,0.06); border:1px solid var(--color-glass-border); border-radius:8px; color:white;">
+                            </div>
+                            <div>
+                                <label style="font-size:12px; color:var(--color-text-muted); display:block; margin-bottom:4px;">AFP</label>
+                                <select id="cli-trab-afp" style="width:100%; padding:9px; background:#1a1a24; border:1px solid var(--color-glass-border); border-radius:8px; color:white;">
+                                    <option value="CAPITAL">Capital</option>
+                                    <option value="CUPRUM">Cuprum</option>
+                                    <option value="HABITAT">Habitat</option>
+                                    <option value="MODELO">Modelo</option>
+                                    <option value="PLANVITAL">PlanVital</option>
+                                    <option value="PROVIDA">ProVida</option>
+                                    <option value="UNO">Uno</option>
+                                </select>
+                            </div>
+                            <div>
+                                <label style="font-size:12px; color:var(--color-text-muted); display:block; margin-bottom:4px;">Salud</label>
+                                <select id="cli-trab-salud" style="width:100%; padding:9px; background:#1a1a24; border:1px solid var(--color-glass-border); border-radius:8px; color:white;">
+                                    <option value="FONASA">FONASA (7%)</option>
+                                    <option value="BANMEDICA">Isapre Banmédica</option>
+                                    <option value="COLMENA">Isapre Colmena</option>
+                                    <option value="CONSALUD">Isapre Consalud</option>
+                                    <option value="CRUZBLANCA">Isapre CruzBlanca</option>
+                                    <option value="NUEVAMASVIDA">Isapre Nueva Masvida</option>
+                                </select>
+                            </div>
+                            <div>
+                                <label style="font-size:12px; color:var(--color-text-muted); display:block; margin-bottom:4px;">Plan Isapre (UF)</label>
+                                <input type="number" step="0.01" id="cli-trab-plan" value="0" min="0" style="width:100%; padding:9px; background:rgba(255,255,255,0.06); border:1px solid var(--color-glass-border); border-radius:8px; color:white;">
+                            </div>
+                            <div>
+                                <label style="font-size:12px; color:var(--color-text-muted); display:block; margin-bottom:4px;">Cargas Familiares</label>
+                                <input type="number" id="cli-trab-cargas" value="0" min="0" style="width:100%; padding:9px; background:rgba(255,255,255,0.06); border:1px solid var(--color-glass-border); border-radius:8px; color:white;">
+                            </div>
                         </div>
-                        <div>
-                            <label style="font-size:12px; color:#aaa; display:block; margin-bottom:4px;">Nombre Completo</label>
-                            <input type="text" id="cli-trab-nombre" placeholder="Nombre y Apellido" style="width:100%; padding:9px; background:rgba(255,255,255,0.06); border:1px solid var(--color-glass-border); border-radius:6px; color:white;">
+                        <div style="display:flex; justify-content:flex-end;">
+                            <button type="button" id="btn-cli-enviar-trabajador" class="btn-primary" style="padding: 10px 20px;" onclick="enviarSolicitudTrabajador()">
+                                <i class="fas fa-user-plus" style="margin-right:6px;"></i>Enviar Solicitud al Contador
+                            </button>
                         </div>
-                        <div>
-                            <label style="font-size:12px; color:#aaa; display:block; margin-bottom:4px;">Fecha Inicio Contrato</label>
-                            <input type="date" id="cli-trab-fecha" style="width:100%; padding:9px; background:rgba(255,255,255,0.06); border:1px solid var(--color-glass-border); border-radius:6px; color:white; color-scheme:dark;">
-                        </div>
-                        <div>
-                            <label style="font-size:12px; color:#aaa; display:block; margin-bottom:4px;">Tipo Contrato</label>
-                            <select id="cli-trab-tipo" style="width:100%; padding:9px; background:#1b1f24; border:1px solid var(--color-glass-border); border-radius:6px; color:white;">
-                                <option value="INDEFINIDO">Indefinido</option>
-                                <option value="PLAZO_FIJO">Plazo Fijo</option>
-                            </select>
-                        </div>
-                        <div>
-                            <label style="font-size:12px; color:#aaa; display:block; margin-bottom:4px;">Sueldo Base ($)</label>
-                            <input type="number" id="cli-trab-sueldo" min="0" placeholder="Ej: 650000" style="width:100%; padding:9px; background:rgba(255,255,255,0.06); border:1px solid var(--color-glass-border); border-radius:6px; color:white;">
-                        </div>
-                        <div>
-                            <label style="font-size:12px; color:#aaa; display:block; margin-bottom:4px;">AFP</label>
-                            <select id="cli-trab-afp" style="width:100%; padding:9px; background:#1b1f24; border:1px solid var(--color-glass-border); border-radius:6px; color:white;">
-                                <option value="CAPITAL">Capital</option>
-                                <option value="CUPRUM">Cuprum</option>
-                                <option value="HABITAT">Habitat</option>
-                                <option value="MODELO">Modelo</option>
-                                <option value="PLANVITAL">PlanVital</option>
-                                <option value="PROVIDA">ProVida</option>
-                                <option value="UNO">Uno</option>
-                            </select>
-                        </div>
-                        <div>
-                            <label style="font-size:12px; color:#aaa; display:block; margin-bottom:4px;">Salud</label>
-                            <select id="cli-trab-salud" style="width:100%; padding:9px; background:#1b1f24; border:1px solid var(--color-glass-border); border-radius:6px; color:white;">
-                                <option value="FONASA">FONASA (7%)</option>
-                                <option value="BANMEDICA">Isapre Banmédica</option>
-                                <option value="COLMENA">Isapre Colmena</option>
-                                <option value="CONSALUD">Isapre Consalud</option>
-                                <option value="CRUZBLANCA">Isapre CruzBlanca</option>
-                                <option value="NUEVAMASVIDA">Isapre Nueva Masvida</option>
-                            </select>
-                        </div>
-                        <div>
-                            <label style="font-size:12px; color:#aaa; display:block; margin-bottom:4px;">Plan Isapre (UF)</label>
-                            <input type="number" step="0.01" id="cli-trab-plan" value="0" min="0" style="width:100%; padding:9px; background:rgba(255,255,255,0.06); border:1px solid var(--color-glass-border); border-radius:6px; color:white;">
-                        </div>
-                        <div>
-                            <label style="font-size:12px; color:#aaa; display:block; margin-bottom:4px;">Cargas Familiares</label>
-                            <input type="number" id="cli-trab-cargas" value="0" min="0" style="width:100%; padding:9px; background:rgba(255,255,255,0.06); border:1px solid var(--color-glass-border); border-radius:6px; color:white;">
-                        </div>
-                    </div>
-                    <div style="display:flex; justify-content:flex-end; margin-bottom: 18px;">
-                        <button type="button" id="btn-cli-enviar-trabajador" class="btn-primary" style="padding: 10px 18px;" onclick="enviarSolicitudTrabajador()">
-                            <i class="fas fa-user-plus"></i> Enviar Solicitud al Contador
-                        </button>
-                    </div>
+                    </details>
 
                     <div class="table-container">
                         <table class="data-table">
@@ -992,7 +1107,7 @@
                                 </tr>
                             </thead>
                             <tbody id="client-trabajadores-body">
-                                <tr><td colspan="5" style="text-align:center; padding: 16px; color:#888;">Cargando trabajadores...</td></tr>
+                                <tr><td colspan="5" style="text-align:center; padding: 16px; color:var(--color-text-muted);">Cargando trabajadores...</td></tr>
                             </tbody>
                         </table>
                     </div>
@@ -1000,75 +1115,81 @@
 
                 <!-- ENVIAR NOVEDADES / VARIABLES DEL MES -->
                 <div class="module-card" style="margin-top: 20px;">
-                    <h2 style="margin-top:0;">Informar Novedades / Variables del Mes</h2>
-                    <p style="margin:4px 0 16px 0; color:#aaa; font-size:13px;">Informa ausencias, licencias, horas extras, bonos o anticipos para que el contador calcule las liquidaciones del período.</p>
-                    <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap:12px; margin-bottom: 14px;">
-                        <div>
-                            <label style="font-size:12px; color:#aaa; display:block; margin-bottom:4px;">Período (Mes/Año)</label>
-                            <input type="month" id="cli-var-periodo" style="width:100%; padding:9px; background:rgba(255,255,255,0.06); border:1px solid var(--color-glass-border); border-radius:6px; color:white; color-scheme:dark;">
+                    <details class="sv-collapsible">
+                        <summary>
+                            <span><i class="fas fa-calendar-check" style="color:#d870f0; margin-right:8px;"></i>Informar Novedades / Variables del Mes (ausencias, horas extras, bonos, anticipos)</span>
+                            <i class="fas fa-chevron-down sv-coll-chevron"></i>
+                        </summary>
+                        <p style="margin:12px 0 16px 0; color:var(--color-text-muted); font-size:13px;">Informa ausencias, licencias, horas extras, bonos o anticipos para que el contador calcule las liquidaciones del período.</p>
+                        <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap:12px; margin-bottom: 14px;">
+                            <div>
+                                <label style="font-size:12px; color:var(--color-text-muted); display:block; margin-bottom:4px;">Período (Mes/Año)</label>
+                                <input type="month" id="cli-var-periodo" style="width:100%; padding:9px; background:#1a1a24; border:1px solid var(--color-glass-border); border-radius:8px; color:white; color-scheme:dark;">
+                            </div>
+                            <div>
+                                <label style="font-size:12px; color:var(--color-text-muted); display:block; margin-bottom:4px;">Trabajador</label>
+                                <select id="cli-var-trabajador" style="width:100%; padding:9px; background:#1a1a24; border:1px solid var(--color-glass-border); border-radius:8px; color:white;">
+                                    <option value="">Selecciona trabajador...</option>
+                                </select>
+                            </div>
+                            <div>
+                                <label style="font-size:12px; color:var(--color-text-muted); display:block; margin-bottom:4px;">Días Ausentes / Licencia</label>
+                                <input type="number" id="cli-var-ausencias" value="0" min="0" max="30" style="width:100%; padding:9px; background:rgba(255,255,255,0.06); border:1px solid var(--color-glass-border); border-radius:8px; color:white;">
+                            </div>
+                            <div>
+                                <label style="font-size:12px; color:var(--color-text-muted); display:block; margin-bottom:4px;">Horas Extras</label>
+                                <input type="number" id="cli-var-he" value="0" min="0" style="width:100%; padding:9px; background:rgba(255,255,255,0.06); border:1px solid var(--color-glass-border); border-radius:8px; color:white;">
+                            </div>
+                            <div>
+                                <label style="font-size:12px; color:var(--color-text-muted); display:block; margin-bottom:4px;">Bonos ($)</label>
+                                <input type="number" id="cli-var-bonos" value="0" min="0" style="width:100%; padding:9px; background:rgba(255,255,255,0.06); border:1px solid var(--color-glass-border); border-radius:8px; color:white;">
+                            </div>
+                            <div>
+                                <label style="font-size:12px; color:var(--color-text-muted); display:block; margin-bottom:4px;">Anticipos ($)</label>
+                                <input type="number" id="cli-var-anticipos" value="0" min="0" style="width:100%; padding:9px; background:rgba(255,255,255,0.06); border:1px solid var(--color-glass-border); border-radius:8px; color:white;">
+                            </div>
                         </div>
-                        <div>
-                            <label style="font-size:12px; color:#aaa; display:block; margin-bottom:4px;">Trabajador</label>
-                            <select id="cli-var-trabajador" style="width:100%; padding:9px; background:#1b1f24; border:1px solid var(--color-glass-border); border-radius:6px; color:white;">
-                                <option value="">Selecciona trabajador...</option>
-                            </select>
+                        <div style="margin-bottom: 14px;">
+                            <label style="font-size:12px; color:var(--color-text-muted); display:block; margin-bottom:4px;">Observaciones (ej: licencia médica, vacaciones, comisión)</label>
+                            <input type="text" id="cli-var-obs" placeholder="Detalle opcional para el contador" style="width:100%; padding:9px; background:rgba(255,255,255,0.06); border:1px solid var(--color-glass-border); border-radius:8px; color:white;">
                         </div>
-                        <div>
-                            <label style="font-size:12px; color:#aaa; display:block; margin-bottom:4px;">Días Ausentes / Licencia</label>
-                            <input type="number" id="cli-var-ausencias" value="0" min="0" max="30" style="width:100%; padding:9px; background:rgba(255,255,255,0.06); border:1px solid var(--color-glass-border); border-radius:6px; color:white;">
+                        <div style="display:flex; justify-content:flex-end;">
+                            <button type="button" id="btn-cli-enviar-vars" class="btn-primary" style="padding: 10px 20px;" onclick="enviarVariablesMesCliente()">
+                                <i class="fas fa-paper-plane" style="margin-right:6px;"></i>Enviar Novedades del Mes
+                            </button>
                         </div>
-                        <div>
-                            <label style="font-size:12px; color:#aaa; display:block; margin-bottom:4px;">Horas Extras</label>
-                            <input type="number" id="cli-var-he" value="0" min="0" style="width:100%; padding:9px; background:rgba(255,255,255,0.06); border:1px solid var(--color-glass-border); border-radius:6px; color:white;">
-                        </div>
-                        <div>
-                            <label style="font-size:12px; color:#aaa; display:block; margin-bottom:4px;">Bonos ($)</label>
-                            <input type="number" id="cli-var-bonos" value="0" min="0" style="width:100%; padding:9px; background:rgba(255,255,255,0.06); border:1px solid var(--color-glass-border); border-radius:6px; color:white;">
-                        </div>
-                        <div>
-                            <label style="font-size:12px; color:#aaa; display:block; margin-bottom:4px;">Anticipos ($)</label>
-                            <input type="number" id="cli-var-anticipos" value="0" min="0" style="width:100%; padding:9px; background:rgba(255,255,255,0.06); border:1px solid var(--color-glass-border); border-radius:6px; color:white;">
-                        </div>
-                    </div>
-                    <div style="margin-bottom: 14px;">
-                        <label style="font-size:12px; color:#aaa; display:block; margin-bottom:4px;">Observaciones (ej: licencia médica, vacaciones, comisión)</label>
-                        <input type="text" id="cli-var-obs" placeholder="Detalle opcional para el contador" style="width:100%; padding:9px; background:rgba(255,255,255,0.06); border:1px solid var(--color-glass-border); border-radius:6px; color:white;">
-                    </div>
-                    <div style="display:flex; justify-content:flex-end;">
-                        <button type="button" id="btn-cli-enviar-vars" class="btn-primary" style="padding: 10px 18px;" onclick="enviarVariablesMesCliente()">
-                            <i class="fas fa-paper-plane"></i> Enviar Novedades del Mes
-                        </button>
-                    </div>
+                    </details>
                 </div>
             </div>
 
             <!-- Vista Impuestos -->
             <div id="view-impuestos" class="module-view" style="display: none;">
-                <div class="header-banner" style="background: rgba(156,2,186,0.1); border: 1px solid rgba(156,2,186,0.3); border-radius: 12px; padding: 20px; margin-bottom: 20px;">
-                    <h2>Mis Impuestos (F29) y DTE</h2>
-                    <p>Revisa las declaraciones F29 y los documentos tributarios disponibles en el portal.</p>
+                <div class="header-banner" style="background: radial-gradient(circle at top right, rgba(156,2,186,0.22) 0%, rgba(22,21,29,0.95) 60%); border: 1px solid rgba(156,2,186,0.3); border-radius: 14px; padding: 20px 24px; margin-bottom: 20px;">
+                    <h2 style="margin: 0 0 4px 0;">Mis Impuestos (F29) y DTE</h2>
+                    <p style="margin: 0; color: var(--color-text-muted);">Revisa las declaraciones F29 y los documentos tributarios disponibles en el portal.</p>
                 </div>
 
-
                 <div class="module-card">
-                    <h3>Historial de F29</h3>
-                    <table class="data-table" id="tabla-impuestos">
-                        <thead>
-                            <tr>
-                                <th>Mes/Año</th>
-                                <th>Ventas Netas</th>
-                                <th>Compras Netas</th>
-                                <th>IVA a Pagar</th>
-                                <th>Remanente Sig.</th>
-                                <th>PPM</th>
-                                <th>Total a Pagar</th>
-                                <th>Estado</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            <!-- Cargado dinámicamente -->
-                        </tbody>
-                    </table>
+                    <h3 style="margin-top: 0;">Historial de F29</h3>
+                    <div class="table-container">
+                        <table class="data-table" id="tabla-impuestos">
+                            <thead>
+                                <tr>
+                                    <th>Mes/Año</th>
+                                    <th>Ventas Netas</th>
+                                    <th>Compras Netas</th>
+                                    <th>IVA a Pagar</th>
+                                    <th>Remanente Sig.</th>
+                                    <th>PPM</th>
+                                    <th>Total a Pagar</th>
+                                    <th>Estado</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <!-- Cargado dinámicamente -->
+                            </tbody>
+                        </table>
+                    </div>
                 </div>
             </div>
 
@@ -1135,10 +1256,14 @@
                         <span id="selected-checklist-item-text"></span>
                         <button type="button" class="btn-secondary" style="padding: 4px 10px; font-size: 12px;" onclick="clearSelectedChecklistItem()">Quitar vínculo</button>
                     </div>
-                    <div style="background: rgba(255,255,255,0.02); border: 1px dashed rgba(255,255,255,0.2); border-radius: 12px; padding: 24px 16px; text-align: center;">
-                        <div style="max-width: 320px; margin: 0 auto 15px auto; text-align: left;">
-                            <label for="client-doc-categoria" style="display: block; margin-bottom: 6px; font-size: 13px; color: #aaa;">Categoría del Documento</label>
-                            <select id="client-doc-categoria" class="form-input" style="width: 100%; padding: 10px; border-radius: 8px; background: #1a1a24; color: #fff; border: 1px solid rgba(255,255,255,0.15);">
+                    <div id="client-drop-zone"
+                         ondragover="event.preventDefault(); this.classList.add('dragover');"
+                         ondragleave="this.classList.remove('dragover');"
+                         ondrop="event.preventDefault(); this.classList.remove('dragover'); if (event.dataTransfer && event.dataTransfer.files && event.dataTransfer.files.length) { const inp = document.getElementById('client-doc-upload'); inp.files = event.dataTransfer.files; handleFileSelect({ target: inp }); }"
+                         style="background: rgba(255,255,255,0.02); border: 1.5px dashed rgba(156,2,186,0.42); border-radius: 14px; padding: 28px 18px; text-align: center; transition: all 0.2s ease;">
+                        <div style="max-width: 340px; margin: 0 auto 16px auto; text-align: left;">
+                            <label for="client-doc-categoria" style="display: block; margin-bottom: 6px; font-size: 13px; color: var(--color-text-muted);">Categoría del Documento</label>
+                            <select id="client-doc-categoria" class="form-input" style="width: 100%; padding: 10px 12px; border-radius: 8px; background: #1a1a24; color: #fff; border: 1px solid rgba(255,255,255,0.16);">
                                 <option value="documentos">Documentos Generales</option>
                                 <option value="compras">Compras</option>
                                 <option value="ventas">Ventas</option>
@@ -1152,14 +1277,14 @@
                             </select>
                         </div>
                         <input type="file" id="client-doc-upload" accept=".pdf,image/*,.csv,.xlsx" style="display: none;" onchange="handleFileSelect(event)">
-                        <button id="btn-select-client-doc" onclick="document.getElementById('client-doc-upload').click()" class="btn-primary" style="padding: 12px 22px; font-size: 15px;">
-                            <i class="fas fa-cloud-upload-alt"></i> Seleccionar PDF o Foto
+                        <button id="btn-select-client-doc" type="button" onclick="document.getElementById('client-doc-upload').click()" class="btn-primary" style="padding: 12px 24px; font-size: 14px;">
+                            <i class="fas fa-cloud-upload-alt" style="margin-right: 7px;"></i>Seleccionar o arrastrar archivo
                         </button>
-                        <p id="file-name-display" style="margin-top: 15px; color: #aaa; font-size: 13px;">Ningún archivo seleccionado (PDF, foto o Excel · Máx 10 MB)</p>
+                        <p id="file-name-display" style="margin-top: 14px; color: var(--color-text-muted); font-size: 13px;">Arrastra tu archivo aquí o haz clic (PDF, imagen, CSV o Excel · Máx. 10 MB)</p>
                         
                         <div style="margin-top: 16px;">
-                            <button id="btn-upload-doc" class="btn-primary" style="display: none; padding: 12px 24px;" onclick="uploadClientDocument()">
-                                Confirmar y Subir Archivo
+                            <button id="btn-upload-doc" type="button" class="btn-primary" style="display: none; padding: 12px 26px;" onclick="uploadClientDocument()">
+                                <i class="fas fa-check" style="margin-right: 7px;"></i>Confirmar y Subir Archivo
                             </button>
                         </div>
                     </div>
@@ -1336,7 +1461,7 @@
             </div>
 
         </div>
-    </main>
+    </div>
 
     <!-- Asistente IA Frontend -->
     <div id="sv-copilot-container" class="copilot-hidden" style="position: fixed; bottom: 80px; right: 30px; width: 350px; max-height: calc(100vh - 120px); background: rgba(33, 37, 41, 0.95); backdrop-filter: blur(15px); border: 1px solid var(--color-glass-border); border-radius: 16px; display: flex; flex-direction: column; overflow: hidden; box-shadow: 0 15px 35px rgba(0,0,0,0.5); z-index: 1000; transition: all 0.3s ease;">
@@ -1419,10 +1544,10 @@
                 </div>
 
                 <div class="form-group" style="margin-bottom: 15px;">
-                    <label style="display: block; font-size: 13px; font-weight: 600; color: #aaa; margin-bottom: 5px;">3. ¿Aproximadamente cuánto vendes o estimas vender al ao?</label>
-                    <select id="onb-ventas" required style="width: 100%; padding: 10px; background: rgba(255,255,255,0.05); border: 1px solid var(--color-glass-border); border-radius: 6px; color: white; font-family: inherit;">
+                    <label style="display: block; font-size: 13px; font-weight: 600; color: var(--color-text-muted); margin-bottom: 5px;">3. ¿Aproximadamente cuánto vendes o estimas vender al año?</label>
+                    <select id="onb-ventas" required style="width: 100%; padding: 10px; background: #1a1a24; border: 1px solid var(--color-glass-border); border-radius: 8px; color: white; font-family: inherit;">
                         <option value="PYME">Menos de $2.500 Millones (Micro/Pequeña Empresa)</option>
-                        <option value="GRANDE">Ms de $2.500 Millones (Mediana/Grande Empresa)</option>
+                        <option value="GRANDE">Más de $2.500 Millones (Mediana/Grande Empresa)</option>
                     </select>
                 </div>
 
@@ -1600,7 +1725,7 @@
             }
         }
 
-        window.toggleSubmenu = function(submenuId) {
+        window.toggleSubmenu = function(submenuId, chevronId) {
             const sidebar = document.getElementById('sidebar');
             if (sidebar && sidebar.classList.contains('sidebar-minimized')) {
                 // Expandir el sidebar si estaba minimizado
@@ -1608,9 +1733,17 @@
             }
             const sub = document.getElementById(submenuId);
             if (sub) {
-                sub.style.display = sub.style.display === 'none' ? 'flex' : 'none';
+                const willOpen = sub.style.display === 'none';
+                sub.style.display = willOpen ? 'flex' : 'none';
+                if (chevronId) {
+                    const chev = document.getElementById(chevronId);
+                    if (chev) chev.classList.toggle('open', willOpen);
+                }
             }
         }
     </script>
+
+    <!-- Contenedor de Notificaciones Toast (estilo Portal Cliente) -->
+    <div id="sv-toast-container" aria-live="polite" style="position: fixed; top: 20px; right: 20px; z-index: 9999; display: flex; flex-direction: column; gap: 10px; max-width: 360px; pointer-events: none;"></div>
 </body>
 </html>
