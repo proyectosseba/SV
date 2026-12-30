@@ -300,6 +300,25 @@ async function assertClientPeriodOpen(clienteId, periodo) {
     return check;
 }
 
+function assertValidRut(rutValue, fieldLabel = 'RUT', { required = true } = {}) {
+    const raw = String(rutValue || '').trim();
+    if (!raw) {
+        if (!required) return null;
+        const err = new Error(`Debe ingresar un ${fieldLabel} válido.`);
+        err.status = 422;
+        err.code = 'INVALID_RUT';
+        throw err;
+    }
+    const validation = clientDirectory.validateRutDv(raw);
+    if (!validation || !validation.valid) {
+        const err = new Error(`${fieldLabel} inválido (verifique formato y dígito verificador Módulo 11): ${raw}`);
+        err.status = 422;
+        err.code = 'INVALID_RUT_DV';
+        throw err;
+    }
+    return validation.formatted || raw;
+}
+
 async function resolveServerIndicators({ periodo = null, forceSync = false } = {}) {
     if (!db) {
         return {
@@ -1706,6 +1725,8 @@ app.post('/api/remuneraciones/trabajadores/guardar', httpSecurity.requireAdmin, 
         if (!targetClientId) {
             return res.status(400).json({ error: 'Debe especificar el ID o RUT del Empleador válido' });
         }
+
+        assertValidRut(rutTrabajador, 'RUT del trabajador', { required: true });
         
         const trabajadorData = {
             RUT_TRABAJADOR: rutTrabajador,
@@ -1727,6 +1748,9 @@ app.post('/api/remuneraciones/trabajadores/guardar', httpSecurity.requireAdmin, 
         
         res.json({ success: true, targetClientId });
     } catch (error) {
+        if (error && error.status === 422) {
+            return res.status(422).json({ success: false, code: error.code || 'INVALID_RUT_DV', error: error.message });
+        }
         console.error('Error al guardar trabajador:', errorSanitizer.sanitizeForLog(error));
         res.status(500).json({ success: false, error: 'No se pudo guardar el trabajador.' });
     }
@@ -2200,7 +2224,52 @@ app.post('/api/remuneraciones/generar-pdf', httpSecurity.requireAdmin, async (re
 
         // Guardar metadatos en Firestore (contrato compatible con Storage futuro)
         const { FieldValue } = require('firebase-admin/firestore');
-        await db.collection(`clientes/${clienteId}/liquidaciones`).doc(`${periodo}_${trabajadorId}`).set({
+        const liquidacionDocId = `${periodo}_${trabajadorId}`;
+        const liqRef = db.collection(`clientes/${clienteId}/liquidaciones`).doc(liquidacionDocId);
+        const existingLiqSnap = await liqRef.get();
+        let asientoDevengoId = existingLiqSnap.exists ? (existingLiqSnap.data().asientoDevengoId || null) : null;
+
+        // Asiento automático de devengo de remuneraciones (idempotente por liquidacionId)
+        if (!asientoDevengoId) {
+            try {
+                const [clientSnap, accounts] = await Promise.all([
+                    db.collection('clientes').doc(clienteId).get(),
+                    accounting.loadAccounts(db)
+                ]);
+                const clientData = clientSnap.exists ? clientSnap.data() : {};
+                const fechaDevengo = `${accounting.normalizePeriodo(periodo) || periodo}-28`;
+                const numeroCorrelativo = await allocateAsientoCorrelativo(clienteId, fechaDevengo);
+                const builtDevengo = accounting.buildRemuneracionDevengoAsiento({
+                    clienteId,
+                    cliente: clientData,
+                    liquidacion,
+                    trabajadorNombre: resolvedTrabajadorNombre || trabajadorNombre || '',
+                    liquidacionId: liquidacionDocId,
+                    periodo,
+                    fecha: fechaDevengo,
+                    accounts,
+                    numeroCorrelativo
+                });
+                if (builtDevengo.success) {
+                    const asientoRef = db.collection(`clientes/${clienteId}/asientos`).doc();
+                    const usuario = (req.authUser && req.authUser.email) || 'contador';
+                    const nowIso = new Date().toISOString();
+                    await asientoRef.set({
+                        ...builtDevengo.value,
+                        numero: asientoRef.id,
+                        creadoPor: usuario,
+                        creadoEn: nowIso,
+                        contabilizadoPor: usuario,
+                        contabilizadoEn: nowIso
+                    });
+                    asientoDevengoId = asientoRef.id;
+                }
+            } catch (devengoErr) {
+                console.warn('No se pudo generar asiento de devengo de remuneración:', errorSanitizer.sanitizeForLog(devengoErr));
+            }
+        }
+
+        await liqRef.set({
             periodo,
             trabajadorId,
             trabajadorNombre: resolvedTrabajadorNombre || trabajadorNombre || '',
@@ -2215,6 +2284,7 @@ app.post('/api/remuneraciones/generar-pdf', httpSecurity.requireAdmin, async (re
             urlPDF: urlPDF || null,
             pdfBase64: urlPDF ? null : pdfBuffer.toString('base64'),
             liquidacion,
+            asientoDevengoId: asientoDevengoId || null,
             generadoEn: FieldValue.serverTimestamp()
         });
 
@@ -3105,17 +3175,29 @@ app.post('/api/admin/honorarios/boleta', async (req, res) => {
             itemsToSave = [single.value];
         }
 
+        // Validar RUT de contraparte (Módulo 11) si fue informado en alguna boleta
+        for (const item of itemsToSave) {
+            const rutContraparte = item.rutReceptor || item.rutEmisor || item.rutContraparte || '';
+            if (rutContraparte) {
+                assertValidRut(rutContraparte, `RUT contraparte en BHE N°${item.folio || 's/f'}`, { required: false });
+            }
+        }
+
         // Validar candado de período CERRADO (HTTP 423) para cada período involucrado
         const uniquePeriods = Array.from(new Set(itemsToSave.map(item => item.periodo)));
         for (const per of uniquePeriods) {
             await assertClientPeriodOpen(client.id, per);
         }
 
-        const existingSnap = await db.collection(`clientes/${client.id}/honorarios`).get();
+        const [existingSnap, accounts] = await Promise.all([
+            db.collection(`clientes/${client.id}/honorarios`).get(),
+            accounting.loadAccounts(db)
+        ]);
         const existingKeys = new Set(existingSnap.docs.map(d => d.data().boletaKey || d.id));
 
         const batch = db.batch();
         const now = new Date().toISOString();
+        const usuario = (req.authUser && req.authUser.email) || 'contador';
         let insertadas = 0;
         let omitidasDuplicadas = 0;
         const guardadas = [];
@@ -3127,13 +3209,43 @@ app.post('/api/admin/honorarios/boleta', async (req, res) => {
             }
             existingKeys.add(item.boletaKey);
             const ref = db.collection(`clientes/${client.id}/honorarios`).doc(item.boletaKey);
+
+            let asientoDevengoId = null;
+            try {
+                const fechaBol = item.fecha || item.fechaEmision || now.slice(0, 10);
+                const numeroCorrelativo = await allocateAsientoCorrelativo(client.id, fechaBol);
+                const builtDevengo = accounting.buildHonorarioDevengoAsiento({
+                    clienteId: client.id,
+                    cliente: client.data,
+                    boleta: item,
+                    accounts,
+                    periodo: item.periodo,
+                    numeroCorrelativo
+                });
+                if (builtDevengo.success) {
+                    const asientoRef = db.collection(`clientes/${client.id}/asientos`).doc();
+                    batch.set(asientoRef, {
+                        ...builtDevengo.value,
+                        numero: asientoRef.id,
+                        creadoPor: usuario,
+                        creadoEn: now,
+                        contabilizadoPor: usuario,
+                        contabilizadoEn: now
+                    });
+                    asientoDevengoId = asientoRef.id;
+                }
+            } catch (devengoErr) {
+                console.warn('No se pudo generar asiento de devengo BHE:', errorSanitizer.sanitizeForLog(devengoErr));
+            }
+
             const record = {
                 ...item,
                 id: item.boletaKey,
                 clienteId: client.id,
+                asientoDevengoId,
                 creadoEn: now,
                 actualizadoEn: now,
-                creadoPor: (req.authUser && req.authUser.email) || 'contador'
+                creadoPor: usuario
             };
             batch.set(ref, record);
             guardadas.push(record);
@@ -3416,9 +3528,10 @@ app.post('/api/admin/f29/calcular', async (req, res) => {
         const periodoPrevio = f29Engine.previousPeriodo(periodoNormalizado);
         const [anioPeriodoStr, mesPeriodoStr] = periodoNormalizado.split('-');
 
-        const [facturasSnap, liqSnap, f29ActualSnap, f29PrevioSnap, ejercicioSnap, indicadores, periodoRecord] = await Promise.all([
+        const [facturasSnap, liqSnap, honorariosSnap, f29ActualSnap, f29PrevioSnap, ejercicioSnap, indicadores, periodoRecord] = await Promise.all([
             db.collection(`clientes/${client.id}/facturas`).get(),
             db.collection(`clientes/${client.id}/liquidaciones`).get(),
+            db.collection(`clientes/${client.id}/honorarios`).get(),
             db.collection(`clientes/${client.id}/impuestos`).doc(periodoNormalizado).get(),
             periodoPrevio ? db.collection(`clientes/${client.id}/impuestos`).doc(periodoPrevio).get() : Promise.resolve(null),
             anioPeriodoStr ? db.collection(`clientes/${client.id}/ejercicios`).doc(anioPeriodoStr).get() : Promise.resolve(null),
@@ -3428,6 +3541,7 @@ app.post('/api/admin/f29/calcular', async (req, res) => {
 
         const facturas = facturasSnap.docs.map(doc => ({ id: doc.id, ...doc.data() }));
         const liquidaciones = liqSnap.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+        const honorarios = honorariosSnap.docs.map(doc => ({ id: doc.id, ...doc.data() }));
         const f29Previo = f29PrevioSnap && f29PrevioSnap.exists ? f29PrevioSnap.data() : null;
         const f29Guardado = f29ActualSnap.exists ? f29ActualSnap.data() : null;
         const ejercicioActual = ejercicioSnap && ejercicioSnap.exists ? ejercicioSnap.data() : null;
@@ -3455,6 +3569,7 @@ app.post('/api/admin/f29/calcular', async (req, res) => {
             cliente: client.data,
             facturas,
             liquidaciones,
+            honorarios,
             tasaPPM: (tasaPPM !== undefined && tasaPPM !== null && tasaPPM !== '') ? tasaPPM : (ejercicioActual?.tasaPPM ?? undefined),
             remanenteAnterior: remanenteSugerido,
             remanenteAnteriorUtm: remanenteUtmSugerido,
@@ -5469,7 +5584,7 @@ app.delete('/api/admin/movimientos-pendientes', httpSecurity.requireAdmin, async
 
 // GET /api/get-vencimientos-globales — lista vencimientos desde Firestore
 // POST /api/admin/asientos/sincronizar-dtes - crea una sola vez los asientos DTE faltantes
-app.post('/api/admin/asientos/sincronizar-dtes', async (req, res) => {
+app.post('/api/admin/asientos/sincronizar-dtes', httpSecurity.requireAdmin, async (req, res) => {
     try {
         if (!req.isAdmin) return res.status(403).json({ success: false, error: 'Solo el contador puede sincronizar DTE.' });
         if (!db) return res.status(503).json({ success: false, error: 'Firestore no está disponible.' });
@@ -6112,6 +6227,30 @@ app.get('/api/admin/libro-mayor', httpSecurity.requireAdmin, async (req, res) =>
     } catch (e) {
         console.error('Error generando Libro Mayor:', errorSanitizer.sanitizeForLog(e));
         res.status(500).json({ success: false, error: 'No se pudo generar el Libro Mayor.' });
+    }
+});
+
+// GET /api/admin/balance-8-columnas — Balance de Comprobación, Saldos, Inventario y Resultado (excluye borradores)
+app.get('/api/admin/balance-8-columnas', httpSecurity.requireAdmin, async (req, res) => {
+    try {
+        if (!db) return res.status(503).json({ success: false, error: 'Firestore no está disponible.' });
+        const { rutCliente, periodo } = req.query;
+        if (!rutCliente) return res.status(400).json({ success: false, error: 'Falta rutCliente.' });
+
+        const client = await findClientByIdentifier(rutCliente);
+        if (!client) return res.status(404).json({ success: false, error: 'Cliente no encontrado.' });
+
+        const snap = await db.collection(`clientes/${client.id}/asientos`).get();
+        const asientos = [];
+        snap.forEach(doc => asientos.push({ id: doc.id, ...doc.data() }));
+
+        const balance = accounting.buildBalance8Columnas(asientos, {
+            periodo: periodo || ''
+        });
+        res.json({ success: true, data: balance });
+    } catch (e) {
+        console.error('Error generando Balance de 8 Columnas:', errorSanitizer.sanitizeForLog(e));
+        res.status(500).json({ success: false, error: 'No se pudo generar el Balance de 8 Columnas.' });
     }
 });
 

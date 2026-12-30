@@ -326,3 +326,84 @@ test('genera asientos automáticos cuadrados al conciliar Honorarios, Remuneraci
     assert.equal(f29.value.totalHaber, 245000);
     assert.deepEqual(f29.value.movimientos.map(m => m.cuenta.codigo), ['2103', '1102']);
 });
+
+test('genera asientos de devengo cuadrados para BHE (recibida/emitida) y Remuneraciones, y cuadra Balance de 8 Columnas', () => {
+    const devBheRec = accounting.buildHonorarioDevengoAsiento({
+        ...context,
+        boleta: { id: 'bhe-r1', folio: 105, tipo: 'RECIBIDA', fecha: '2026-12-10', montoBruto: 1000000, montoRetencion: 152500, montoLiquido: 847500, nombreEmisor: 'Asesorías Ltda' },
+        numeroCorrelativo: 1
+    });
+    assert.equal(devBheRec.success, true);
+    assert.equal(devBheRec.value.totalDebe, 1000000);
+    assert.equal(devBheRec.value.totalHaber, 1000000);
+    assert.deepEqual(devBheRec.value.movimientos.map(m => m.cuenta.codigo), ['5104', '2106', '2107']);
+
+    const devBheEmi = accounting.buildHonorarioDevengoAsiento({
+        ...context,
+        boleta: { id: 'bhe-e1', folio: 42, tipo: 'EMITIDA', fecha: '2026-12-12', montoBruto: 2000000, montoRetencion: 305000, montoLiquido: 1695000, nombreReceptor: 'Inversiones Pacífico' },
+        numeroCorrelativo: 2
+    });
+    assert.equal(devBheEmi.success, true);
+    assert.equal(devBheEmi.value.totalDebe, 2000000);
+    assert.equal(devBheEmi.value.totalHaber, 2000000);
+    assert.deepEqual(devBheEmi.value.movimientos.map(m => m.cuenta.codigo), ['1106', '1107', '4102']);
+
+    const devRem = accounting.buildRemuneracionDevengoAsiento({
+        ...context,
+        liquidacion: { totalHaberes: 1200000, sueldoLiquido: 960000, totalDescuentos: 240000, impuestoUnico: 35000 },
+        trabajadorNombre: 'Juan Pérez',
+        liquidacionId: '2026-12_18123456-7',
+        periodo: '2026-12',
+        numeroCorrelativo: 3
+    });
+    assert.equal(devRem.success, true);
+    assert.equal(devRem.value.totalDebe, 1200000);
+    assert.equal(devRem.value.totalHaber, 1200000);
+    assert.deepEqual(devRem.value.movimientos.map(m => m.cuenta.codigo), ['5102', '2104', '2105', '2108']);
+
+    // Balance de 8 Columnas con los 3 asientos contabilizados (y 1 borrador que debe excluirse)
+    const borradorIgnorado = accounting.buildManualAsiento({
+        clienteId: context.clienteId,
+        cliente: context.cliente,
+        fecha: '2026-12-15',
+        tipoComprobante: 'TRASPASO',
+        glosa: 'Borrador fuera de balance',
+        estadoAsiento: 'BORRADOR',
+        movimientos: [
+            { cuenta: accounts[0], debe: 999999, haber: 0 },
+            { cuenta: accounts[4], debe: 0, haber: 999999 }
+        ]
+    });
+    const balance = accounting.buildBalance8Columnas(
+        [devBheRec.value, devBheEmi.value, devRem.value, borradorIgnorado.value],
+        { periodo: '2026-12' }
+    );
+    assert.equal(balance.cuadrado.sumas, true);
+    assert.equal(balance.cuadrado.saldos, true);
+    assert.equal(balance.cuadrado.ecuacionContable, true);
+    assert.equal(balance.resultadoEjercicio, -200000); // Ingresos 2.000.000 - Gastos (1.000.000 + 1.200.000)
+    assert.equal(balance.esUtilidad, false);
+    assert.equal(balance.totalesIguales.activo, balance.totalesIguales.pasivo);
+    assert.equal(balance.totalesIguales.perdida, balance.totalesIguales.ganancia);
+});
+
+test('F29 Código 151 suma BHE RECIBIDAS desde colección honorarios sin duplicar y excluye EMITIDAS', () => {
+    const f29Engine = require('./f29Engine.js');
+    const res = f29Engine.calculateF29FromRecords({
+        periodo: '2026-12',
+        cliente: { regimenTributario: 'PRO_PYME_GENERAL', afectoIVA: true },
+        facturas: [
+            // BHE legada en facturas que también existe en honorarios (no debe duplicarse)
+            { TIPO: 'COMPRA', TIPO_DTE: 'BH', FOLIO: '105', FECHA: '2026-12-10', NETO: 847500, IVA: 152500, TOTAL: 1000000 }
+        ],
+        honorarios: [
+            { id: 'h-105', folio: '105', tipo: 'RECIBIDA', fecha: '2026-12-10', periodo: '2026-12', montoBruto: 1000000, montoRetencion: 152500, montoLiquido: 847500, estado: 'emitida' },
+            { id: 'h-106', folio: '106', tipo: 'RECIBIDA', fecha: '2026-12-15', periodo: '2026-12', montoBruto: 500000, montoRetencion: 76250, montoLiquido: 423750, estado: 'emitida' },
+            { id: 'h-e42', folio: '42', tipo: 'EMITIDA', fecha: '2026-12-12', periodo: '2026-12', montoBruto: 2000000, montoRetencion: 305000, montoLiquido: 1695000, estado: 'emitida' },
+            { id: 'h-anu', folio: '107', tipo: 'RECIBIDA', fecha: '2026-12-18', periodo: '2026-12', montoBruto: 400000, montoRetencion: 61000, montoLiquido: 339000, estado: 'anulada' }
+        ]
+    });
+    assert.equal(res.success, true);
+    assert.equal(res.value.retencionHonorarios, 228750); // 152.500 + 76.250 (sin duplicar 105, sin emitida 42, sin anulada 107)
+    assert.equal(res.value.codigos[151].monto, 228750);
+});

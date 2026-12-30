@@ -866,6 +866,226 @@ function buildLibroMayor(asientos = [], { cuentaCodigo = '', periodo = '' } = {}
     };
 }
 
+function buildHonorarioDevengoAsiento({ clienteId, cliente = {}, boleta = {}, accounts = [], periodo, numeroCorrelativo = null } = {}) {
+    const tipoBol = String(boleta.tipo || boleta.tipoOperacion || 'EMITIDA').trim().toUpperCase();
+    const folio = String(boleta.folio || boleta.numero || 's/f').trim();
+    const fecha = String(boleta.fecha || boleta.fechaEmision || new Date().toISOString().slice(0, 10)).slice(0, 10);
+    const bruto = roundClp(Math.abs(boleta.montoBruto ?? boleta.bruto ?? boleta.total ?? 0));
+    let retencion = roundClp(Math.abs(boleta.montoRetencion ?? boleta.retencion ?? 0));
+    let liquido = roundClp(Math.abs(boleta.montoLiquido ?? boleta.liquido ?? (bruto - retencion)));
+
+    if (bruto <= 0) return fail('La boleta de honorarios debe tener un monto bruto mayor a cero.');
+    // Garantizar partida doble exacta (bruto = liquido + retencion)
+    if (roundClp(liquido + retencion) !== bruto) {
+        liquido = roundClp(Math.max(0, bruto - retencion));
+    }
+
+    let movimientos;
+    let glosa;
+    if (tipoBol === 'RECIBIDA') {
+        const gastoHon = findAccountByCodeOrFallback(accounts, '5104', {
+            id: 'default-gasto-honorarios', codigo: '5104', nombre: 'Gastos por Honorarios', tipo: 'Gasto', imputable: true, activa: true
+        });
+        const honPagar = findAccountByCodeOrFallback(accounts, '2106', {
+            id: 'default-hon-pagar', codigo: '2106', nombre: 'Honorarios por Pagar', tipo: 'Pasivo', imputable: true, activa: true
+        });
+        const retPagar = findAccountByCodeOrFallback(accounts, '2107', {
+            id: 'default-ret-hon-pagar', codigo: '2107', nombre: 'Retención de Honorarios por Pagar (F29)', tipo: 'Pasivo', imputable: true, activa: true
+        });
+        const emisor = boleta.nombreEmisor || boleta.nombreReceptor || boleta.razonSocial || '';
+        glosa = `Devengo BHE Recibida N°${folio}${emisor ? ` — ${emisor}` : ''}`;
+        movimientos = [
+            { cuenta: gastoHon, debe: bruto, haber: 0, glosa },
+            ...(liquido > 0 ? [{ cuenta: honPagar, debe: 0, haber: liquido, glosa }] : []),
+            ...(retencion > 0 ? [{ cuenta: retPagar, debe: 0, haber: retencion, glosa }] : [])
+        ];
+    } else {
+        const honCobrar = findAccountByCodeOrFallback(accounts, '1106', {
+            id: 'default-hon-cobrar', codigo: '1106', nombre: 'Honorarios por Cobrar', tipo: 'Activo', imputable: true, activa: true
+        });
+        const retFavor = findAccountByCodeOrFallback(accounts, '1107', {
+            id: 'default-ret-hon-favor', codigo: '1107', nombre: 'Retenciones de Honorarios a Favor (2ª Cat.)', tipo: 'Activo', imputable: true, activa: true
+        });
+        const ingHon = findAccountByCodeOrFallback(accounts, '4102', {
+            id: 'default-ing-honorarios', codigo: '4102', nombre: 'Ingresos por Honorarios', tipo: 'Ingreso', imputable: true, activa: true
+        });
+        const receptor = boleta.nombreReceptor || boleta.razonSocial || '';
+        glosa = `Devengo BHE Emitida N°${folio}${receptor ? ` — ${receptor}` : ''}`;
+        movimientos = [
+            ...(liquido > 0 ? [{ cuenta: honCobrar, debe: liquido, haber: 0, glosa }] : []),
+            ...(retencion > 0 ? [{ cuenta: retFavor, debe: retencion, haber: 0, glosa }] : []),
+            { cuenta: ingHon, debe: 0, haber: bruto, glosa }
+        ];
+    }
+
+    return buildManualAsiento({
+        clienteId,
+        cliente,
+        fecha,
+        periodo: periodo || periodoFromDate(fecha),
+        tipoComprobante: 'TRASPASO',
+        origen: 'DEVENGO_HONORARIOS',
+        estadoAsiento: ASIENTO_STATES.POSTED,
+        glosa,
+        numeroCorrelativo,
+        referencia: {
+            tipo: 'devengo_honorario',
+            tipoBoleta: tipoBol,
+            boletaKey: boleta.boletaKey || boleta.id || null,
+            folio
+        },
+        movimientos
+    });
+}
+
+function buildRemuneracionDevengoAsiento({ clienteId, cliente = {}, liquidacion = {}, trabajadorNombre = '', liquidacionId = null, periodo = '', fecha = '', accounts = [], numeroCorrelativo = null } = {}) {
+    const liq = liquidacion && typeof liquidacion === 'object' ? liquidacion : {};
+    const liquido = roundClp(Math.abs(liq.sueldoLiquido ?? liq.liquidoPagar ?? liq.alcanceLiquido ?? liq.liquido ?? 0));
+    const impuestoUnico = roundClp(Math.abs(liq.impuestoUnico ?? liq.impuestoUnicoSegundaCat ?? 0));
+    const totalDescuentos = roundClp(Math.abs(liq.totalDescuentos ?? 0));
+    const totalHaberesRaw = roundClp(Math.abs(liq.totalHaberes ?? liq.totalImponible ?? 0));
+    let leyesSociales = roundClp(Math.max(0, totalDescuentos - impuestoUnico));
+    if (leyesSociales === 0 && totalHaberesRaw > (liquido + impuestoUnico)) {
+        leyesSociales = roundClp(totalHaberesRaw - liquido - impuestoUnico);
+    }
+    const gastoTotal = roundClp(liquido + leyesSociales + impuestoUnico);
+    if (gastoTotal <= 0) return fail('La liquidación de remuneración debe tener haberes mayores a cero.');
+
+    const periodoNorm = normalizePeriodo(periodo || liq.periodo || '');
+    const fechaAsiento = fecha || (periodoNorm ? `${periodoNorm}-28` : new Date().toISOString().slice(0, 10));
+
+    const gastoRem = findAccountByCodeOrFallback(accounts, '5102', {
+        id: 'default-gasto-remuneraciones', codigo: '5102', nombre: 'Remuneraciones', tipo: 'Gasto', imputable: true, activa: true
+    });
+    const remPagar = findAccountByCodeOrFallback(accounts, '2104', {
+        id: 'default-rem-pagar', codigo: '2104', nombre: 'Remuneraciones por Pagar', tipo: 'Pasivo', imputable: true, activa: true
+    });
+    const leyesPagar = findAccountByCodeOrFallback(accounts, '2105', {
+        id: 'default-leyes-sociales', codigo: '2105', nombre: 'Leyes Sociales por Pagar (Previred)', tipo: 'Pasivo', imputable: true, activa: true
+    });
+    const impUnicoPagar = findAccountByCodeOrFallback(accounts, '2108', {
+        id: 'default-imp-unico-pagar', codigo: '2108', nombre: 'Impuesto Único por Pagar (F29)', tipo: 'Pasivo', imputable: true, activa: true
+    });
+
+    const glosa = `Devengo remuneración ${periodoNorm || ''}${trabajadorNombre ? ` — ${trabajadorNombre}` : ''}`.trim();
+    const movimientos = [
+        { cuenta: gastoRem, debe: gastoTotal, haber: 0, glosa },
+        ...(liquido > 0 ? [{ cuenta: remPagar, debe: 0, haber: liquido, glosa }] : []),
+        ...(leyesSociales > 0 ? [{ cuenta: leyesPagar, debe: 0, haber: leyesSociales, glosa }] : []),
+        ...(impuestoUnico > 0 ? [{ cuenta: impUnicoPagar, debe: 0, haber: impuestoUnico, glosa }] : [])
+    ];
+
+    return buildManualAsiento({
+        clienteId,
+        cliente,
+        fecha: fechaAsiento,
+        periodo: periodoNorm || periodoFromDate(fechaAsiento),
+        tipoComprobante: 'TRASPASO',
+        origen: 'DEVENGO_REMUNERACIONES',
+        estadoAsiento: ASIENTO_STATES.POSTED,
+        glosa,
+        numeroCorrelativo,
+        referencia: { tipo: 'devengo_remuneracion', liquidacionId: liquidacionId || null, periodo: periodoNorm || null },
+        movimientos
+    });
+}
+
+function classifyBalanceColumnGroup(cuenta = {}) {
+    const tipo = String(cuenta.tipo || '').trim().toLowerCase();
+    if (['activo', 'pasivo', 'patrimonio'].includes(tipo)) return 'INVENTARIO';
+    if (['ingreso', 'gasto', 'costo'].includes(tipo)) return 'RESULTADO';
+    const first = String(cuenta.codigo || '').trim()[0];
+    if (first === '1' || first === '2' || first === '3') return 'INVENTARIO';
+    return 'RESULTADO';
+}
+
+function buildBalance8Columnas(asientos = [], { periodo = '' } = {}) {
+    const mayor = buildLibroMayor(asientos, { periodo });
+    const filas = [];
+    const subtotales = {
+        debe: 0,
+        haber: 0,
+        deudor: 0,
+        acreedor: 0,
+        activo: 0,
+        pasivo: 0,
+        perdida: 0,
+        ganancia: 0
+    };
+
+    for (const c of mayor.cuentas) {
+        const grupo = classifyBalanceColumnGroup(c);
+        const activo = grupo === 'INVENTARIO' ? c.saldoDeudor : 0;
+        const pasivo = grupo === 'INVENTARIO' ? c.saldoAcreedor : 0;
+        const perdida = grupo === 'RESULTADO' ? c.saldoDeudor : 0;
+        const ganancia = grupo === 'RESULTADO' ? c.saldoAcreedor : 0;
+
+        filas.push({
+            codigo: c.codigo,
+            nombre: c.nombre,
+            tipo: c.tipo,
+            naturaleza: c.naturaleza,
+            debe: c.totalDebe,
+            haber: c.totalHaber,
+            deudor: c.saldoDeudor,
+            acreedor: c.saldoAcreedor,
+            activo,
+            pasivo,
+            perdida,
+            ganancia
+        });
+
+        subtotales.debe = roundClp(subtotales.debe + c.totalDebe);
+        subtotales.haber = roundClp(subtotales.haber + c.totalHaber);
+        subtotales.deudor = roundClp(subtotales.deudor + c.saldoDeudor);
+        subtotales.acreedor = roundClp(subtotales.acreedor + c.saldoAcreedor);
+        subtotales.activo = roundClp(subtotales.activo + activo);
+        subtotales.pasivo = roundClp(subtotales.pasivo + pasivo);
+        subtotales.perdida = roundClp(subtotales.perdida + perdida);
+        subtotales.ganancia = roundClp(subtotales.ganancia + ganancia);
+    }
+
+    const resultadoInventario = roundClp(subtotales.activo - subtotales.pasivo);
+    const resultadoEjercicio = roundClp(subtotales.ganancia - subtotales.perdida);
+    const esUtilidad = resultadoEjercicio >= 0;
+    const utilidadAbs = Math.abs(resultadoEjercicio);
+
+    const filaResultado = {
+        etiqueta: esUtilidad ? 'Utilidad del Ejercicio' : 'Pérdida del Ejercicio',
+        activo: esUtilidad ? 0 : utilidadAbs,
+        pasivo: esUtilidad ? utilidadAbs : 0,
+        perdida: esUtilidad ? utilidadAbs : 0,
+        ganancia: esUtilidad ? 0 : utilidadAbs
+    };
+
+    const totalesIguales = {
+        debe: subtotales.debe,
+        haber: subtotales.haber,
+        deudor: subtotales.deudor,
+        acreedor: subtotales.acreedor,
+        activo: roundClp(subtotales.activo + filaResultado.activo),
+        pasivo: roundClp(subtotales.pasivo + filaResultado.pasivo),
+        perdida: roundClp(subtotales.perdida + filaResultado.perdida),
+        ganancia: roundClp(subtotales.ganancia + filaResultado.ganancia)
+    };
+
+    return {
+        periodo: mayor.periodo,
+        totalCuentas: filas.length,
+        filas,
+        subtotales,
+        resultadoEjercicio,
+        esUtilidad,
+        filaResultado,
+        totalesIguales,
+        cuadrado: {
+            sumas: subtotales.debe === subtotales.haber,
+            saldos: subtotales.deudor === subtotales.acreedor,
+            ecuacionContable: resultadoInventario === resultadoEjercicio
+        }
+    };
+}
+
 function addAsientoToBatch(db, batch, clienteId, asientoResult, { numeroCorrelativo = null } = {}) {
     if (!asientoResult.success) return asientoResult;
     const asientoRef = db.collection(`clientes/${clienteId}/asientos`).doc();
@@ -913,12 +1133,15 @@ module.exports = {
     buildManualBankAsiento,
     buildInvoicePaymentAsiento,
     buildHonorarioPaymentAsiento,
+    buildHonorarioDevengoAsiento,
     buildRemuneracionPaymentAsiento,
+    buildRemuneracionDevengoAsiento,
     buildF29PaymentAsiento,
     buildManualAsiento,
     buildReversoAsiento,
     accountNature,
     buildLibroMayor,
+    buildBalance8Columnas,
     loadAccounts,
     addAsientoToBatch
 };

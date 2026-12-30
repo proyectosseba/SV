@@ -115,6 +115,7 @@ function calculateF29FromRecords({
     cliente = {},
     facturas = [],
     liquidaciones = [],
+    honorarios = [],
     tasaPPM,
     remanenteAnterior = 0,
     remanenteAnteriorUtm = 0,
@@ -170,6 +171,7 @@ function calculateF29FromRecords({
     let omitidosNoIncluir = 0;
     const documentosIncluidos = [];
     const advertencias = [];
+    const countedHonorariosKeys = new Set();
 
     for (const rawDoc of facturas) {
         const doc = accounting.normalizeDte(rawDoc);
@@ -194,6 +196,8 @@ function calculateF29FromRecords({
                 continue;
             }
             const retencion = iva > 0 ? iva : roundPesos(total * statutoryHonorariosRate);
+            const dedupKey = `${String(doc.FOLIO || '').trim()}|${total}`;
+            countedHonorariosKeys.add(dedupKey);
             retencionHonorariosCalc += retencion;
             cantidadHonorarios++;
             documentosIncluidos.push({
@@ -307,6 +311,44 @@ function calculateF29FromRecords({
                 total: tipoDoc === '61' ? -total : total
             });
         }
+    }
+
+    // Retenciones de Boletas de Honorarios Electrónicas (BHE) recibidas desde colección dedicada `honorarios`
+    for (const bol of (Array.isArray(honorarios) ? honorarios : [])) {
+        if (!bol || isExcludedRecordStatus(bol)) continue;
+        const estadoBol = String(bol.estado || '').trim().toLowerCase();
+        if (estadoBol === 'anulada' || estadoBol === 'anulado') continue;
+        const tipoBol = String(bol.tipo || bol.tipoOperacion || bol.direccion || 'EMITIDA').trim().toUpperCase();
+        // Código 151 F29 aplica solo a BHE RECIBIDAS (retención practicada por la empresa pagadora)
+        if (tipoBol !== 'RECIBIDA') continue;
+        const bolPeriodo = accounting.normalizePeriodo(bol.periodo || accounting.periodoFromDate(bol.fecha || bol.fechaEmision));
+        if (bolPeriodo !== periodoNormalizado) continue;
+
+        const folioBol = String(bol.folio || bol.numero || '-').trim();
+        const brutoBol = Math.abs(roundPesos(bol.montoBruto ?? bol.bruto ?? bol.total ?? 0));
+        const dedupKey = `${folioBol}|${brutoBol}`;
+        if (countedHonorariosKeys.has(dedupKey)) continue;
+        countedHonorariosKeys.add(dedupKey);
+
+        const retencionBol = (bol.montoRetencion !== undefined && bol.montoRetencion !== null && bol.montoRetencion !== '')
+            ? Math.abs(roundPesos(bol.montoRetencion))
+            : ((bol.retencion !== undefined && bol.retencion !== null && bol.retencion !== '')
+                ? Math.abs(roundPesos(bol.retencion))
+                : roundPesos(brutoBol * statutoryHonorariosRate));
+
+        retencionHonorariosCalc += retencionBol;
+        cantidadHonorarios++;
+        documentosIncluidos.push({
+            id: bol.id || bol.boletaKey || null,
+            tipo: 'HONORARIOS',
+            tipoDoc: 'BHE',
+            folio: folioBol,
+            fecha: bol.fecha || bol.fechaEmision || '-',
+            razonSocial: bol.nombreEmisor || bol.nombreReceptor || bol.razonSocial || '-',
+            neto: Math.abs(roundPesos(bol.montoLiquido ?? bol.liquido ?? (brutoBol - retencionBol))),
+            iva: retencionBol,
+            total: brutoBol
+        });
     }
 
     // Impuesto Único 2da Categoría desde liquidaciones del período (excluyendo anuladas/borradores/rechazadas)
