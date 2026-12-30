@@ -1136,10 +1136,10 @@
                 <div id="global-conciliacion-content" style="display: none;">
                     
                     <!-- KPIs Tesorería -->
-                    <div class="kpis" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 15px; margin-bottom: 30px;">
+                    <div class="kpis" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 15px; margin-bottom: 16px;">
                         <div class="kpi-box" style="background: rgba(255,255,255,0.03); border-color: rgba(255,255,255,0.05);">
                             <div class="kpi-title" style="color: #aaa;">Cuentas bancarias</div>
-                            <div class="kpi-value" style="color: white; font-size: 24px;">1</div>
+                            <div id="tesoreria-kpi-cuentas" class="kpi-value" style="color: white; font-size: 24px;">1</div>
                         </div>
                         <div class="kpi-box" style="background: rgba(255,255,255,0.03); border-color: rgba(255,255,255,0.05);">
                             <div class="kpi-title" style="color: #aaa;">Movimientos del mes</div>
@@ -1152,6 +1152,21 @@
                         <div class="kpi-box" style="background: rgba(184, 134, 11, 0.05); border-color: rgba(184, 134, 11, 0.3);">
                             <div class="kpi-title" style="color: #daa520;">Sin conciliar</div>
                             <div id="tesoreria-kpi-pendientes" class="kpi-value" style="color: #daa520; font-size: 24px;">0</div>
+                        </div>
+                    </div>
+
+                    <!-- Cuadro de Conciliación Bancaria (Cartola vs. Libro Mayor 1102 Banco) -->
+                    <div class="module-card" style="background: rgba(56,189,248,0.04); border: 1px solid rgba(56,189,248,0.2); padding: 14px 18px; margin-bottom: 20px;">
+                        <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px;">
+                            <div style="font-size: 13px; color: #bae6fd; font-weight: 600;">
+                                <i class="fas fa-balance-scale" style="color: #38bdf8; margin-right: 6px;"></i>
+                                Cuadratura Banco vs. Libro Mayor (1102)
+                            </div>
+                            <div style="display: flex; gap: 22px; flex-wrap: wrap; align-items: center; font-size: 13px;">
+                                <span>Saldo Cartola: <strong id="tesoreria-saldo-cartola" style="color: #fff;">Sin informar</strong></span>
+                                <span>Saldo Mayor 1102: <strong id="tesoreria-saldo-mayor" style="color: #60a5fa;">$0</strong></span>
+                                <span>Diferencia: <strong id="tesoreria-diff-banco" style="color: #94a3b8;">-</strong></span>
+                            </div>
                         </div>
                     </div>
 
@@ -1205,29 +1220,65 @@
                         </div>
                     </div>
 
-                    <!-- Tabla de Resultados IA -->
+                    <!-- Tabla de Resultados IA y Conciliados -->
                     <div class="module-card" style="background: rgba(255,255,255,0.02); border-color: rgba(255,255,255,0.05); padding: 20px;">
                         <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 15px;">
-                            <h3 style="margin: 0; font-size: 18px; color: white;">Movimientos sin conciliar / Matches propuestos</h3>
-                            <button type="button" id="btn-limpiar-pendientes-cartola" class="btn-secondary" onclick="limpiarMovimientosPendientesCartola()" style="padding: 6px 12px; font-size: 12px; color: #f87171; border-color: rgba(248,113,113,0.4);" title="Elimina solo los movimientos sin conciliar para volver a subir la cartola limpia">
-                                <i class="fas fa-broom"></i> Limpiar pendientes
-                            </button>
+                            <div class="sv-tabs-bar" role="tablist" style="margin-bottom: 0;">
+                                <button type="button" class="sv-tab-btn active" data-concil-tab="pendientes" onclick="switchConciliacionTab('pendientes')">
+                                    <i class="fas fa-clock"></i> Pendientes / Matches
+                                </button>
+                                <button type="button" class="sv-tab-btn" data-concil-tab="conciliados" onclick="switchConciliacionTab('conciliados')">
+                                    <i class="fas fa-check-circle"></i> Conciliados
+                                </button>
+                            </div>
+                            <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                                <input type="month" id="conciliacion-mes-filtro" class="form-input" style="padding: 6px 10px; font-size: 12px; background: rgba(255,255,255,0.05); color: white; border: 1px solid rgba(255,255,255,0.12); border-radius: 6px;" onchange="loadGlobalReconciliationData()" title="Filtrar por mes">
+                                <button type="button" class="btn-secondary" style="padding: 6px 10px; font-size: 12px;" onclick="document.getElementById('conciliacion-mes-filtro').value=''; loadGlobalReconciliationData();">Todos</button>
+                                <button type="button" id="btn-reevaluar-matches-cartola" class="btn-secondary" onclick="reevaluarMatchesCartola()" style="padding: 6px 12px; font-size: 12px; color: #38bdf8; border-color: rgba(56,189,248,0.4);" title="Vuelve a cruzar pendientes contra Facturas, Honorarios, Remuneraciones y F29 sin resubir la cartola">
+                                    <i class="fas fa-sync-alt"></i> Re-evaluar matches
+                                </button>
+                                <button type="button" id="btn-limpiar-pendientes-cartola" class="btn-secondary" onclick="limpiarMovimientosPendientesCartola()" style="padding: 6px 12px; font-size: 12px; color: #f87171; border-color: rgba(248,113,113,0.4);" title="Elimina solo los movimientos sin conciliar para volver a subir la cartola limpia">
+                                    <i class="fas fa-broom"></i> Limpiar pendientes
+                                </button>
+                            </div>
                         </div>
-                        <div class="table-container" style="background: transparent; border: none; max-height: 450px; overflow-y: auto; overflow-x: hidden;">
-                            <table class="wrap-table" style="width: 100%; table-layout: fixed;">
-                                <thead>
-                                    <tr>
-                                        <th style="position: sticky; top: 0; background: #1a1a24; z-index: 10; color: #888; font-weight: 500; width: 80px;">Fecha</th>
-                                        <th style="position: sticky; top: 0; background: #1a1a24; z-index: 10; color: #888; font-weight: 500; width: 30%;">Glosa banco</th>
-                                        <th style="position: sticky; top: 0; background: #1a1a24; z-index: 10; color: #888; font-weight: 500; text-align: right; width: 90px;">Monto</th>
-                                        <th style="position: sticky; top: 0; background: #1a1a24; z-index: 10; color: #888; font-weight: 500; width: 35%;">Posible match</th>
-                                        <th style="position: sticky; top: 0; background: #1a1a24; z-index: 10; width: 90px;"></th>
-                                    </tr>
-                                </thead>
-                                <tbody id="global-table-reconciliation-body">
-                                    <tr><td colspan="5" style="text-align:center; color: #888; padding: 20px;">Cargando...</td></tr>
-                                </tbody>
-                            </table>
+
+                        <div id="concil-tab-pendientes" class="sv-tab-panel active">
+                            <div class="table-container" style="background: transparent; border: none; max-height: 450px; overflow-y: auto; overflow-x: hidden;">
+                                <table class="wrap-table" style="width: 100%; table-layout: fixed;">
+                                    <thead>
+                                        <tr>
+                                            <th style="position: sticky; top: 0; background: #1a1a24; z-index: 10; color: #888; font-weight: 500; width: 88px;">Fecha</th>
+                                            <th style="position: sticky; top: 0; background: #1a1a24; z-index: 10; color: #888; font-weight: 500; width: 30%;">Glosa banco</th>
+                                            <th style="position: sticky; top: 0; background: #1a1a24; z-index: 10; color: #888; font-weight: 500; text-align: right; width: 105px;">Monto</th>
+                                            <th style="position: sticky; top: 0; background: #1a1a24; z-index: 10; color: #888; font-weight: 500; width: 32%;">Posible match</th>
+                                            <th style="position: sticky; top: 0; background: #1a1a24; z-index: 10; width: 105px;"></th>
+                                        </tr>
+                                    </thead>
+                                    <tbody id="global-table-reconciliation-body">
+                                        <tr><td colspan="5" style="text-align:center; color: #888; padding: 20px;">Cargando...</td></tr>
+                                    </tbody>
+                                </table>
+                            </div>
+                        </div>
+
+                        <div id="concil-tab-conciliados" class="sv-tab-panel" style="display: none;">
+                            <div class="table-container" style="background: transparent; border: none; max-height: 450px; overflow-y: auto; overflow-x: hidden;">
+                                <table class="wrap-table" style="width: 100%; table-layout: fixed;">
+                                    <thead>
+                                        <tr>
+                                            <th style="position: sticky; top: 0; background: #1a1a24; z-index: 10; color: #888; font-weight: 500; width: 88px;">Fecha</th>
+                                            <th style="position: sticky; top: 0; background: #1a1a24; z-index: 10; color: #888; font-weight: 500; width: 30%;">Glosa banco</th>
+                                            <th style="position: sticky; top: 0; background: #1a1a24; z-index: 10; color: #888; font-weight: 500; text-align: right; width: 105px;">Monto</th>
+                                            <th style="position: sticky; top: 0; background: #1a1a24; z-index: 10; color: #888; font-weight: 500; width: 28%;">Conciliado con</th>
+                                            <th style="position: sticky; top: 0; background: #1a1a24; z-index: 10; color: #888; font-weight: 500; text-align: right; width: 115px;">Asiento</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody id="global-table-reconciled-body">
+                                        <tr><td colspan="5" style="text-align:center; color: #888; padding: 20px;">Sin movimientos conciliados.</td></tr>
+                                    </tbody>
+                                </table>
+                            </div>
                         </div>
                     </div>
                 </div>

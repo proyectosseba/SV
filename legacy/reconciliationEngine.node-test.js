@@ -127,3 +127,17 @@ test('deduplica movimientos bancarios idénticos aunque varíen tildes o puntuac
     const k2 = rec.bankMovementKey({ fecha: '2026-12-07', glosaBanco: 'tef recibida inversiones pacifico ltda bhe 42', monto: 1695000, cargoAbono: 'ABONO' });
     assert.equal(k1, k2);
 });
+
+test('cruza cargos bancarios contra Boletas de Honorarios RECIBIDAS (2106)', () => {
+    const movs = [
+        { id: 'm-bhe-rec', fecha: '2026-12-18', glosaBanco: 'TEF PAGO BHE 99 CONSULTORA SUR', monto: 420000, cargoAbono: 'CARGO' }
+    ];
+    const boletas = [
+        { id: 'bhe-99', folio: '99', tipo: 'RECIBIDA', fecha: '2026-12-15', nombreReceptor: 'Consultora Sur', montoLiquido: 420000, saldoPendiente: 420000 }
+    ];
+    const res = rec.matchMovementsToHonorarios(movs, boletas);
+    assert.equal(res.matches.length, 1);
+    assert.equal(res.matches[0].tipoMatch, 'honorario');
+    assert.equal(res.matches[0].boletaId, 'bhe-99');
+    assert.equal(res.movimientosRestantes.length, 0);
+});

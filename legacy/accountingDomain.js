@@ -663,35 +663,55 @@ function findAccountByCodeOrFallback(accounts = [], code, fallbackAccount) {
     return found || fallbackAccount;
 }
 
-function buildHonorarioPaymentAsiento({ clienteId, cliente = {}, movimiento = {}, boleta = {}, accounts = [], periodo, numeroCorrelativo = null } = {}) {
+function buildHonorarioPaymentAsiento({ clienteId, cliente = {}, movimiento = {}, boleta = {}, honorario = null, accounts = [], periodo, numeroCorrelativo = null } = {}) {
+    const bol = (boleta && Object.keys(boleta).length > 0) ? boleta : (honorario || {});
     const monto = roundClp(Math.abs(movimiento.monto || 0));
-    if (monto <= 0) return fail('El abono bancario de honorarios debe ser mayor a cero.');
+    if (monto <= 0) return fail('El movimiento bancario de honorarios debe ser mayor a cero.');
     const banco = findAccountByCodeOrFallback(accounts, '1102', DEFAULT_ACCOUNTS.banco);
-    const esSegundaCat = String(cliente.regimenTributario || '').trim().toUpperCase() === 'SEGUNDA_CATEGORIA_HONORARIOS';
-    const fallbackIngHon = { id: 'default-ing-honorarios', codigo: '4102', nombre: 'Ingresos por Honorarios', tipo: 'Ingreso', imputable: true, activa: true };
-    const fallbackHonCobrar = { id: 'default-hon-cobrar', codigo: '1106', nombre: 'Honorarios por Cobrar', tipo: 'Activo', imputable: true, activa: true };
-    const contraparte = esSegundaCat
-        ? findAccountByCodeOrFallback(accounts, '4102', findAccountByCodeOrFallback(accounts, '1106', fallbackIngHon))
-        : findAccountByCodeOrFallback(accounts, '1106', findAccountByCodeOrFallback(accounts, '4102', fallbackHonCobrar));
+    const tipoBol = String(bol.tipo || bol.tipoBoleta || '').trim().toUpperCase();
+    const cargoAbono = String(movimiento.cargoAbono || '').trim().toUpperCase();
+    const esRecibida = tipoBol === 'RECIBIDA' || cargoAbono === 'CARGO';
+    const folio = bol.folio || bol.id || 's/f';
 
-    const folio = boleta.folio || boleta.id || 's/f';
-    const glosa = `Cobro conciliado BHE N°${folio}${boleta.nombreReceptor ? ` — ${boleta.nombreReceptor}` : ''}`;
+    let movimientos = [];
+    let glosa = '';
+    let tipoComprobante = 'INGRESO';
+
+    if (esRecibida) {
+        const fallbackHonPagar = { id: 'default-hon-pagar', codigo: '2106', nombre: 'Honorarios por Pagar', tipo: 'Pasivo', imputable: true, activa: true };
+        const honPagar = findAccountByCodeOrFallback(accounts, '2106', fallbackHonPagar);
+        glosa = `Pago conciliado BHE recibida N°${folio}${bol.nombreReceptor || bol.razonSocial ? ` — ${bol.nombreReceptor || bol.razonSocial}` : ''}`;
+        tipoComprobante = 'EGRESO';
+        movimientos = [
+            { cuenta: honPagar, debe: monto, haber: 0, glosa },
+            { cuenta: banco, debe: 0, haber: monto, glosa }
+        ];
+    } else {
+        const esSegundaCat = String(cliente.regimenTributario || '').trim().toUpperCase() === 'SEGUNDA_CATEGORIA_HONORARIOS';
+        const fallbackIngHon = { id: 'default-ing-honorarios', codigo: '4102', nombre: 'Ingresos por Honorarios', tipo: 'Ingreso', imputable: true, activa: true };
+        const fallbackHonCobrar = { id: 'default-hon-cobrar', codigo: '1106', nombre: 'Honorarios por Cobrar', tipo: 'Activo', imputable: true, activa: true };
+        const contraparte = esSegundaCat
+            ? findAccountByCodeOrFallback(accounts, '4102', findAccountByCodeOrFallback(accounts, '1106', fallbackIngHon))
+            : findAccountByCodeOrFallback(accounts, '1106', findAccountByCodeOrFallback(accounts, '4102', fallbackHonCobrar));
+        glosa = `Cobro conciliado BHE N°${folio}${bol.nombreReceptor || bol.razonSocial ? ` — ${bol.nombreReceptor || bol.razonSocial}` : ''}`;
+        movimientos = [
+            { cuenta: banco, debe: monto, haber: 0, glosa },
+            { cuenta: contraparte, debe: 0, haber: monto, glosa }
+        ];
+    }
 
     return buildManualAsiento({
         clienteId,
         cliente,
         fecha: movimiento.fecha,
         periodo: periodo || periodoFromDate(movimiento.fecha),
-        tipoComprobante: 'INGRESO',
+        tipoComprobante,
         origen: 'CONCILIACION_HONORARIOS',
         estadoAsiento: ASIENTO_STATES.POSTED,
         glosa,
         numeroCorrelativo,
-        referencia: { tipo: 'conciliacion_honorario', movimientoId: movimiento.id || null, boletaId: boleta.id || null },
-        movimientos: [
-            { cuenta: banco, debe: monto, haber: 0, glosa },
-            { cuenta: contraparte, debe: 0, haber: monto, glosa }
-        ]
+        referencia: { tipo: 'conciliacion_honorario', movimientoId: movimiento.id || null, boletaId: bol.id || null },
+        movimientos
     });
 }
 

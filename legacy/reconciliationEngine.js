@@ -121,7 +121,9 @@ function validateCartolaBalance({ saldoInicial, saldoFinal, movimientos = [], to
     if (!hasInicial && !hasFinal) {
         return {
             checked: false,
+            cuadraturaVerificada: false,
             valid: true,
+            warning: 'Cartola cargada sin Saldo Inicial ni Saldo Final: cuadratura bancaria no verificada.',
             saldoInicial: null,
             saldoFinal: null,
             totalAbonos: 0,
@@ -374,8 +376,9 @@ function normalizeHonorarioForMatch(docId, data = {}) {
     return {
         id: docId || data.id || '',
         folio: String(data.folio || '').trim(),
+        tipo: String(data.tipo || data.tipoBoleta || 'EMITIDA').trim().toUpperCase(),
         fecha: normalizeDateISO(data.fecha),
-        nombreReceptor: String(data.nombreReceptor || data.receptor || '').trim(),
+        nombreReceptor: String(data.nombreReceptor || data.receptor || data.razonSocial || '').trim(),
         rutReceptor: String(data.rutReceptor || '').trim(),
         montoLiquido,
         montoCobrado,
@@ -403,12 +406,16 @@ function matchMovementsToHonorarios(movimientosToMatch = [], honorariosList = []
 
         for (const mov of movimientosRestantes) {
             const normMov = normalizeBankMovement(mov);
-            if (normMov.cargoAbono !== 'ABONO' || normMov.monto <= 0) continue;
+            if (!['ABONO', 'CARGO'].includes(normMov.cargoAbono) || normMov.monto <= 0) continue;
             const movMonto = normMov.monto;
             const movNormalizado = normalizeText(normMov.glosaBanco);
             const mencionaBhe = /\b(bhe|boleta|honorario|honorarios)\b/i.test(normMov.glosaBanco);
 
             const candidatas = boletasDisponibles.filter(bol => {
+                const esRecibida = bol.tipo === 'RECIBIDA';
+                const direccionOk = (normMov.cargoAbono === 'ABONO' && !esRecibida)
+                    || (normMov.cargoAbono === 'CARGO' && esRecibida);
+                if (!direccionOk) return false;
                 const yaCobrada = bol.saldoPendiente <= 0.01;
                 if (allowPartial && yaCobrada) return false;
                 const objetivoMonto = yaCobrada ? bol.montoLiquido : bol.saldoPendiente;

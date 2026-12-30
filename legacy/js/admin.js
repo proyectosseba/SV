@@ -3788,6 +3788,44 @@ window.actualizarCuadraturaPreviaCartola = function() {
     }
 };
 
+let activeConciliacionTab = 'pendientes';
+
+window.switchConciliacionTab = function(tabName) {
+    activeConciliacionTab = tabName === 'conciliados' ? 'conciliados' : 'pendientes';
+    document.querySelectorAll('[data-concil-tab]').forEach(btn => {
+        btn.classList.toggle('active', btn.dataset.concilTab === activeConciliacionTab);
+    });
+    const pendPanel = document.getElementById('concil-tab-pendientes');
+    const concPanel = document.getElementById('concil-tab-conciliados');
+    if (pendPanel) pendPanel.style.display = activeConciliacionTab === 'pendientes' ? 'block' : 'none';
+    if (concPanel) concPanel.style.display = activeConciliacionTab === 'conciliados' ? 'block' : 'none';
+};
+
+window.reevaluarMatchesCartola = async function() {
+    if (!globalConciliacionRut) return alert('Por favor carga un cliente primero.');
+    const btn = document.getElementById('btn-reevaluar-matches-cartola');
+    if (btn) { btn.disabled = true; btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Re-evaluando...'; }
+
+    try {
+        const response = await fetch(`${API_BASE_URL}/admin/movimientos-reevaluar`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', ...await adminAuthHeaders() },
+            body: JSON.stringify({ rutCliente: globalConciliacionRut })
+        });
+        const result = await response.json();
+        if (!response.ok || !result.success) {
+            alert(safeAdminError(result.error, 'No se pudieron re-evaluar los matches.', response.status));
+            return;
+        }
+        alert(result.message || 'Matches re-evaluados correctamente.');
+        await loadGlobalReconciliationData();
+    } catch (e) {
+        alert(safeAdminError(e, 'Error de conexión al re-evaluar matches.'));
+    } finally {
+        if (btn) { btn.disabled = false; btn.innerHTML = '<i class="fas fa-sync-alt"></i> Re-evaluar matches'; }
+    }
+};
+
 window.limpiarMovimientosPendientesCartola = async function() {
     if (!globalConciliacionRut) return alert('Por favor carga un cliente primero.');
     if (!confirm('¿Limpiar todos los movimientos bancarios SIN CONCILIAR y sus matches propuestos?\n\nLos movimientos ya conciliados y sus asientos contables NO se tocarán.')) return;
@@ -3814,28 +3852,102 @@ window.limpiarMovimientosPendientesCartola = async function() {
     }
 };
 
+function formatBankAmountCell(mov) {
+    const tipo = String(mov?.cargoAbono || '').trim().toUpperCase();
+    const rawMonto = Number(mov?.monto || 0);
+    const absMonto = Math.round(Math.abs(rawMonto));
+    const isAbono = tipo === 'ABONO' || (!tipo && rawMonto > 0);
+    const color = isAbono ? '#4ade80' : '#f87171';
+    const prefix = isAbono ? '+' : '-';
+    return `<span style="color: ${color}; font-weight: 600;">${prefix}$${absMonto.toLocaleString('es-CL')}</span>`;
+}
+
 async function loadGlobalReconciliationData() {
     const tbody = document.getElementById('global-table-reconciliation-body');
+    const tbodyConc = document.getElementById('global-table-reconciled-body');
     if (!tbody || !globalConciliacionRut) return;
 
     tbody.innerHTML = '<tr><td colspan="5" style="text-align:center; color: #888; padding: 20px;">Cargando movimientos...</td></tr>';
+    if (tbodyConc) tbodyConc.innerHTML = '<tr><td colspan="5" style="text-align:center; color: #888; padding: 20px;">Cargando conciliados...</td></tr>';
+
+    const periodoFiltro = document.getElementById('conciliacion-mes-filtro')?.value || '';
 
     try {
-        const response = await fetch(`${API_BASE_URL}/movimientos-cartola?rutCliente=${globalConciliacionRut}`);
+        const url = `${API_BASE_URL}/movimientos-cartola?rutCliente=${encodeURIComponent(globalConciliacionRut)}${periodoFiltro ? `&periodo=${encodeURIComponent(periodoFiltro)}` : ''}`;
+        const response = await fetch(url);
         const result = await response.json();
         
         if (result.success) {
-            const movimientos = result.movimientos || [];
+            const allMovimientos = result.movimientos || [];
+            const movimientos = periodoFiltro
+                ? allMovimientos.filter(m => String(m.fecha || '').startsWith(periodoFiltro))
+                : allMovimientos;
             const facturas = result.facturas || [];
+            const resumenBanco = result.resumenBanco || {};
 
-            const conciliadosCount = movimientos.filter(m => m.conciliado === true || String(m.conciliado) === 'true').length;
-            const pendientesCount = movimientos.length - conciliadosCount;
+            const conciliadosList = movimientos.filter(m => m.conciliado === true || String(m.conciliado) === 'true');
+            const sinConciliar = movimientos.filter(m => !(m.conciliado === true || String(m.conciliado) === 'true'))
+                .sort((a, b) => new Date(a.fecha) - new Date(b.fecha));
+
+            const elCtas = document.getElementById('tesoreria-kpi-cuentas');
             const elTotal = document.getElementById('tesoreria-kpi-total');
             const elConc = document.getElementById('tesoreria-kpi-conciliados');
             const elPend = document.getElementById('tesoreria-kpi-pendientes');
+            if (elCtas) elCtas.textContent = String(resumenBanco.cuentasBancariasCount || 1);
             if (elTotal) elTotal.textContent = String(movimientos.length);
-            if (elConc) elConc.textContent = String(conciliadosCount);
-            if (elPend) elPend.textContent = String(pendientesCount);
+            if (elConc) elConc.textContent = String(conciliadosList.length);
+            if (elPend) elPend.textContent = String(sinConciliar.length);
+
+            // Cuadro de Conciliación Bancaria (Cartola vs. Libro Mayor 1102)
+            const elSaldoCart = document.getElementById('tesoreria-saldo-cartola');
+            const elSaldoMay = document.getElementById('tesoreria-saldo-mayor');
+            const elDiffBanco = document.getElementById('tesoreria-diff-banco');
+            if (elSaldoCart) {
+                elSaldoCart.textContent = resumenBanco.saldoFinalCartola !== null && resumenBanco.saldoFinalCartola !== undefined
+                    ? `$${Number(resumenBanco.saldoFinalCartola).toLocaleString('es-CL')}${resumenBanco.cartolaCuadrada ? ' ✅' : ' ⚠️'}`
+                    : 'Sin informar';
+            }
+            if (elSaldoMay) {
+                elSaldoMay.textContent = `$${Number(resumenBanco.saldoMayorBanco || 0).toLocaleString('es-CL')}`;
+            }
+            if (elDiffBanco) {
+                if (resumenBanco.diferenciaBancoMayor === null || resumenBanco.diferenciaBancoMayor === undefined) {
+                    elDiffBanco.textContent = 'Ingresa saldo final en cartola';
+                    elDiffBanco.style.color = '#94a3b8';
+                } else {
+                    const diffVal = Number(resumenBanco.diferenciaBancoMayor);
+                    elDiffBanco.textContent = diffVal === 0 ? 'Cuadrado ($0)' : `$${diffVal.toLocaleString('es-CL')}`;
+                    elDiffBanco.style.color = diffVal === 0 ? '#4ade80' : '#fbbf24';
+                }
+            }
+
+            // Poblar tabla de Conciliados
+            if (tbodyConc) {
+                if (conciliadosList.length === 0) {
+                    tbodyConc.innerHTML = '<tr><td colspan="5" style="text-align:center; padding: 20px; color: #888;">No hay movimientos conciliados en este período.</td></tr>';
+                } else {
+                    tbodyConc.innerHTML = '';
+                    conciliadosList
+                        .sort((a, b) => new Date(b.fecha) - new Date(a.fecha))
+                        .forEach(mov => {
+                            const refLabel = mov.conciliadoCon
+                                || (mov.cuentaCodigo ? `${mov.cuentaCodigo} - ${mov.cuentaNombre || ''}` : '')
+                                || (mov.facturaConciliadaId ? `Factura ${mov.facturaConciliadaId}` : 'Conciliado');
+                            const asientoBadge = mov.asientoCodigo
+                                ? `<span class="badge" style="background: rgba(45,212,191,0.14); color: #2dd4bf; border: 1px solid rgba(45,212,191,0.35);">${escapeDocHtml(mov.asientoCodigo)}</span>`
+                                : (mov.asientoPagoId || mov.asientoId ? '<span class="badge" style="background: rgba(74,222,128,0.12); color: #4ade80;">Contabilizado</span>' : '<span style="color: #888;">-</span>');
+                            const tr = document.createElement('tr');
+                            tr.innerHTML = `
+                                <td style="color: #aaa;">${escapeDocHtml(mov.fecha || '-')}</td>
+                                <td style="color: white; font-weight: 500;">${escapeDocHtml(mov.glosaBanco || '-')}</td>
+                                <td style="text-align: right;">${formatBankAmountCell(mov)}</td>
+                                <td style="color: #cbd5e1; font-size: 12px;">${escapeDocHtml(refLabel)}</td>
+                                <td style="text-align: right;">${asientoBadge}</td>
+                            `;
+                            tbodyConc.appendChild(tr);
+                        });
+                }
+            }
             
             // Llenar la tabla de Facturas Pendientes
             const tbodyFacturas = document.getElementById('global-table-facturas-body');
@@ -3870,9 +3982,6 @@ async function loadGlobalReconciliationData() {
                 }
             }
 
-            // Filtrar solo los NO conciliados (Movimientos Bancarios)
-            const sinConciliar = movimientos.filter(m => !m.conciliado).sort((a,b) => new Date(a.fecha) - new Date(b.fecha));
-            
             if (sinConciliar.length === 0) {
                 tbody.innerHTML = '<tr><td colspan="5" style="text-align:center; padding: 20px; color: #888;">No hay movimientos bancarios pendientes de conciliar.</td></tr>';
                 return;
@@ -3891,7 +4000,7 @@ async function loadGlobalReconciliationData() {
                             ? ' · Vincular banco'
                             : (mov.posibleMatch.esPagoParcial ? ` · Abono parcial (saldo $${Number(mov.posibleMatch.saldoRestanteEstimado || 0).toLocaleString('es-CL')})` : '');
                         matchHtml = `<span class="badge" style="background: rgba(20, 184, 166, 0.14); color: #2dd4bf; border: 1px solid #2dd4bf;">
-                            🧾 Honorarios: ${folioLabel}${receptorLabel}${statusNote}
+                            🧾 Honorarios: ${escapeDocHtml(folioLabel)}${escapeDocHtml(receptorLabel)}${escapeDocHtml(statusNote)}
                         </span>`;
                         actionsHtml = `
                             <button class="btn btn-sm btn-success" title="Confirmar cruce con Honorarios" onclick="confirmMatchGlobal('${mov.id}', '${mov.posibleMatch.boletaId}', 'confirm', 'honorario')"><i class="fas fa-check"></i></button>
@@ -3901,7 +4010,7 @@ async function loadGlobalReconciliationData() {
                         const trabLabel = mov.posibleMatch.trabajadorNombre || 'Trabajador';
                         const perLabel = mov.posibleMatch.periodo ? ` (${mov.posibleMatch.periodo})` : '';
                         matchHtml = `<span class="badge" style="background: rgba(59, 130, 246, 0.14); color: #60a5fa; border: 1px solid #60a5fa;">
-                            👥 Remuneraciones: ${trabLabel}${perLabel}
+                            👥 Remuneraciones: ${escapeDocHtml(trabLabel)}${escapeDocHtml(perLabel)}
                         </span>`;
                         actionsHtml = `
                             <button class="btn btn-sm btn-success" title="Confirmar cruce con Remuneraciones" onclick="confirmMatchGlobal('${mov.id}', '${mov.posibleMatch.liquidacionId}', 'confirm', 'remuneracion')"><i class="fas fa-check"></i></button>
@@ -3909,7 +4018,7 @@ async function loadGlobalReconciliationData() {
                         `;
                     } else if (mov.posibleMatch.tipoMatch === 'f29' && mov.posibleMatch.f29Periodo) {
                         matchHtml = `<span class="badge" style="background: rgba(245, 158, 11, 0.14); color: #fbbf24; border: 1px solid #fbbf24;">
-                            🏛️ Impuestos F29: ${mov.posibleMatch.f29Periodo}
+                            🏛️ Impuestos F29: ${escapeDocHtml(mov.posibleMatch.f29Periodo)}
                         </span>`;
                         actionsHtml = `
                             <button class="btn btn-sm btn-success" title="Confirmar pago F29" onclick="confirmMatchGlobal('${mov.id}', '${mov.posibleMatch.f29Periodo}', 'confirm', 'f29')"><i class="fas fa-check"></i></button>
@@ -3917,16 +4026,16 @@ async function loadGlobalReconciliationData() {
                         `;
                     } else if (mov.posibleMatch.tipoMatch === 'regla' || mov.posibleMatch.cuentaId) {
                         const icon = mov.posibleMatch.confianza === 'alta' ? '🔥' : '🤔';
-                        const color = mov.posibleMatch.confianza === 'alta' ? '#8b5cf6' : '#c084fc'; // Purple tone for rules
+                        const color = mov.posibleMatch.confianza === 'alta' ? '#8b5cf6' : '#c084fc';
                         const ctaCodigo = mov.posibleMatch.cuentaCodigo || '';
                         const ctaNombre = mov.posibleMatch.cuentaNombre || '';
                         
                         matchHtml = `<span class="badge" style="background: rgba(139, 92, 246, 0.1); color: ${color}; border: 1px solid ${color};">
-                            ${icon} Regla IA: ${ctaCodigo} - ${ctaNombre}
+                            ${icon} Regla IA: ${escapeDocHtml(ctaCodigo)} - ${escapeDocHtml(ctaNombre)}
                         </span>`;
                         
                         actionsHtml = `
-                            <button class="btn btn-sm btn-success" title="Confirmar" onclick="confirmMatchGlobal('${mov.id}', '${mov.posibleMatch.cuentaId}', 'confirm', 'regla', '${ctaNombre}')"><i class="fas fa-check"></i></button>
+                            <button class="btn btn-sm btn-success" title="Confirmar" onclick="confirmMatchGlobal('${mov.id}', '${mov.posibleMatch.cuentaId}', 'confirm', 'regla', '${escapeDocHtml(ctaNombre)}')"><i class="fas fa-check"></i></button>
                             <button class="btn btn-sm btn-danger" title="Rechazar" onclick="confirmMatchGlobal('${mov.id}', '${mov.posibleMatch.cuentaId}', 'reject', 'regla')"><i class="fas fa-times"></i></button>
                         `;
                     } else if (mov.posibleMatch.facturaId || mov.posibleMatch.tipoMatch === 'factura') {
@@ -3939,7 +4048,7 @@ async function loadGlobalReconciliationData() {
                                 ? ` · Abono Parcial (saldo $${Number(mov.posibleMatch.saldoRestanteEstimado || 0).toLocaleString('es-CL')})`
                                 : '';
                             matchHtml = `<span class="badge" style="background: rgba(255,255,255,0.05); color: ${color}; border: 1px solid ${color};">
-                                ${icon} Match IA: ${factura.tipo || factura.TIPO || 'Fac'} N°${facFolio}${partialNote}
+                                ${icon} Match IA: ${escapeDocHtml(factura.tipo || factura.TIPO || 'Fac')} N°${escapeDocHtml(String(facFolio))}${escapeDocHtml(partialNote)}
                             </span>`;
                             
                             actionsHtml = `
@@ -3951,23 +4060,13 @@ async function loadGlobalReconciliationData() {
                 }
                 
                 if (actionsHtml === '-') {
-                    // Manual classification for unmatched movements
-                    const montoVal = Number(mov.monto || 0);
-                    const esIngreso = montoVal > 0;
-                    
                     let opcionesHtml = '<option value="">Seleccione cuenta...</option>';
                     if (window.maestroCuentas && window.maestroCuentas.length > 0) {
-                        window.maestroCuentas.filter(c => c.activa).forEach(c => {
-                            // Filtro básico inteligente:
-                            // Si es abono (monto > 0) -> sugerir Ingreso, Activo o Pasivo
-                            // Si es cargo (monto < 0) -> sugerir Gasto, Activo o Pasivo
-                            let sugerido = false;
-                            if (esIngreso && (c.tipo === 'Ingreso' || c.tipo === 'Activo' || c.tipo === 'Pasivo')) sugerido = true;
-                            if (!esIngreso && (c.tipo === 'Gasto' || c.tipo === 'Activo' || c.tipo === 'Pasivo')) sugerido = true;
-                            
-                            // Permitir todas las cuentas igual, pero podríamos darles un hint o separarlas
-                            opcionesHtml += `<option value="${c.id}" data-nombre="${c.nombre}">${c.codigo} - ${c.nombre} (${c.tipo})</option>`;
-                        });
+                        window.maestroCuentas
+                            .filter(c => c.activa !== false && c.imputable !== false && String(c.codigo) !== '1102')
+                            .forEach(c => {
+                                opcionesHtml += `<option value="${escapeDocHtml(c.id)}" data-nombre="${escapeDocHtml(c.nombre)}">${escapeDocHtml(c.codigo)} - ${escapeDocHtml(c.nombre)} (${escapeDocHtml(c.tipo)})</option>`;
+                            });
                     } else {
                         opcionesHtml += `<option value="">(No hay cuentas - configure el Plan)</option>`;
                     }
@@ -3984,9 +4083,9 @@ async function loadGlobalReconciliationData() {
 
                 const tr = document.createElement('tr');
                 tr.innerHTML = `
-                    <td style="color: #aaa;">${mov.fecha || '-'}</td>
-                    <td style="color: white; font-weight: 500;">${mov.glosaBanco || '-'}</td>
-                    <td style="color: white; text-align: right; font-weight: 600;">$${Number(mov.monto).toLocaleString('es-CL')}</td>
+                    <td style="color: #aaa;">${escapeDocHtml(mov.fecha || '-')}</td>
+                    <td style="color: white; font-weight: 500;">${escapeDocHtml(mov.glosaBanco || '-')}</td>
+                    <td style="text-align: right;">${formatBankAmountCell(mov)}</td>
                     <td>${matchHtml}</td>
                     <td style="text-align: right;">${actionsHtml}</td>
                 `;
@@ -4031,12 +4130,12 @@ async function confirmMatchGlobal(movimientoId, targetId, action, tipoMatch = 'f
 
         const response = await fetch(endpoint, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: { 'Content-Type': 'application/json', ...await adminAuthHeaders() },
             body: JSON.stringify(payload)
         });
         const result = await response.json();
         
-        if (result.success) {
+        if (response.ok && result.success) {
             alert(action === 'confirm' ? (result.message || '¡Match confirmado y conciliado!') : 'Sugerencia rechazada.');
             await loadGlobalReconciliationData();
         } else {
@@ -4063,13 +4162,13 @@ async function manualConciliateGlobal(movimientoId) {
     try {
         const response = await fetch(`${API_BASE_URL}/manual-reconciliation`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: { 'Content-Type': 'application/json', ...await adminAuthHeaders() },
             body: JSON.stringify({ rutEmpresa: globalConciliacionRut, movimientoId, categoria: cuentaNombre, cuentaId, cuentaNombre })
         });
         const result = await response.json();
         
-        if (result.success) {
-            alert('¡Movimiento clasificado y conciliado exitosamente!');
+        if (response.ok && result.success) {
+            alert(result.message || '¡Movimiento clasificado y conciliado exitosamente!');
             await loadGlobalReconciliationData();
         } else {
             alert(safeAdminError(result.error, 'No se pudo clasificar el movimiento.', response.status));

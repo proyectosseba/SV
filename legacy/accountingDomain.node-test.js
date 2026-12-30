@@ -295,6 +295,17 @@ test('genera asientos automáticos cuadrados al conciliar Honorarios, Remuneraci
     assert.equal(hon.value.totalHaber, 1695000);
     assert.deepEqual(hon.value.movimientos.map(m => m.cuenta.codigo), ['1102', '1106']);
 
+    const honRec = accounting.buildHonorarioPaymentAsiento({
+        ...extCtx,
+        movimiento: { id: 'm-hon-rec', monto: -420000, cargoAbono: 'CARGO', fecha: '2026-12-18' },
+        boleta: { id: 'bhe-99', folio: 99, tipo: 'RECIBIDA', nombreReceptor: 'Consultora Sur' }
+    });
+    assert.equal(honRec.success, true);
+    assert.equal(honRec.value.tipoComprobante, 'EGRESO');
+    assert.equal(honRec.value.totalDebe, 420000);
+    assert.equal(honRec.value.totalHaber, 420000);
+    assert.deepEqual(honRec.value.movimientos.map(m => m.cuenta.codigo), ['2106', '1102']);
+
     const rem = accounting.buildRemuneracionPaymentAsiento({
         ...extCtx,
         movimiento: { id: 'm-rem', monto: -950000, cargoAbono: 'CARGO', fecha: '2026-12-30' },

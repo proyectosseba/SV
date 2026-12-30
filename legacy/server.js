@@ -4805,40 +4805,8 @@ ${JSON.stringify(cuentasActivas)}`;
             matches = matches.concat(aiMatches);
         }
 
-        // 7. Guardar posibles matches
-        if (matches.length > 0) {
-            const updateBatch = db.batch();
-            matches.forEach(m => {
-                if (m.movimientoId) {
-                    const ref = movsRef.doc(m.movimientoId);
-                    if (m.tipoMatch === 'factura' && m.facturaId) {
-                        updateBatch.update(ref, { 
-                            posibleMatch: { 
-                                tipoMatch: 'factura', 
-                                facturaId: m.facturaId, 
-                                confianza: m.confianza,
-                                origen: m.origen,
-                                esPagoParcial: Boolean(m.esPagoParcial),
-                                saldoRestanteEstimado: Number(m.saldoRestanteEstimado) || 0,
-                                revisionManualSugerida: m.revisionManualSugerida || false
-                            } 
-                        });
-                    } else if (m.tipoMatch === 'regla' && m.cuentaId) {
-                        updateBatch.update(ref, { 
-                            posibleMatch: { 
-                                tipoMatch: 'regla', 
-                                cuentaId: m.cuentaId, 
-                                cuentaCodigo: m.cuentaCodigo, 
-                                cuentaNombre: m.cuentaNombre, 
-                                confianza: m.confianza,
-                                origen: m.origen 
-                            } 
-                        });
-                    }
-                }
-            });
-            await updateBatch.commit();
-        }
+        // 7. Guardar posibles matches (todos los módulos: Facturas, Honorarios, Remuneraciones, F29 y Reglas IA)
+        await persistProposedMatches(movsRef, matches);
 
         // 8. Lanzar recalculate resumen (Trigger simulación)
         await recalcularResumen(db, targetClientId);
@@ -4857,6 +4825,73 @@ ${JSON.stringify(cuentasActivas)}`;
         res.status(e.status || 500).json({ success: false, error: e.message, details: e.details || {} });
     }
 });
+
+async function persistProposedMatches(movsRef, matches = []) {
+    if (!Array.isArray(matches) || matches.length === 0) return;
+    const validUpdates = [];
+    for (const m of matches) {
+        if (!m || !m.movimientoId) continue;
+        let payload = null;
+        if (m.tipoMatch === 'factura' && m.facturaId) {
+            payload = {
+                tipoMatch: 'factura',
+                facturaId: m.facturaId,
+                confianza: m.confianza || 'media',
+                origen: m.origen || 'Motor RCV',
+                esPagoParcial: Boolean(m.esPagoParcial),
+                saldoRestanteEstimado: Number(m.saldoRestanteEstimado) || 0,
+                revisionManualSugerida: Boolean(m.revisionManualSugerida)
+            };
+        } else if (m.tipoMatch === 'honorario' && m.boletaId) {
+            payload = {
+                tipoMatch: 'honorario',
+                boletaId: m.boletaId,
+                folio: m.folio || '',
+                receptor: m.receptor || '',
+                montoLiquido: Number(m.montoLiquido) || 0,
+                saldoPendiente: Number(m.saldoPendiente) || 0,
+                yaCobrada: Boolean(m.yaCobrada),
+                esPagoParcial: Boolean(m.esPagoParcial),
+                saldoRestanteEstimado: Number(m.saldoRestanteEstimado) || 0,
+                confianza: m.confianza || 'alta',
+                origen: m.origen || 'Motor Honorarios'
+            };
+        } else if (m.tipoMatch === 'remuneracion' && m.liquidacionId) {
+            payload = {
+                tipoMatch: 'remuneracion',
+                liquidacionId: m.liquidacionId,
+                trabajadorNombre: m.trabajadorNombre || '',
+                periodo: m.periodo || '',
+                confianza: m.confianza || 'alta',
+                origen: m.origen || 'Motor Remuneraciones'
+            };
+        } else if (m.tipoMatch === 'f29' && m.f29Periodo) {
+            payload = {
+                tipoMatch: 'f29',
+                f29Periodo: m.f29Periodo,
+                confianza: m.confianza || 'alta',
+                origen: m.origen || 'Motor Impuestos F29'
+            };
+        } else if (m.tipoMatch === 'regla' && m.cuentaId) {
+            payload = {
+                tipoMatch: 'regla',
+                cuentaId: m.cuentaId,
+                cuentaCodigo: m.cuentaCodigo || '',
+                cuentaNombre: m.cuentaNombre || '',
+                confianza: m.confianza || 'sugerencia_ia',
+                origen: m.origen || 'Clasificación IA'
+            };
+        }
+        if (payload) {
+            validUpdates.push({ ref: movsRef.doc(m.movimientoId), payload });
+        }
+    }
+    for (let i = 0; i < validUpdates.length; i += 450) {
+        const updateBatch = db.batch();
+        validUpdates.slice(i, i + 450).forEach(u => updateBatch.update(u.ref, { posibleMatch: u.payload }));
+        await updateBatch.commit();
+    }
+}
 
 // POST /api/confirm-reconciliation
 app.post('/api/confirm-reconciliation', httpSecurity.requireAdmin, async (req, res) => {
@@ -4883,11 +4918,17 @@ app.post('/api/confirm-reconciliation', httpSecurity.requireAdmin, async (req, r
             const movDoc = await movRef.get();
             if (!movDoc.exists) return res.status(404).json({ error: 'Movimiento no encontrado.' });
             const movData = { id: movimientoId, ...movDoc.data() };
+            if (movData.conciliado === true || String(movData.conciliado) === 'true') {
+                return res.status(409).json({
+                    success: false,
+                    code: 'MOVIMIENTO_YA_CONCILIADO',
+                    error: 'Este movimiento bancario ya se encuentra conciliado.'
+                });
+            }
             const periodoMov = accounting.periodoFromDate(movData.fecha);
             await assertClientPeriodOpen(targetClientId, periodoMov);
 
             const activeAccounts = await accounting.loadAccounts(db);
-            const corrNum = await allocateAsientoCorrelativo(targetClientId, movData.fecha);
 
             if (resolvedTipo === 'honorario') {
                 const boletaRef = db.collection(`clientes/${targetClientId}/honorarios`).doc(boletaId);
@@ -4896,30 +4937,36 @@ app.post('/api/confirm-reconciliation', httpSecurity.requireAdmin, async (req, r
                 const bolData = { id: boletaSnap.id, ...boletaSnap.data() };
                 if (bolData.periodo) await assertClientPeriodOpen(targetClientId, bolData.periodo);
 
-                const asientoResult = accounting.buildHonorarioPaymentAsiento({
+                const asientoCheck = accounting.buildHonorarioPaymentAsiento({
                     clienteId: targetClientId,
                     cliente: targetClientData,
                     movimiento: movData,
                     boleta: bolData,
                     accounts: activeAccounts,
-                    periodo: periodoMov,
-                    numeroCorrelativo: corrNum
+                    periodo: periodoMov
                 });
-                if (!asientoResult.success) return res.status(422).json({ error: asientoResult.error, details: asientoResult.details || {} });
-                const asientoRefResult = accounting.addAsientoToBatch(db, batch, targetClientId, asientoResult, { numeroCorrelativo: corrNum });
-                if (!asientoRefResult.success) return res.status(422).json({ error: asientoRefResult.error });
+                if (!asientoCheck.success) return res.status(422).json({ error: asientoCheck.error, details: asientoCheck.details || {} });
 
                 const saldoPend = Number(bolData.saldoPendiente) || 0;
                 const montoMov = Math.abs(Number(movData.monto) || 0);
-
+                let applied = null;
                 if (saldoPend > 0.01) {
-                    const applied = honorariosDomain.applyBankAbonoToBoleta(bolData, {
+                    applied = honorariosDomain.applyBankAbonoToBoleta(bolData, {
                         monto: montoMov,
                         movimientoId,
                         fecha: movData.fecha || new Date().toISOString().slice(0, 10),
                         glosa: movData.glosaBanco || ''
                     });
                     if (!applied.success) return res.status(422).json({ success: false, error: applied.error });
+                }
+
+                // Asignar correlativo solo después de superar todas las validaciones (cero saltos de folio)
+                const corrNum = await allocateAsientoCorrelativo(targetClientId, movData.fecha);
+                const corrCode = accounting.formatAsientoCorrelativo(corrNum, movData.fecha);
+                const asientoRefResult = accounting.addAsientoToBatch(db, batch, targetClientId, asientoCheck, { numeroCorrelativo: corrNum });
+                if (!asientoRefResult.success) return res.status(422).json({ error: asientoRefResult.error });
+
+                if (applied) {
                     batch.set(boletaRef, {
                         montoCobrado: applied.value.montoCobrado,
                         saldoPendiente: applied.value.saldoPendiente,
@@ -4929,7 +4976,7 @@ app.post('/api/confirm-reconciliation', httpSecurity.requireAdmin, async (req, r
                         asientoPagoId: asientoRefResult.value,
                         actualizadoEn: new Date().toISOString()
                     }, { merge: true });
-                    customMessage = `Abono aplicado a BHE N°${bolData.folio || boletaId} y contabilizado en Asiento ${asientoResult.value.codigoCorrelativo || '#' + corrNum}.`;
+                    customMessage = `Abono aplicado a BHE N°${bolData.folio || boletaId} y contabilizado en Asiento ${corrCode || '#' + corrNum}.`;
                 } else {
                     batch.set(boletaRef, {
                         conciliadoBanco: true,
@@ -4944,7 +4991,7 @@ app.post('/api/confirm-reconciliation', httpSecurity.requireAdmin, async (req, r
                         }),
                         actualizadoEn: new Date().toISOString()
                     }, { merge: true });
-                    customMessage = `BHE N°${bolData.folio || boletaId} vinculada al banco y contabilizada en Asiento ${asientoResult.value.codigoCorrelativo || '#' + corrNum}.`;
+                    customMessage = `BHE N°${bolData.folio || boletaId} vinculada al banco y contabilizada en Asiento ${corrCode || '#' + corrNum}.`;
                 }
 
                 batch.update(movRef, {
@@ -4953,7 +5000,8 @@ app.post('/api/confirm-reconciliation', httpSecurity.requireAdmin, async (req, r
                     matchHonorarios: true,
                     tipoConciliacion: 'honorario',
                     asientoPagoId: asientoRefResult.value,
-                    conciliadoCon: `BHE N°${bolData.folio || boletaId} - ${bolData.nombreReceptor || ''}`.trim(),
+                    asientoCodigo: corrCode,
+                    conciliadoCon: `BHE N°${bolData.folio || boletaId} - ${bolData.nombreReceptor || bolData.razonSocial || ''}`.trim(),
                     actualizadoEn: new Date().toISOString()
                 });
             } else if (resolvedTipo === 'remuneracion') {
@@ -4963,17 +5011,19 @@ app.post('/api/confirm-reconciliation', httpSecurity.requireAdmin, async (req, r
                 const liqData = { id: liqSnap.id, ...(liqSnap.data() || {}) };
                 if (liqData.periodo) await assertClientPeriodOpen(targetClientId, liqData.periodo);
 
-                const asientoResult = accounting.buildRemuneracionPaymentAsiento({
+                const asientoCheck = accounting.buildRemuneracionPaymentAsiento({
                     clienteId: targetClientId,
                     cliente: targetClientData,
                     movimiento: movData,
                     liquidacion: liqData,
                     accounts: activeAccounts,
-                    periodo: periodoMov,
-                    numeroCorrelativo: corrNum
+                    periodo: periodoMov
                 });
-                if (!asientoResult.success) return res.status(422).json({ error: asientoResult.error, details: asientoResult.details || {} });
-                const asientoRefResult = accounting.addAsientoToBatch(db, batch, targetClientId, asientoResult, { numeroCorrelativo: corrNum });
+                if (!asientoCheck.success) return res.status(422).json({ error: asientoCheck.error, details: asientoCheck.details || {} });
+
+                const corrNum = await allocateAsientoCorrelativo(targetClientId, movData.fecha);
+                const corrCode = accounting.formatAsientoCorrelativo(corrNum, movData.fecha);
+                const asientoRefResult = accounting.addAsientoToBatch(db, batch, targetClientId, asientoCheck, { numeroCorrelativo: corrNum });
                 if (!asientoRefResult.success) return res.status(422).json({ error: asientoRefResult.error });
 
                 batch.set(liqRef, {
@@ -4988,26 +5038,29 @@ app.post('/api/confirm-reconciliation', httpSecurity.requireAdmin, async (req, r
                     liquidacionId,
                     tipoConciliacion: 'remuneracion',
                     asientoPagoId: asientoRefResult.value,
+                    asientoCodigo: corrCode,
                     conciliadoCon: `Liquidación ${liqData.trabajadorNombre || ''} (${liqData.periodo || ''})`.trim(),
                     actualizadoEn: new Date().toISOString()
                 });
-                customMessage = `Pago de remuneración conciliado y contabilizado en Asiento ${asientoResult.value.codigoCorrelativo || '#' + corrNum}.`;
+                customMessage = `Pago de remuneración conciliado y contabilizado en Asiento ${corrCode || '#' + corrNum}.`;
             } else if (resolvedTipo === 'f29') {
                 const f29Ref = db.collection(`clientes/${targetClientId}/impuestos`).doc(f29Periodo);
                 const f29Snap = await f29Ref.get();
                 if (!f29Snap.exists) return res.status(404).json({ error: 'Declaración F29 no encontrada.' });
 
-                const asientoResult = accounting.buildF29PaymentAsiento({
+                const asientoCheck = accounting.buildF29PaymentAsiento({
                     clienteId: targetClientId,
                     cliente: targetClientData,
                     movimiento: movData,
                     f29Periodo,
                     accounts: activeAccounts,
-                    periodo: periodoMov,
-                    numeroCorrelativo: corrNum
+                    periodo: periodoMov
                 });
-                if (!asientoResult.success) return res.status(422).json({ error: asientoResult.error, details: asientoResult.details || {} });
-                const asientoRefResult = accounting.addAsientoToBatch(db, batch, targetClientId, asientoResult, { numeroCorrelativo: corrNum });
+                if (!asientoCheck.success) return res.status(422).json({ error: asientoCheck.error, details: asientoCheck.details || {} });
+
+                const corrNum = await allocateAsientoCorrelativo(targetClientId, movData.fecha);
+                const corrCode = accounting.formatAsientoCorrelativo(corrNum, movData.fecha);
+                const asientoRefResult = accounting.addAsientoToBatch(db, batch, targetClientId, asientoCheck, { numeroCorrelativo: corrNum });
                 if (!asientoRefResult.success) return res.status(422).json({ error: asientoRefResult.error });
 
                 batch.set(f29Ref, {
@@ -5023,10 +5076,11 @@ app.post('/api/confirm-reconciliation', httpSecurity.requireAdmin, async (req, r
                     f29Periodo,
                     tipoConciliacion: 'f29',
                     asientoPagoId: asientoRefResult.value,
+                    asientoCodigo: corrCode,
                     conciliadoCon: `F29 ${f29Periodo}`,
                     actualizadoEn: new Date().toISOString()
                 });
-                customMessage = `Pago de F29 (${f29Periodo}) conciliado y contabilizado en Asiento ${asientoResult.value.codigoCorrelativo || '#' + corrNum}.`;
+                customMessage = `Pago de F29 (${f29Periodo}) conciliado y contabilizado en Asiento ${corrCode || '#' + corrNum}.`;
             } else {
                 const factRef = db.collection(`clientes/${targetClientId}/facturas`).doc(facturaId);
                 const factDoc = await factRef.get();
@@ -5046,22 +5100,30 @@ app.post('/api/confirm-reconciliation', httpSecurity.requireAdmin, async (req, r
                     cliente: targetClientData,
                     movimiento: movData,
                     factura: factData,
+                    accounts: activeAccounts,
                     periodo: periodoMov
                 });
                 if (!asientoResult.success) {
                     return res.status(422).json({ error: asientoResult.error, details: asientoResult.details || {} });
                 }
 
+                const corrNum = await allocateAsientoCorrelativo(targetClientId, movData.fecha);
+                const corrCode = accounting.formatAsientoCorrelativo(corrNum, movData.fecha);
                 const asientoRefResult = accounting.addAsientoToBatch(db, batch, targetClientId, asientoResult, { numeroCorrelativo: corrNum });
                 if (!asientoRefResult.success) {
                     return res.status(422).json({ error: asientoRefResult.error, details: asientoRefResult.details || {} });
                 }
 
+                const facFolio = factData.FOLIO || factData.folio || facturaId;
                 batch.update(movRef, {
                     conciliado: true,
                     facturaConciliadaId: facturaId,
+                    tipoConciliacion: 'factura',
                     asientoPagoId: asientoRefResult.value,
-                    esPagoParcial: pagoAplicado.esPagoParcial
+                    asientoCodigo: corrCode,
+                    conciliadoCon: `Factura N°${facFolio}`,
+                    esPagoParcial: pagoAplicado.esPagoParcial,
+                    actualizadoEn: new Date().toISOString()
                 });
                 
                 batch.update(factRef, {
@@ -5118,8 +5180,16 @@ app.post('/api/manual-reconciliation', httpSecurity.requireAdmin, async (req, re
         const movRef = db.collection(`clientes/${targetClientId}/movimientos`).doc(movimientoId);
         const movDoc = await movRef.get();
         if (!movDoc.exists) return res.status(404).json({ error: 'Movimiento no encontrado.' });
+        const movData = movDoc.data() || {};
+        if (movData.conciliado === true || String(movData.conciliado) === 'true') {
+            return res.status(409).json({
+                success: false,
+                code: 'MOVIMIENTO_YA_CONCILIADO',
+                error: 'Este movimiento bancario ya se encuentra conciliado.'
+            });
+        }
 
-        const periodoMov = accounting.periodoFromDate(movDoc.data().fecha);
+        const periodoMov = accounting.periodoFromDate(movData.fecha);
         await assertClientPeriodOpen(targetClientId, periodoMov);
 
         let cuenta = null;
@@ -5127,18 +5197,38 @@ app.post('/api/manual-reconciliation', httpSecurity.requireAdmin, async (req, re
             const cuentaDoc = await db.collection('maestroCuentas').doc(cuentaId).get();
             if (cuentaDoc.exists) cuenta = { id: cuentaDoc.id, ...cuentaDoc.data() };
         }
+        if (!cuenta || cuenta.activa === false) {
+            return res.status(422).json({ success: false, error: 'Debes seleccionar una cuenta contable activa del Plan de Cuentas.' });
+        }
+        if (cuenta.imputable === false) {
+            return res.status(422).json({
+                success: false,
+                code: 'CUENTA_NO_IMPUTABLE',
+                error: `La cuenta ${cuenta.codigo} (${cuenta.nombre}) es una cuenta padre no imputable. Selecciona una subcuenta de movimiento.`
+            });
+        }
+        if (String(cuenta.codigo || '').trim() === '1102') {
+            return res.status(422).json({
+                success: false,
+                code: 'CUENTA_BANCO_CONTRAPARTIDA',
+                error: 'No puedes imputar la cuenta 1102 Banco contra sí misma. Para traspasos entre bancos usa una subcuenta específica o un Asiento Manual.'
+            });
+        }
 
+        const activeAccounts = await accounting.loadAccounts(db);
         const asientoResult = accounting.buildManualBankAsiento({
             clienteId: targetClientId,
             cliente: targetClientData,
-            movimiento: { id: movimientoId, ...movDoc.data(), cuentaId, cuentaNombre },
-            cuenta
+            movimiento: { id: movimientoId, ...movData, cuentaId, cuentaNombre: cuenta.nombre || cuentaNombre },
+            cuenta,
+            accounts: activeAccounts
         });
         if (!asientoResult.success) {
             return res.status(422).json({ error: asientoResult.error, details: asientoResult.details || {} });
         }
 
-        const corrNum = await allocateAsientoCorrelativo(targetClientId, movDoc.data().fecha);
+        const corrNum = await allocateAsientoCorrelativo(targetClientId, movData.fecha);
+        const corrCode = accounting.formatAsientoCorrelativo(corrNum, movData.fecha);
         const batch = db.batch();
         const asientoRefResult = accounting.addAsientoToBatch(db, batch, targetClientId, asientoResult, { numeroCorrelativo: corrNum });
         if (!asientoRefResult.success) {
@@ -5148,19 +5238,29 @@ app.post('/api/manual-reconciliation', httpSecurity.requireAdmin, async (req, re
         batch.update(movRef, { 
             conciliado: true,
             origenConciliacion: 'manual',
-            categoria: categoria || null,
-            cuentaId: cuentaId || null,
-            cuentaNombre: cuentaNombre || null,
-            cuentaCodigo: cuenta ? cuenta.codigo : null,
-            cuentaTipo: cuenta ? cuenta.tipo : null,
-            asientoId: asientoRefResult.value
+            tipoConciliacion: 'manual',
+            categoria: categoria || cuenta.nombre || null,
+            cuentaId: cuenta.id,
+            cuentaNombre: cuenta.nombre || cuentaNombre || null,
+            cuentaCodigo: cuenta.codigo || null,
+            cuentaTipo: cuenta.tipo || null,
+            conciliadoCon: `${cuenta.codigo} - ${cuenta.nombre}`,
+            asientoId: asientoRefResult.value,
+            asientoPagoId: asientoRefResult.value,
+            asientoCodigo: corrCode,
+            actualizadoEn: new Date().toISOString()
         });
         await batch.commit();
 
         // Lanzar recalculate resumen
         await recalcularResumen(db, targetClientId);
 
-        res.json({ success: true });
+        res.json({
+            success: true,
+            asientoId: asientoRefResult.value,
+            asientoCodigo: corrCode,
+            message: `Movimiento clasificado en ${cuenta.codigo} - ${cuenta.nombre} y contabilizado en Asiento ${corrCode || '#' + corrNum}.`
+        });
     } catch(e) {
         console.error('Error en conciliación manual:', errorSanitizer.sanitizeForLog(e));
         res.status(e.status || 500).json({ success: false, error: e.message, details: e.details || {} });
@@ -5183,20 +5283,142 @@ app.get('/api/movimientos-cartola', async (req, res) => {
             targetClientId = client.id;
         }
 
-        const movsRef = db.collection(`clientes/${targetClientId}/movimientos`);
-        const snapshot = await movsRef.get();
+        const periodoFiltro = String(req.query.periodo || '').trim();
+        const [snapshot, facturasSnap, cartolasSnap, asientosSnap] = await Promise.all([
+            db.collection(`clientes/${targetClientId}/movimientos`).get(),
+            db.collection(`clientes/${targetClientId}/facturas`).get(),
+            db.collection(`clientes/${targetClientId}/cartolas`).get(),
+            db.collection(`clientes/${targetClientId}/asientosContables`).get()
+        ]);
+
         const movimientos = [];
-        snapshot.forEach(doc => movimientos.push({ id: doc.id, ...doc.data() }));
+        const cuentasSet = new Set();
+        snapshot.forEach(doc => {
+            const data = doc.data() || {};
+            if (data.cuentaBancaria) cuentasSet.add(String(data.cuentaBancaria).trim().toLowerCase());
+            movimientos.push({ id: doc.id, ...data });
+        });
         
-        // Fetch facturas to populate match data easily
-        const facturasSnap = await db.collection(`clientes/${targetClientId}/facturas`).get();
         const facturas = [];
         facturasSnap.forEach(doc => facturas.push({ id: doc.id, ...doc.data() }));
 
-        res.json({ success: true, movimientos, facturas });
+        const cartolas = [];
+        cartolasSnap.forEach(doc => {
+            const c = doc.data() || {};
+            if (c.cuentaBancaria) cuentasSet.add(String(c.cuentaBancaria).trim().toLowerCase());
+            cartolas.push({ id: doc.id, ...c });
+        });
+        const cartolasFiltradas = periodoFiltro
+            ? cartolas.filter(c => String(c.periodo || '') === periodoFiltro)
+            : cartolas;
+        cartolasFiltradas.sort((a, b) => String(b.creadoEn || '').localeCompare(String(a.creadoEn || '')));
+        const ultimaCartola = cartolasFiltradas.find(c => c.saldoFinal !== null && c.saldoFinal !== undefined) || null;
+
+        const asientosList = [];
+        asientosSnap.forEach(doc => asientosList.push({ id: doc.id, ...doc.data() }));
+        const mayorBanco = accounting.buildLibroMayor(asientosList, {
+            periodo: periodoFiltro || undefined,
+            cuentaCodigo: '1102'
+        });
+        const cuentaBancoMayor = (mayorBanco.cuentas || []).find(c => String(c.codigo) === '1102') || null;
+        const saldoMayorBanco = cuentaBancoMayor ? accounting.roundClp(cuentaBancoMayor.saldoFinal) : 0;
+        const saldoFinalCartola = ultimaCartola ? accounting.roundClp(ultimaCartola.saldoFinal) : null;
+        const diferenciaBancoMayor = saldoFinalCartola !== null
+            ? accounting.roundClp(saldoFinalCartola - saldoMayorBanco)
+            : null;
+
+        res.json({
+            success: true,
+            movimientos,
+            facturas,
+            resumenBanco: {
+                cuentasBancariasCount: Math.max(1, cuentasSet.size),
+                saldoFinalCartola,
+                cartolaPeriodo: ultimaCartola ? (ultimaCartola.periodo || null) : null,
+                cartolaCuadrada: ultimaCartola ? Boolean(ultimaCartola.cuadrada) : false,
+                saldoMayorBanco,
+                diferenciaBancoMayor
+            }
+        });
     } catch (e) {
         console.error('Error en /api/movimientos-cartola:', errorSanitizer.sanitizeForLog(e));
         res.status(500).json({ success: false, error: 'No se pudieron consultar los movimientos de cartola.' });
+    }
+});
+
+// POST /api/admin/movimientos-reevaluar — re-ejecuta el motor multi-módulo sobre los movimientos pendientes
+app.post('/api/admin/movimientos-reevaluar', httpSecurity.requireAdmin, async (req, res) => {
+    try {
+        if (!db) return res.status(503).json({ success: false, error: 'Firestore no está disponible.' });
+        const rutCliente = req.body?.rutCliente || req.query.rutCliente;
+        if (!rutCliente) return res.status(400).json({ success: false, error: 'Falta rutCliente.' });
+
+        const client = await findClientByIdentifier(rutCliente);
+        if (!client) return res.status(404).json({ success: false, error: 'Cliente no encontrado.' });
+        const targetClientId = client.id;
+
+        const movsRef = db.collection(`clientes/${targetClientId}/movimientos`);
+        const [movsSnap, facturasSnap, honorariosSnap, liquidacionesSnap, impuestosSnap] = await Promise.all([
+            movsRef.get(),
+            db.collection(`clientes/${targetClientId}/facturas`).get(),
+            db.collection(`clientes/${targetClientId}/honorarios`).get(),
+            db.collection(`clientes/${targetClientId}/liquidaciones`).get(),
+            db.collection(`clientes/${targetClientId}/impuestos`).get()
+        ]);
+
+        const movimientosToMatch = [];
+        movsSnap.forEach(doc => {
+            const data = doc.data() || {};
+            const isConciliado = data.conciliado === true || String(data.conciliado) === 'true';
+            if (!isConciliado) movimientosToMatch.push({ id: doc.id, ...data });
+        });
+
+        if (movimientosToMatch.length === 0) {
+            return res.json({ success: true, evaluados: 0, matchesEncontrados: 0, message: 'No hay movimientos pendientes por re-evaluar.' });
+        }
+
+        const facturasPendientes = [];
+        facturasSnap.forEach(doc => {
+            const data = doc.data() || {};
+            if (data.ESTADO !== 'CONCILIADO' && data.estado !== 'CONCILIADO') {
+                facturasPendientes.push(reconciliationEngine.normalizePendingInvoice(doc.id, data));
+            }
+        });
+        const honorariosList = [];
+        honorariosSnap.forEach(doc => honorariosList.push({ id: doc.id, ...doc.data() }));
+        const liquidacionesList = [];
+        liquidacionesSnap.forEach(doc => liquidacionesList.push({ id: doc.id, ...doc.data() }));
+        const impuestosList = [];
+        impuestosSnap.forEach(doc => impuestosList.push({ id: doc.id, ...doc.data() }));
+
+        const invRes = reconciliationEngine.matchMovementsToInvoices(movimientosToMatch, facturasPendientes);
+        const honRes = reconciliationEngine.matchMovementsToHonorarios(invRes.movimientosRestantes, honorariosList);
+        const liqRes = reconciliationEngine.matchMovementsToLiquidaciones(honRes.movimientosRestantes, liquidacionesList);
+        const f29Res = reconciliationEngine.matchMovementsToF29(liqRes.movimientosRestantes, impuestosList);
+
+        const matches = []
+            .concat(invRes.matches)
+            .concat(honRes.matches)
+            .concat(liqRes.matches)
+            .concat(f29Res.matches);
+
+        await persistProposedMatches(movsRef, matches);
+
+        res.json({
+            success: true,
+            evaluados: movimientosToMatch.length,
+            matchesEncontrados: matches.length,
+            detalle: {
+                facturas: invRes.matches.length,
+                honorarios: honRes.matches.length,
+                remuneraciones: liqRes.matches.length,
+                f29: f29Res.matches.length
+            },
+            message: `Se re-evaluaron ${movimientosToMatch.length} movimiento(s) pendiente(s) y se actualizaron ${matches.length} match(es) deterministas.`
+        });
+    } catch (e) {
+        console.error('Error re-evaluando matches:', errorSanitizer.sanitizeForLog(e));
+        res.status(500).json({ success: false, error: 'No se pudieron re-evaluar los matches.' });
     }
 });
 
