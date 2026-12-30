@@ -1299,6 +1299,14 @@ const ADMIN_SERVICE_MODULE_LABELS = {
 };
 
 function renderDetailPlanSection(cliente) {
+    const valueOrFallback = (...values) => {
+        const value = values.find(item => item !== undefined && item !== null && String(item).trim() !== '');
+        return value === undefined ? 'No informado' : String(value);
+    };
+    const setDetailValue = (id, value) => {
+        const element = document.getElementById(id);
+        if (element) element.textContent = value;
+    };
     window.currentDetailClientForPlan = cliente || null;
     const plan = cliente.planContratado || cliente.plan_contratado
         || (typeof cliente.plan === 'string' ? cliente.plan : cliente.plan && cliente.plan.nombre);
