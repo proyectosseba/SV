@@ -5263,13 +5263,348 @@ app.get('/api/asientos', async (req, res) => {
         const data = [];
         snapshot.forEach(doc => {
             const asiento = { id: doc.id, ...doc.data() };
-            if (!periodoNormalizado || asiento.periodo?.id === periodoNormalizado) data.push(asiento);
+            if (!periodoNormalizado || asiento.periodo?.id === periodoNormalizado || accounting.periodoFromDate(asiento.fecha) === periodoNormalizado) {
+                data.push(asiento);
+            }
+        });
+        data.sort((a, b) => {
+            const fa = String(a.fecha || '');
+            const fb = String(b.fecha || '');
+            if (fa !== fb) return fa.localeCompare(fb);
+            return (Number(a.numeroCorrelativo) || 999999) - (Number(b.numeroCorrelativo) || 999999);
         });
 
         res.json({ success: true, data });
     } catch (e) {
         console.error('Error fetching asientos:', errorSanitizer.sanitizeForLog(e));
         res.status(500).json({ success: false, error: 'No se pudieron consultar los asientos contables.' });
+    }
+});
+
+async function getNextAsientoCorrelativo(clienteId) {
+    const snap = await db.collection(`clientes/${clienteId}/asientos`).get();
+    let maxNum = 0;
+    snap.forEach(doc => {
+        const n = Number(doc.data()?.numeroCorrelativo) || 0;
+        if (n > maxNum) maxNum = n;
+    });
+    return maxNum + 1;
+}
+
+async function resolveAsientoMovimientosCuentas(rawMovimientos = []) {
+    const accounts = await accounting.loadAccounts(db);
+    const byId = new Map(accounts.map(a => [String(a.id), a]));
+    const byCode = new Map(accounts.map(a => [String(a.codigo || '').trim(), a]));
+
+    return (Array.isArray(rawMovimientos) ? rawMovimientos : []).map(line => {
+        const cuentaInput = line && typeof line.cuenta === 'object' && line.cuenta ? line.cuenta : {};
+        const lookupId = String(line?.cuentaId || cuentaInput.id || '').trim();
+        const lookupCode = String(line?.cuentaCodigo || cuentaInput.codigo || '').trim();
+        const resolved = (lookupId && byId.get(lookupId)) || (lookupCode && byCode.get(lookupCode)) || cuentaInput;
+        return {
+            cuenta: resolved,
+            debe: Number(line?.debe) || 0,
+            haber: Number(line?.haber) || 0,
+            glosa: String(line?.glosa || '').trim()
+        };
+    });
+}
+
+// POST /api/admin/asientos/numerar — asigna numeración correlativa cronológica a los asientos del cliente
+app.post('/api/admin/asientos/numerar', httpSecurity.requireAdmin, async (req, res) => {
+    try {
+        if (!db) return res.status(503).json({ success: false, error: 'Firestore no está disponible.' });
+        const { rutCliente, renumerarTodos = false } = req.body || {};
+        if (!rutCliente) return res.status(400).json({ success: false, error: 'Falta rutCliente.' });
+
+        const client = await findClientByIdentifier(rutCliente);
+        if (!client) return res.status(404).json({ success: false, error: 'Cliente no encontrado.' });
+
+        const snap = await db.collection(`clientes/${client.id}/asientos`).get();
+        const docs = snap.docs
+            .map(doc => ({ id: doc.id, ref: doc.ref, data: doc.data() || {} }))
+            .sort((a, b) => {
+                const fa = String(a.data.fecha || '');
+                const fb = String(b.data.fecha || '');
+                if (fa !== fb) return fa.localeCompare(fb);
+                const ca = String(a.data.creadoEn || '');
+                const cb = String(b.data.creadoEn || '');
+                if (ca !== cb) return ca.localeCompare(cb);
+                return a.id.localeCompare(b.id);
+            });
+
+        let nextNum = 1;
+        if (!renumerarTodos) {
+            docs.forEach(d => {
+                const n = Number(d.data.numeroCorrelativo) || 0;
+                if (n >= nextNum) nextNum = n + 1;
+            });
+        }
+
+        const batch = db.batch();
+        let actualizados = 0;
+        docs.forEach((d, idx) => {
+            if (renumerarTodos) {
+                const targetNum = idx + 1;
+                if (Number(d.data.numeroCorrelativo) !== targetNum) {
+                    batch.update(d.ref, { numeroCorrelativo: targetNum, actualizadoEn: new Date().toISOString() });
+                    actualizados++;
+                }
+            } else if (!Number.isInteger(Number(d.data.numeroCorrelativo)) || Number(d.data.numeroCorrelativo) <= 0) {
+                batch.update(d.ref, { numeroCorrelativo: nextNum++, actualizadoEn: new Date().toISOString() });
+                actualizados++;
+            }
+        });
+
+        if (actualizados > 0) await batch.commit();
+        res.json({
+            success: true,
+            totalAsientos: docs.length,
+            numerados: actualizados,
+            message: actualizados > 0
+                ? `Se numeraron ${actualizados} asiento(s) correlativamente.`
+                : 'Todos los asientos ya tienen numeración correlativa.'
+        });
+    } catch (e) {
+        console.error('Error numerando asientos:', errorSanitizer.sanitizeForLog(e));
+        res.status(e.status || 500).json({ success: false, error: e.message || 'No se pudieron numerar los asientos.' });
+    }
+});
+
+// POST /api/admin/asientos — crear asiento contable manual (contabilidad completa)
+app.post('/api/admin/asientos', httpSecurity.requireAdmin, async (req, res) => {
+    try {
+        if (!db) return res.status(503).json({ success: false, error: 'Firestore no está disponible.' });
+        const { rutCliente, fecha, tipoComprobante, glosa, movimientos } = req.body || {};
+        if (!rutCliente) return res.status(400).json({ success: false, error: 'Falta rutCliente.' });
+
+        const client = await findClientByIdentifier(rutCliente);
+        if (!client) return res.status(404).json({ success: false, error: 'Cliente no encontrado.' });
+
+        const periodoMov = accounting.periodoFromDate(fecha);
+        if (!periodoMov) return res.status(400).json({ success: false, error: 'Fecha inválida (use YYYY-MM-DD).' });
+        await assertClientPeriodOpen(client.id, periodoMov);
+
+        const resolvedLines = await resolveAsientoMovimientosCuentas(movimientos);
+        const numeroCorrelativo = await getNextAsientoCorrelativo(client.id);
+        const built = accounting.buildManualAsiento({
+            clienteId: client.id,
+            cliente: client.data,
+            fecha,
+            periodo: periodoMov,
+            tipoComprobante: tipoComprobante || 'TRASPASO',
+            origen: 'ASIENTO_MANUAL',
+            glosa,
+            movimientos: resolvedLines,
+            numeroCorrelativo
+        });
+        if (!built.success) {
+            return res.status(422).json({ success: false, error: built.error, details: built.details || {} });
+        }
+
+        const asientoRef = db.collection(`clientes/${client.id}/asientos`).doc();
+        const docPayload = {
+            ...built.value,
+            numero: asientoRef.id,
+            creadoPor: (req.authUser && req.authUser.email) || 'contador',
+            creadoEn: new Date().toISOString()
+        };
+        await asientoRef.set(docPayload);
+
+        res.json({
+            success: true,
+            id: asientoRef.id,
+            data: { id: asientoRef.id, ...docPayload },
+            message: `Asiento #${numeroCorrelativo} registrado correctamente.`
+        });
+    } catch (e) {
+        console.error('Error creando asiento manual:', errorSanitizer.sanitizeForLog(e));
+        res.status(e.status || 500).json({ success: false, error: e.message || 'No se pudo crear el asiento contable.' });
+    }
+});
+
+// PUT /api/admin/asientos/:asientoId — editar / regularizar un asiento existente (solo en período abierto)
+app.put('/api/admin/asientos/:asientoId', httpSecurity.requireAdmin, async (req, res) => {
+    try {
+        if (!db) return res.status(503).json({ success: false, error: 'Firestore no está disponible.' });
+        const { asientoId } = req.params;
+        const { rutCliente, fecha, tipoComprobante, glosa, movimientos, motivoEdicion } = req.body || {};
+        if (!rutCliente || !asientoId) return res.status(400).json({ success: false, error: 'Faltan parámetros.' });
+
+        const client = await findClientByIdentifier(rutCliente);
+        if (!client) return res.status(404).json({ success: false, error: 'Cliente no encontrado.' });
+
+        const asientoRef = db.collection(`clientes/${client.id}/asientos`).doc(asientoId);
+        const snap = await asientoRef.get();
+        if (!snap.exists) return res.status(404).json({ success: false, error: 'Asiento no encontrado.' });
+
+        const original = snap.data() || {};
+        const periodoOrig = original.periodo?.id || accounting.periodoFromDate(original.fecha);
+        if (periodoOrig) await assertClientPeriodOpen(client.id, periodoOrig);
+
+        const nuevaFecha = fecha || original.fecha;
+        const periodoNuevo = accounting.periodoFromDate(nuevaFecha);
+        if (!periodoNuevo) return res.status(400).json({ success: false, error: 'Fecha inválida.' });
+        if (periodoNuevo !== periodoOrig) await assertClientPeriodOpen(client.id, periodoNuevo);
+
+        const resolvedLines = await resolveAsientoMovimientosCuentas(movimientos);
+        const correlativo = Number(original.numeroCorrelativo) > 0 ? Number(original.numeroCorrelativo) : await getNextAsientoCorrelativo(client.id);
+        const built = accounting.buildManualAsiento({
+            clienteId: client.id,
+            cliente: client.data,
+            fecha: nuevaFecha,
+            periodo: periodoNuevo,
+            tipoComprobante: tipoComprobante || original.tipoComprobante || 'AJUSTE',
+            origen: original.origen || 'ASIENTO_MANUAL',
+            glosa: glosa || original.glosa,
+            movimientos: resolvedLines,
+            numeroCorrelativo: correlativo,
+            referencia: original.referencia || { tipo: 'manual' }
+        });
+        if (!built.success) {
+            return res.status(422).json({ success: false, error: built.error, details: built.details || {} });
+        }
+
+        const updatedPayload = {
+            ...built.value,
+            numero: asientoId,
+            regularizado: true,
+            motivoEdicion: String(motivoEdicion || '').trim() || null,
+            creadoEn: original.creadoEn || new Date().toISOString(),
+            editadoPor: (req.authUser && req.authUser.email) || 'contador',
+            editadoEn: new Date().toISOString()
+        };
+        await asientoRef.set(updatedPayload, { merge: true });
+
+        res.json({
+            success: true,
+            data: { id: asientoId, ...updatedPayload },
+            message: `Asiento #${correlativo} actualizado y regularizado.`
+        });
+    } catch (e) {
+        console.error('Error editando asiento:', errorSanitizer.sanitizeForLog(e));
+        res.status(e.status || 500).json({ success: false, error: e.message || 'No se pudo editar el asiento.' });
+    }
+});
+
+// POST /api/admin/asientos/:asientoId/reversar — genera un contra-asiento (Debe <-> Haber) preservando historial
+app.post('/api/admin/asientos/:asientoId/reversar', httpSecurity.requireAdmin, async (req, res) => {
+    try {
+        if (!db) return res.status(503).json({ success: false, error: 'Firestore no está disponible.' });
+        const { asientoId } = req.params;
+        const { rutCliente, fechaReverso, motivo } = req.body || {};
+        if (!rutCliente || !asientoId) return res.status(400).json({ success: false, error: 'Faltan parámetros.' });
+
+        const client = await findClientByIdentifier(rutCliente);
+        if (!client) return res.status(404).json({ success: false, error: 'Cliente no encontrado.' });
+
+        const origRef = db.collection(`clientes/${client.id}/asientos`).doc(asientoId);
+        const origSnap = await origRef.get();
+        if (!origSnap.exists) return res.status(404).json({ success: false, error: 'Asiento no encontrado.' });
+
+        const origData = { id: origSnap.id, ...origSnap.data() };
+        if (origData.reversado) {
+            return res.status(409).json({ success: false, error: `Este asiento ya fue reversado (Asiento #${origData.reversoNumero || origData.reversoAsientoId || ''}).` });
+        }
+
+        const fechaTarget = fechaReverso || origData.fecha || new Date().toISOString().slice(0, 10);
+        const periodoReverso = accounting.periodoFromDate(fechaTarget);
+        if (periodoReverso) await assertClientPeriodOpen(client.id, periodoReverso);
+
+        const nextNum = await getNextAsientoCorrelativo(client.id);
+        const revBuilt = accounting.buildReversoAsiento(origData, {
+            fechaReverso: fechaTarget,
+            motivo,
+            numeroCorrelativo: nextNum
+        });
+        if (!revBuilt.success) {
+            return res.status(422).json({ success: false, error: revBuilt.error });
+        }
+
+        const revRef = db.collection(`clientes/${client.id}/asientos`).doc();
+        const nowIso = new Date().toISOString();
+        const revPayload = {
+            ...revBuilt.value,
+            numero: revRef.id,
+            creadoPor: (req.authUser && req.authUser.email) || 'contador',
+            creadoEn: nowIso
+        };
+
+        const batch = db.batch();
+        batch.set(revRef, revPayload);
+        batch.update(origRef, {
+            reversado: true,
+            reversoAsientoId: revRef.id,
+            reversoNumero: nextNum,
+            reversadoEn: nowIso
+        });
+        await batch.commit();
+
+        res.json({
+            success: true,
+            reversoId: revRef.id,
+            reversoNumero: nextNum,
+            data: { id: revRef.id, ...revPayload },
+            message: `Reverso registrado como Asiento #${nextNum}.`
+        });
+    } catch (e) {
+        console.error('Error reversando asiento:', errorSanitizer.sanitizeForLog(e));
+        res.status(e.status || 500).json({ success: false, error: e.message || 'No se pudo reversar el asiento.' });
+    }
+});
+
+// DELETE /api/admin/asientos/:asientoId — elimina un asiento en período abierto
+app.delete('/api/admin/asientos/:asientoId', httpSecurity.requireAdmin, async (req, res) => {
+    try {
+        if (!db) return res.status(503).json({ success: false, error: 'Firestore no está disponible.' });
+        const { asientoId } = req.params;
+        const rutCliente = req.query.rutCliente || req.body?.rutCliente;
+        if (!rutCliente || !asientoId) return res.status(400).json({ success: false, error: 'Faltan parámetros.' });
+
+        const client = await findClientByIdentifier(rutCliente);
+        if (!client) return res.status(404).json({ success: false, error: 'Cliente no encontrado.' });
+
+        const asientoRef = db.collection(`clientes/${client.id}/asientos`).doc(asientoId);
+        const snap = await asientoRef.get();
+        if (!snap.exists) return res.status(404).json({ success: false, error: 'Asiento no encontrado.' });
+
+        const data = snap.data() || {};
+        const periodo = data.periodo?.id || accounting.periodoFromDate(data.fecha);
+        if (periodo) await assertClientPeriodOpen(client.id, periodo);
+
+        await asientoRef.delete();
+        res.json({
+            success: true,
+            message: `Asiento ${data.numeroCorrelativo ? `#${data.numeroCorrelativo}` : ''} eliminado correctamente.`.trim()
+        });
+    } catch (e) {
+        console.error('Error eliminando asiento:', errorSanitizer.sanitizeForLog(e));
+        res.status(e.status || 500).json({ success: false, error: e.message || 'No se pudo eliminar el asiento.' });
+    }
+});
+
+// GET /api/admin/libro-mayor — Libro Mayor por cuenta con saldos acumulados según naturaleza
+app.get('/api/admin/libro-mayor', httpSecurity.requireAdmin, async (req, res) => {
+    try {
+        if (!db) return res.status(503).json({ success: false, error: 'Firestore no está disponible.' });
+        const { rutCliente, periodo, cuentaCodigo } = req.query;
+        if (!rutCliente) return res.status(400).json({ success: false, error: 'Falta rutCliente.' });
+
+        const client = await findClientByIdentifier(rutCliente);
+        if (!client) return res.status(404).json({ success: false, error: 'Cliente no encontrado.' });
+
+        const snap = await db.collection(`clientes/${client.id}/asientos`).get();
+        const asientos = [];
+        snap.forEach(doc => asientos.push({ id: doc.id, ...doc.data() }));
+
+        const mayor = accounting.buildLibroMayor(asientos, {
+            periodo: periodo || '',
+            cuentaCodigo: cuentaCodigo || ''
+        });
+        res.json({ success: true, data: mayor });
+    } catch (e) {
+        console.error('Error generando Libro Mayor:', errorSanitizer.sanitizeForLog(e));
+        res.status(500).json({ success: false, error: 'No se pudo generar el Libro Mayor.' });
     }
 });
 

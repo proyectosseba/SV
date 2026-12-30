@@ -530,6 +530,188 @@ async function loadAccounts(db) {
     return accounts;
 }
 
+function normalizeDateISO(value) {
+    const raw = String(value || '').trim();
+    if (!raw) return '';
+    const iso = raw.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})/);
+    if (iso) return `${iso[1]}-${String(iso[2]).padStart(2, '0')}-${String(iso[3]).padStart(2, '0')}`;
+    const local = raw.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})/);
+    if (local) return `${local[3]}-${String(local[2]).padStart(2, '0')}-${String(local[1]).padStart(2, '0')}`;
+    return '';
+}
+
+function buildManualAsiento({
+    clienteId,
+    cliente,
+    fecha,
+    periodo,
+    tipoComprobante = 'TRASPASO',
+    origen = 'ASIENTO_MANUAL',
+    glosa,
+    movimientos = [],
+    numeroCorrelativo = null,
+    referencia = null
+} = {}) {
+    const fechaIso = normalizeDateISO(fecha);
+    if (!fechaIso) return fail('La fecha del asiento es obligatoria (YYYY-MM-DD).');
+    const resolvedPeriodo = periodo || periodoFromDate(fechaIso);
+    const glosaClean = String(glosa || '').trim();
+    if (!glosaClean) return fail('La glosa general del asiento es obligatoria.');
+
+    const allowedTipos = ['TRASPASO', 'INGRESO', 'EGRESO', 'APERTURA', 'AJUSTE', 'REVERSO'];
+    const tipoNorm = allowedTipos.includes(String(tipoComprobante || '').trim().toUpperCase())
+        ? String(tipoComprobante).trim().toUpperCase()
+        : 'TRASPASO';
+
+    const built = baseAsiento({
+        clienteId,
+        cliente,
+        periodo: resolvedPeriodo,
+        fecha: fechaIso,
+        origen: String(origen || 'ASIENTO_MANUAL').trim().toUpperCase(),
+        referencia: referencia || { tipo: 'manual' },
+        glosa: glosaClean,
+        movimientos
+    });
+    if (!built.success) return built;
+
+    const value = {
+        ...built.value,
+        tipoComprobante: tipoNorm
+    };
+    if (Number.isInteger(numeroCorrelativo) && numeroCorrelativo > 0) {
+        value.numeroCorrelativo = numeroCorrelativo;
+    }
+    return ok(value);
+}
+
+function buildReversoAsiento(asientoOriginal = {}, { fechaReverso, motivo = '', numeroCorrelativo = null } = {}) {
+    if (!asientoOriginal || !Array.isArray(asientoOriginal.movimientos) || asientoOriginal.movimientos.length < 2) {
+        return fail('El asiento original no tiene movimientos válidos para reversar.');
+    }
+    const fechaIso = normalizeDateISO(fechaReverso || asientoOriginal.fecha || new Date().toISOString().slice(0, 10));
+    const numLabel = asientoOriginal.numeroCorrelativo ? `#${asientoOriginal.numeroCorrelativo}` : (asientoOriginal.id || '');
+    const motivoClean = String(motivo || '').trim();
+    const glosa = `Reverso Asiento ${numLabel}${motivoClean ? ` (${motivoClean})` : ''}: ${asientoOriginal.glosa || ''}`.trim();
+
+    const movimientosInvertidos = asientoOriginal.movimientos.map(m => ({
+        cuenta: m.cuenta,
+        debe: roundMoney(m.haber || 0),
+        haber: roundMoney(m.debe || 0),
+        glosa: `Reverso: ${m.glosa || asientoOriginal.glosa || ''}`.trim()
+    }));
+
+    return buildManualAsiento({
+        clienteId: asientoOriginal.empresa?.clienteId || asientoOriginal.clienteId,
+        cliente: asientoOriginal.empresa || {},
+        fecha: fechaIso,
+        periodo: periodoFromDate(fechaIso),
+        tipoComprobante: 'REVERSO',
+        origen: 'REVERSO',
+        glosa,
+        movimientos: movimientosInvertidos,
+        numeroCorrelativo,
+        referencia: {
+            tipo: 'reverso',
+            asientoOriginalId: asientoOriginal.id || null,
+            asientoOriginalNumero: asientoOriginal.numeroCorrelativo || null
+        }
+    });
+}
+
+function accountNature(cuenta = {}) {
+    const tipo = String(cuenta.tipo || '').trim().toLowerCase();
+    if (['activo', 'gasto', 'costo'].includes(tipo)) return 'DEUDORA';
+    if (['pasivo', 'patrimonio', 'ingreso'].includes(tipo)) return 'ACREEDORA';
+    const firstDigit = String(cuenta.codigo || '').trim()[0];
+    if (firstDigit === '1' || firstDigit === '5') return 'DEUDORA';
+    return 'ACREEDORA';
+}
+
+function buildLibroMayor(asientos = [], { cuentaCodigo = '', periodo = '' } = {}) {
+    const periodoNorm = periodo ? normalizePeriodo(periodo) : '';
+    const codigoFiltro = String(cuentaCodigo || '').trim();
+
+    const sortedAsientos = [...asientos]
+        .filter(a => a && Array.isArray(a.movimientos))
+        .filter(a => !periodoNorm || (a.periodo && a.periodo.id === periodoNorm) || periodoFromDate(a.fecha) === periodoNorm)
+        .sort((a, b) => {
+            const fa = String(a.fecha || '');
+            const fb = String(b.fecha || '');
+            if (fa !== fb) return fa.localeCompare(fb);
+            return (Number(a.numeroCorrelativo) || 0) - (Number(b.numeroCorrelativo) || 0);
+        });
+
+    const accountsMap = new Map();
+
+    for (const asiento of sortedAsientos) {
+        for (const mov of asiento.movimientos) {
+            const cuenta = mov.cuenta || {};
+            const codigo = String(cuenta.codigo || 'S/C').trim();
+            if (codigoFiltro && codigo !== codigoFiltro) continue;
+
+            if (!accountsMap.has(codigo)) {
+                const naturaleza = accountNature(cuenta);
+                accountsMap.set(codigo, {
+                    codigo,
+                    nombre: String(cuenta.nombre || 'Sin nombre').trim(),
+                    tipo: String(cuenta.tipo || '').trim(),
+                    naturaleza,
+                    totalDebe: 0,
+                    totalHaber: 0,
+                    saldoFinal: 0,
+                    saldoDeudor: 0,
+                    saldoAcreedor: 0,
+                    movimientos: []
+                });
+            }
+            const ledger = accountsMap.get(codigo);
+            const debe = roundMoney(mov.debe || 0);
+            const haber = roundMoney(mov.haber || 0);
+            ledger.totalDebe = roundMoney(ledger.totalDebe + debe);
+            ledger.totalHaber = roundMoney(ledger.totalHaber + haber);
+
+            const delta = ledger.naturaleza === 'DEUDORA' ? (debe - haber) : (haber - debe);
+            ledger.saldoFinal = roundMoney(ledger.saldoFinal + delta);
+
+            ledger.movimientos.push({
+                asientoId: asiento.id || null,
+                numeroCorrelativo: asiento.numeroCorrelativo || null,
+                fecha: asiento.fecha || '',
+                origen: asiento.origen || 'ASIENTO',
+                tipoComprobante: asiento.tipoComprobante || asiento.origen || 'ASIENTO',
+                glosa: mov.glosa || asiento.glosa || '',
+                debe,
+                haber,
+                saldoAcumulado: ledger.saldoFinal
+            });
+        }
+    }
+
+    const cuentas = Array.from(accountsMap.values())
+        .sort((a, b) => a.codigo.localeCompare(b.codigo, 'es', { numeric: true }))
+        .map(c => {
+            const diff = roundMoney(c.totalDebe - c.totalHaber);
+            return {
+                ...c,
+                saldoDeudor: diff > 0 ? diff : 0,
+                saldoAcreedor: diff < 0 ? Math.abs(diff) : 0
+            };
+        });
+
+    const totalDebe = roundMoney(cuentas.reduce((acc, c) => acc + c.totalDebe, 0));
+    const totalHaber = roundMoney(cuentas.reduce((acc, c) => acc + c.totalHaber, 0));
+
+    return {
+        periodo: periodoNorm || 'TODOS',
+        totalCuentas: cuentas.length,
+        totalDebe,
+        totalHaber,
+        diferencia: roundMoney(totalDebe - totalHaber),
+        cuentas
+    };
+}
+
 function addAsientoToBatch(db, batch, clienteId, asientoResult) {
     if (!asientoResult.success) return asientoResult;
     const asientoRef = db.collection(`clientes/${clienteId}/asientos`).doc();
@@ -563,6 +745,10 @@ module.exports = {
     computeCreditNoteBalanceAdjustment,
     buildManualBankAsiento,
     buildInvoicePaymentAsiento,
+    buildManualAsiento,
+    buildReversoAsiento,
+    accountNature,
+    buildLibroMayor,
     loadAccounts,
     addAsientoToBatch
 };

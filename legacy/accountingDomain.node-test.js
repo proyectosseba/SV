@@ -204,3 +204,46 @@ test('enlaza el asiento DTE por clave o por ID histórico de factura', () => {
     assert.equal(accounting.findInvoiceAsiento([asiento], 'legacy-invoice', 'key'), asiento);
     assert.equal(accounting.findInvoiceAsiento([asiento], 'another-invoice', 'key'), null);
 });
+
+test('crea asiento manual cuadrado, genera reverso exacto y construye Libro Mayor con saldos acumulados', () => {
+    const ctaBanco = { id: 'b', codigo: '1102', nombre: 'Banco', tipo: 'Activo', imputable: true, activa: true };
+    const ctaHonIng = { id: 'h', codigo: '4102', nombre: 'Ingresos por Honorarios', tipo: 'Ingreso', imputable: true, activa: true };
+
+    const manual = accounting.buildManualAsiento({
+        clienteId: '19.232.835-7',
+        cliente: { rut: '19.232.835-7', razonSocial: 'NewTech' },
+        fecha: '2026-12-07',
+        tipoComprobante: 'INGRESO',
+        glosa: 'Cobro BHE 42',
+        numeroCorrelativo: 1,
+        movimientos: [
+            { cuenta: ctaBanco, debe: 1695000, haber: 0, glosa: 'Ingreso banco' },
+            { cuenta: ctaHonIng, debe: 0, haber: 1695000, glosa: 'Honorario líquido' }
+        ]
+    });
+    assert.equal(manual.success, true);
+    assert.equal(manual.value.numeroCorrelativo, 1);
+    assert.equal(manual.value.totalDebe, 1695000);
+    assert.equal(manual.value.totalHaber, 1695000);
+
+    const reverso = accounting.buildReversoAsiento({ id: 'a1', ...manual.value }, {
+        fechaReverso: '2026-12-08',
+        motivo: 'Reclasificación',
+        numeroCorrelativo: 2
+    });
+    assert.equal(reverso.success, true);
+    assert.equal(reverso.value.tipoComprobante, 'REVERSO');
+    assert.equal(reverso.value.movimientos[0].haber, 1695000);
+    assert.equal(reverso.value.movimientos[1].debe, 1695000);
+
+    const mayor = accounting.buildLibroMayor([
+        { id: 'a1', ...manual.value },
+        { id: 'a2', ...reverso.value }
+    ], { periodo: '2026-12' });
+    assert.equal(mayor.totalCuentas, 2);
+    assert.equal(mayor.diferencia, 0);
+    const bancoLedger = mayor.cuentas.find(c => c.codigo === '1102');
+    assert.equal(bancoLedger.naturaleza, 'DEUDORA');
+    assert.equal(bancoLedger.saldoFinal, 0);
+    assert.equal(bancoLedger.movimientos.length, 2);
+});

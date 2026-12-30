@@ -2713,224 +2713,638 @@ async function sincronizarDtesAContabilidad() {
     }
 }
 
+let currentContabilidadAsientos = [];
+let currentContabilidadMayor = null;
+let activeContabilidadTab = 'diario';
+
+window.switchContabilidadTab = function(tabName) {
+    activeContabilidadTab = tabName === 'mayor' ? 'mayor' : 'diario';
+    document.querySelectorAll('[data-conta-tab]').forEach(btn => {
+        btn.classList.toggle('active', btn.dataset.contaTab === activeContabilidadTab);
+    });
+    const diarioPanel = document.getElementById('conta-tab-diario');
+    const mayorPanel = document.getElementById('conta-tab-mayor');
+    if (diarioPanel) {
+        diarioPanel.style.display = activeContabilidadTab === 'diario' ? 'block' : 'none';
+        diarioPanel.classList.toggle('active', activeContabilidadTab === 'diario');
+    }
+    if (mayorPanel) {
+        mayorPanel.style.display = activeContabilidadTab === 'mayor' ? 'block' : 'none';
+        mayorPanel.classList.toggle('active', activeContabilidadTab === 'mayor');
+    }
+    if (activeContabilidadTab === 'mayor' && globalContabilidadRut) {
+        loadLibroMayorData();
+    }
+};
+
+function formatAsientoNum(asiento) {
+    if (Number(asiento && asiento.numeroCorrelativo) > 0) {
+        return `#${Number(asiento.numeroCorrelativo)}`;
+    }
+    return 'S/N';
+}
+
 async function loadGlobalContabilidadData() {
     const rutInput = document.getElementById('admin-contabilidad-rut').value;
     if (!rutInput) {
         document.getElementById('global-contabilidad-content').style.display = 'none';
+        currentContabilidadAsientos = [];
+        currentContabilidadMayor = null;
         return;
     }
     globalContabilidadRut = rutInput;
     document.getElementById('global-contabilidad-content').style.display = 'block';
 
-    const tbody = document.getElementById('global-table-contabilidad-body');
-    tbody.innerHTML = '<tr><td colspan="6" style="text-align:center; padding: 20px; color: #888;">Cargando registros contables...</td></tr>';
+    if ((!window.maestroCuentas || window.maestroCuentas.length === 0) && typeof loadMaestroCuentas === 'function') {
+        try { await loadMaestroCuentas(); } catch (_) {}
+    }
 
-    // Obtener periodo seleccionado
+    const tbody = document.getElementById('global-table-contabilidad-body');
+    tbody.innerHTML = '<tr><td colspan="7" style="text-align:center; padding: 20px; color: #888;">Cargando asientos contables...</td></tr>';
+
     const periodoInput = document.getElementById('contabilidad-periodo');
-    let periodoSeleccionado = periodoInput.value; // Formato YYYY-MM
+    const periodoSeleccionado = periodoInput ? periodoInput.value : '';
 
     try {
-        const asientosUrl = `${API_BASE_URL}/asientos?rutCliente=${globalContabilidadRut}${periodoSeleccionado ? `&periodo=${periodoSeleccionado}` : ''}`;
+        const asientosUrl = `${API_BASE_URL}/asientos?rutCliente=${encodeURIComponent(globalContabilidadRut)}${periodoSeleccionado ? `&periodo=${encodeURIComponent(periodoSeleccionado)}` : ''}`;
         const asientosResponse = await fetch(asientosUrl);
         const asientosResult = await asientosResponse.json();
 
-        if (asientosResult.success && Array.isArray(asientosResult.data) && asientosResult.data.length > 0) {
-            tbody.innerHTML = '';
-            let totalDebe = 0;
-            let totalHaber = 0;
-
-            asientosResult.data.forEach(asiento => {
-                (asiento.movimientos || []).forEach(mov => {
-                    const debe = Number(mov.debe) || 0;
-                    const haber = Number(mov.haber) || 0;
-                    totalDebe += debe;
-                    totalHaber += haber;
-
-                    const tr = document.createElement('tr');
-                    tr.innerHTML = `
-                        <td style="color: #aaa;">${escapeDocHtml(asiento.fecha || '-')}</td>
-                        <td style="color: white; font-weight: 500;">${escapeDocHtml(asiento.glosa || mov.glosa || '-')}</td>
-                        <td><span style="color: #60a5fa;">${escapeDocHtml(mov.cuenta?.codigo || '')} ${escapeDocHtml(mov.cuenta?.nombre || '')}</span></td>
-                        <td style="color: #ff6b6b; text-align: right;">${debe > 0 ? `$${debe.toLocaleString('es-CL')}` : '-'}</td>
-                        <td style="color: #4ade80; text-align: right;">${haber > 0 ? `$${haber.toLocaleString('es-CL')}` : '-'}</td>
-                        <td style="color: white; text-align: right; font-weight: bold;">${escapeDocHtml(asiento.origen || 'ASIENTO')}</td>
-                    `;
-                    tbody.appendChild(tr);
-                });
-            });
-
-            document.getElementById('contabilidad-total-cargo').innerText = `$${totalDebe.toLocaleString('es-CL')}`;
-            document.getElementById('contabilidad-total-abono').innerText = `$${totalHaber.toLocaleString('es-CL')}`;
-            const diff = totalDebe - totalHaber;
-            const diffElem = document.getElementById('contabilidad-diferencia');
-            diffElem.innerText = diff < 0 ? `-$${Math.abs(diff).toLocaleString('es-CL')}` : `$${diff.toLocaleString('es-CL')}`;
-            diffElem.style.color = diff === 0 ? '#4ade80' : '#ff6b6b';
+        if (!asientosResult.success) {
+            tbody.innerHTML = '<tr><td colspan="7" style="text-align:center; color: #ff6b6b;">Error al cargar los asientos contables.</td></tr>';
             return;
         }
 
-        const response = await fetch(`${API_BASE_URL}/movimientos-cartola?rutCliente=${globalContabilidadRut}`);
-        const result = await response.json();
-        
-        if (result.success) {
-            let movimientos = result.movimientos || [];
-            let procesados = movimientos.filter(m => String(m.conciliado) === 'true' || m.conciliado === true || m.clasificacionManual);
-            
-            if (procesados.length === 0) {
-                tbody.innerHTML = '<tr><td colspan="6" style="text-align:center; padding: 20px; color: #888;">No hay registros contables aún. Clasifica movimientos en Tesorería.</td></tr>';
-                return;
-            }
+        currentContabilidadAsientos = Array.isArray(asientosResult.data) ? asientosResult.data : [];
+        const countEl = document.getElementById('contabilidad-asientos-count');
+        if (countEl) {
+            countEl.textContent = `${currentContabilidadAsientos.length} asiento${currentContabilidadAsientos.length === 1 ? '' : 's'}`;
+        }
 
-            // Filtrar por período si está seleccionado, sino, tomar el mes del movimiento más reciente
-            // Parse dates to sort chronologically
-            procesados.forEach(m => {
-                let dateParts = [];
-                let year, month, day;
-                if (m.fecha && m.fecha.includes('-')) {
-                    dateParts = m.fecha.split('-');
-                } else if (m.fecha && m.fecha.includes('/')) {
-                    dateParts = m.fecha.split('/');
-                }
-                
-                if (dateParts.length === 3) {
-                    // Check if YYYY-MM-DD or DD-MM-YYYY
-                    if (dateParts[0].length === 4) {
-                        year = parseInt(dateParts[0]);
-                        month = parseInt(dateParts[1]);
-                        day = parseInt(dateParts[2]);
-                    } else {
-                        year = parseInt(dateParts[2]);
-                        month = parseInt(dateParts[1]);
-                        day = parseInt(dateParts[0]);
-                    }
-                    m._fechaObj = new Date(year, month - 1, day);
-                    m._yyyy_mm = `${year}-${String(month).padStart(2, '0')}`;
-                } else {
-                    m._fechaObj = new Date(0);
-                    m._yyyy_mm = '';
-                }
-            });
-
-            // Orden cronológico estricto
-            procesados.sort((a, b) => a._fechaObj - b._fechaObj);
-
-            // Auto-seleccionar el periodo más reciente si no hay nada en el input
-            if (!periodoSeleccionado && procesados.length > 0) {
-                const ultimos = procesados[procesados.length - 1];
-                periodoSeleccionado = ultimos._yyyy_mm;
-                if(periodoSeleccionado) periodoInput.value = periodoSeleccionado;
-            }
-
-            // Aplicar filtro de mes
-            if (periodoSeleccionado) {
-                procesados = procesados.filter(m => m._yyyy_mm === periodoSeleccionado);
-            }
-
-            if (procesados.length === 0) {
-                tbody.innerHTML = '<tr><td colspan="6" style="text-align:center; padding: 20px; color: #888;">No hay registros para el período seleccionado.</td></tr>';
-                document.getElementById('contabilidad-total-cargo').innerText = '$0';
-                document.getElementById('contabilidad-total-abono').innerText = '$0';
-                document.getElementById('contabilidad-diferencia').innerText = '$0';
-                return;
-            }
-
+        if (currentContabilidadAsientos.length === 0) {
+            tbody.innerHTML = '<tr><td colspan="7" style="text-align:center; padding: 24px; color: #888;">No hay asientos contables en este período. Crea un <strong>Nuevo Asiento Manual</strong>, sincroniza DTEs o concilia movimientos en Tesorería.</td></tr>';
+            document.getElementById('contabilidad-total-cargo').innerText = '$0';
+            document.getElementById('contabilidad-total-abono').innerText = '$0';
+            const diffElem = document.getElementById('contabilidad-diferencia');
+            if (diffElem) { diffElem.innerText = 'Cuadrado ($0)'; diffElem.style.color = '#4ade80'; }
+        } else {
             tbody.innerHTML = '';
-            let saldoAcumulado = 0;
-            let totalCargo = 0;
-            let totalAbono = 0;
+            let totalDebeGlobal = 0;
+            let totalHaberGlobal = 0;
 
-            procesados.forEach(m => {
-                const tr = document.createElement('tr');
-                
-                let clasificacionTexto = 'Sin clasificar';
-                if (m.cuentaNombre) {
-                    clasificacionTexto = `<span style="color: #60a5fa;">${escapeDocHtml(m.cuentaNombre)}</span>`;
-                } else if (m.conciliado && m.facturaConciliadaId) {
-                    clasificacionTexto = `<span style="color: #4ade80;">Match: Factura N° ${escapeDocHtml(m.facturaConciliadaId)}</span>`;
-                } else if (m.clasificacionManual) {
-                    clasificacionTexto = `<span style="color: #c432f5;">Manual: ${escapeDocHtml(m.clasificacionManual)}</span>`;
+            currentContabilidadAsientos.forEach(asiento => {
+                const movs = Array.isArray(asiento.movimientos) ? asiento.movimientos : [];
+                const asientoDebe = movs.reduce((s, m) => s + (Number(m.debe) || 0), 0);
+                const asientoHaber = movs.reduce((s, m) => s + (Number(m.haber) || 0), 0);
+                totalDebeGlobal += asientoDebe;
+                totalHaberGlobal += asientoHaber;
+
+                const cuentasResumen = movs.map(m => {
+                    const c = m.cuenta || {};
+                    const isDebe = (Number(m.debe) || 0) > 0;
+                    const color = isDebe ? '#fca5a5' : '#86efac';
+                    const monto = isDebe ? Number(m.debe) : Number(m.haber);
+                    return `<div style="font-size: 11px; color: #94a3b8; margin-top: 2px;">
+                        <span style="color: #60a5fa;">${escapeDocHtml(c.codigo || '')} ${escapeDocHtml(c.nombre || '')}</span>
+                        <span style="color: ${color}; margin-left: 6px;">${isDebe ? 'D' : 'H'}: $${monto.toLocaleString('es-CL')}</span>
+                    </div>`;
+                }).join('');
+
+                const badges = [];
+                badges.push(`<span class="badge" style="background: rgba(96,165,250,0.14); color: #93c5fd; font-size: 11px;">${escapeDocHtml(asiento.tipoComprobante || asiento.origen || 'ASIENTO')}</span>`);
+                if (asiento.regularizado) {
+                    badges.push('<span class="badge" style="background: rgba(251,191,36,0.15); color: #fbbf24; font-size: 10px; margin-left: 4px;">Regularizado</span>');
                 }
-                
-                let montoRaw = Number(m.monto) || 0;
-                let esAbono = true;
-                let flag = m.cargoAbono || m.cargosAbonos || '';
-                if (montoRaw < 0) esAbono = false;
-                else if (String(flag).toUpperCase() === 'CARGO') esAbono = false;
-                else if (String(flag).toUpperCase() === 'ABONO') esAbono = true;
+                if (asiento.reversado) {
+                    badges.push(`<span class="badge" style="background: rgba(248,113,113,0.16); color: #fca5a5; font-size: 10px; margin-left: 4px;">Reversado (#${escapeDocHtml(String(asiento.reversoNumero || ''))})</span>`);
+                }
 
-                let valCargo = esAbono ? 0 : Math.abs(montoRaw);
-                let valAbono = esAbono ? Math.abs(montoRaw) : 0;
-                
-                saldoAcumulado = saldoAcumulado + valAbono - valCargo;
-                totalCargo += valCargo;
-                totalAbono += valAbono;
-
-                let cargoStr = valCargo > 0 ? `$${valCargo.toLocaleString('es-CL')}` : '-';
-                let abonoStr = valAbono > 0 ? `$${valAbono.toLocaleString('es-CL')}` : '-';
-                let saldoStr = saldoAcumulado < 0 ? `-$${Math.abs(saldoAcumulado).toLocaleString('es-CL')}` : `$${saldoAcumulado.toLocaleString('es-CL')}`;
+                const tr = document.createElement('tr');
+                tr.style.cursor = 'pointer';
+                tr.onclick = (ev) => {
+                    if (ev.target && ev.target.closest('button')) return;
+                    openVerAsientoModal(asiento.id);
+                };
 
                 tr.innerHTML = `
-                    <td style="color: #aaa;">${escapeDocHtml(m.fecha || '-')}</td>
-                    <td style="color: white; font-weight: 500;">${escapeDocHtml(m.glosaBanco || '-')}</td>
-                    <td>${clasificacionTexto}</td>
-                    <td style="color: #ff6b6b; text-align: right;">${cargoStr}</td>
-                    <td style="color: #4ade80; text-align: right;">${abonoStr}</td>
-                    <td style="color: white; text-align: right; font-weight: bold;">${saldoStr}</td>
+                    <td style="font-weight: 700; color: #2dd4bf; white-space: nowrap;">${escapeDocHtml(formatAsientoNum(asiento))}</td>
+                    <td style="color: #cbd5e1; white-space: nowrap;">${escapeDocHtml(asiento.fecha || '-')}</td>
+                    <td>
+                        <div style="color: #fff; font-weight: 600;">${escapeDocHtml(asiento.glosa || '-')}</div>
+                        ${cuentasResumen}
+                    </td>
+                    <td>${badges.join('')}</td>
+                    <td style="color: #f87171; text-align: right; font-weight: 600; white-space: nowrap;">$${asientoDebe.toLocaleString('es-CL')}</td>
+                    <td style="color: #4ade80; text-align: right; font-weight: 600; white-space: nowrap;">$${asientoHaber.toLocaleString('es-CL')}</td>
+                    <td style="text-align: right; white-space: nowrap;">
+                        <button type="button" class="btn-secondary" style="padding: 4px 8px; font-size: 11px; margin-right: 3px;" onclick="openVerAsientoModal('${escapeDocHtml(asiento.id)}')" title="Ver detalle del asiento"><i class="fas fa-eye"></i></button>
+                        <button type="button" class="btn-secondary" style="padding: 4px 8px; font-size: 11px; margin-right: 3px;" onclick="openAsientoEditorModal('${escapeDocHtml(asiento.id)}')" title="Editar / Regularizar"><i class="fas fa-edit"></i></button>
+                        <button type="button" class="btn-secondary" style="padding: 4px 8px; font-size: 11px; margin-right: 3px; color: #fbbf24; border-color: rgba(251,191,36,0.35);" ${asiento.reversado ? 'disabled' : ''} onclick="reversarAsientoContabilidad('${escapeDocHtml(asiento.id)}')" title="Reversar asiento"><i class="fas fa-undo"></i></button>
+                        <button type="button" class="btn-secondary" style="padding: 4px 8px; font-size: 11px; color: #f87171; border-color: rgba(248,113,113,0.35);" onclick="eliminarAsientoContabilidad('${escapeDocHtml(asiento.id)}')" title="Eliminar asiento"><i class="fas fa-trash-alt"></i></button>
+                    </td>
                 `;
                 tbody.appendChild(tr);
             });
 
-            document.getElementById('contabilidad-total-cargo').innerText = `$${totalCargo.toLocaleString('es-CL')}`;
-            document.getElementById('contabilidad-total-abono').innerText = `$${totalAbono.toLocaleString('es-CL')}`;
-            const diff = totalAbono - totalCargo;
+            document.getElementById('contabilidad-total-cargo').innerText = `$${totalDebeGlobal.toLocaleString('es-CL')}`;
+            document.getElementById('contabilidad-total-abono').innerText = `$${totalHaberGlobal.toLocaleString('es-CL')}`;
+            const diff = Math.round((totalDebeGlobal - totalHaberGlobal) * 100) / 100;
             const diffElem = document.getElementById('contabilidad-diferencia');
-            diffElem.innerText = diff < 0 ? `-$${Math.abs(diff).toLocaleString('es-CL')}` : `$${diff.toLocaleString('es-CL')}`;
-            diffElem.style.color = diff < 0 ? '#ff6b6b' : (diff > 0 ? '#4ade80' : 'white');
-
-        } else {
-            tbody.innerHTML = '<tr><td colspan="6" style="text-align:center; color: #ff6b6b;">Error al cargar datos.</td></tr>';
+            if (diffElem) {
+                diffElem.innerText = diff === 0 ? 'Cuadrado ($0)' : `Diferencia: $${Math.abs(diff).toLocaleString('es-CL')}`;
+                diffElem.style.color = diff === 0 ? '#4ade80' : '#ff6b6b';
+            }
         }
-    } catch(e) {
+
+        if (activeContabilidadTab === 'mayor') {
+            await loadLibroMayorData();
+        }
+    } catch (e) {
         console.error(e);
-        tbody.innerHTML = '<tr><td colspan="6" style="text-align:center; color: #ff6b6b;">Error de red</td></tr>';
+        tbody.innerHTML = '<tr><td colspan="7" style="text-align:center; color: #ff6b6b;">Error de red al consultar contabilidad.</td></tr>';
     }
 }
 
+window.openVerAsientoModal = function(asientoId) {
+    const asiento = currentContabilidadAsientos.find(a => a.id === asientoId);
+    if (!asiento) return alert('No se encontró el asiento seleccionado.');
+
+    const numLabel = formatAsientoNum(asiento);
+    document.getElementById('ver-asiento-titulo').innerHTML = `<i class="fas fa-file-invoice" style="color: #2dd4bf; margin-right: 8px;"></i>Comprobante de Asiento ${escapeDocHtml(numLabel)}`;
+    document.getElementById('ver-asiento-meta').textContent = `Fecha: ${asiento.fecha || '-'} · Período: ${asiento.periodo?.id || '-'} · Origen: ${asiento.origen || 'ASIENTO'}`;
+    document.getElementById('ver-asiento-glosa').textContent = asiento.glosa || '-';
+
+    const badgesEl = document.getElementById('ver-asiento-badges');
+    const badgeList = [
+        `<span class="badge" style="background: rgba(96,165,250,0.14); color: #93c5fd;">Tipo: ${escapeDocHtml(asiento.tipoComprobante || asiento.origen || 'ASIENTO')}</span>`
+    ];
+    if (asiento.regularizado) {
+        badgeList.push(`<span class="badge" style="background: rgba(251,191,36,0.15); color: #fbbf24;">Regularizado${asiento.motivoEdicion ? ': ' + escapeDocHtml(asiento.motivoEdicion) : ''}</span>`);
+    }
+    if (asiento.reversado) {
+        badgeList.push(`<span class="badge" style="background: rgba(248,113,113,0.16); color: #fca5a5;">Reversado por Asiento #${escapeDocHtml(String(asiento.reversoNumero || ''))}</span>`);
+    }
+    badgesEl.innerHTML = badgeList.join('');
+
+    const linesTbody = document.getElementById('ver-asiento-lines');
+    linesTbody.innerHTML = '';
+    let totD = 0;
+    let totH = 0;
+    (asiento.movimientos || []).forEach(m => {
+        const d = Number(m.debe) || 0;
+        const h = Number(m.haber) || 0;
+        totD += d;
+        totH += h;
+        const tr = document.createElement('tr');
+        tr.innerHTML = `
+            <td style="color: #60a5fa; font-weight: 600;">${escapeDocHtml(m.cuenta?.codigo || '-')}</td>
+            <td style="color: #fff;">${escapeDocHtml(m.cuenta?.nombre || '-')}</td>
+            <td style="color: #94a3b8; font-size: 12px;">${escapeDocHtml(m.glosa || '')}</td>
+            <td style="text-align: right; color: #f87171;">${d > 0 ? '$' + d.toLocaleString('es-CL') : '-'}</td>
+            <td style="text-align: right; color: #4ade80;">${h > 0 ? '$' + h.toLocaleString('es-CL') : '-'}</td>
+        `;
+        linesTbody.appendChild(tr);
+    });
+    document.getElementById('ver-asiento-total-debe').textContent = `$${totD.toLocaleString('es-CL')}`;
+    document.getElementById('ver-asiento-total-haber').textContent = `$${totH.toLocaleString('es-CL')}`;
+
+    const btnEdit = document.getElementById('btn-ver-asiento-editar');
+    const btnRev = document.getElementById('btn-ver-asiento-reversar');
+    const btnDel = document.getElementById('btn-ver-asiento-eliminar');
+    if (btnEdit) btnEdit.onclick = () => { closeVerAsientoModal(); openAsientoEditorModal(asiento.id); };
+    if (btnRev) {
+        btnRev.disabled = Boolean(asiento.reversado);
+        btnRev.onclick = () => { closeVerAsientoModal(); reversarAsientoContabilidad(asiento.id); };
+    }
+    if (btnDel) btnDel.onclick = () => { closeVerAsientoModal(); eliminarAsientoContabilidad(asiento.id); };
+
+    const modal = document.getElementById('modal-ver-asiento');
+    if (modal) modal.style.display = 'flex';
+};
+
+window.closeVerAsientoModal = function() {
+    const modal = document.getElementById('modal-ver-asiento');
+    if (modal) modal.style.display = 'none';
+};
+
+function buildAsientoAccountOptions(selectedCode = '') {
+    const cuentas = (window.maestroCuentas || []).filter(c => c.activa !== false);
+    let html = '<option value="">Seleccione cuenta...</option>';
+    cuentas.forEach(c => {
+        const isSel = selectedCode && String(c.codigo) === String(selectedCode);
+        html += `<option value="${escapeDocHtml(c.id)}" data-codigo="${escapeDocHtml(c.codigo || '')}" ${isSel ? 'selected' : ''}>${escapeDocHtml(c.codigo || '')} - ${escapeDocHtml(c.nombre || '')} (${escapeDocHtml(c.tipo || '')})</option>`;
+    });
+    return html;
+}
+
+window.addAsientoEditorLine = function(lineData = null) {
+    const tbody = document.getElementById('asiento-editor-lines');
+    if (!tbody) return;
+    const selectedCode = lineData && lineData.cuenta ? (lineData.cuenta.codigo || '') : '';
+    const glosaVal = lineData ? (lineData.glosa || '') : '';
+    const debeVal = lineData && Number(lineData.debe) > 0 ? Number(lineData.debe) : '';
+    const haberVal = lineData && Number(lineData.haber) > 0 ? Number(lineData.haber) : '';
+
+    const tr = document.createElement('tr');
+    tr.className = 'asiento-editor-row';
+    tr.innerHTML = `
+        <td>
+            <select class="form-input asiento-line-cuenta" style="width: 100%; background: rgba(0,0,0,0.45); color: white; padding: 7px; font-size: 12px;" onchange="updateAsientoEditorTotals()">
+                ${buildAsientoAccountOptions(selectedCode)}
+            </select>
+        </td>
+        <td>
+            <input type="text" class="form-input asiento-line-glosa" style="width: 100%; padding: 7px; font-size: 12px;" value="${escapeDocHtml(glosaVal)}" placeholder="Glosa línea...">
+        </td>
+        <td>
+            <input type="number" min="0" step="1" class="form-input asiento-line-debe" style="width: 100%; padding: 7px; text-align: right; font-size: 12px;" value="${debeVal}" placeholder="0" oninput="if(Number(this.value)>0){this.closest('tr').querySelector('.asiento-line-haber').value='';} updateAsientoEditorTotals()">
+        </td>
+        <td>
+            <input type="number" min="0" step="1" class="form-input asiento-line-haber" style="width: 100%; padding: 7px; text-align: right; font-size: 12px;" value="${haberVal}" placeholder="0" oninput="if(Number(this.value)>0){this.closest('tr').querySelector('.asiento-line-debe').value='';} updateAsientoEditorTotals()">
+        </td>
+        <td style="text-align: center;">
+            <button type="button" class="btn-secondary" style="padding: 5px 8px; font-size: 11px; color: #f87171;" onclick="this.closest('tr').remove(); updateAsientoEditorTotals();" title="Quitar línea"><i class="fas fa-times"></i></button>
+        </td>
+    `;
+    tbody.appendChild(tr);
+    updateAsientoEditorTotals();
+};
+
+window.updateAsientoEditorTotals = function() {
+    const rows = Array.from(document.querySelectorAll('#asiento-editor-lines .asiento-editor-row'));
+    let totD = 0;
+    let totH = 0;
+    let validLines = 0;
+    rows.forEach(row => {
+        const cuentaId = row.querySelector('.asiento-line-cuenta')?.value || '';
+        const d = Math.max(0, Number(row.querySelector('.asiento-line-debe')?.value) || 0);
+        const h = Math.max(0, Number(row.querySelector('.asiento-line-haber')?.value) || 0);
+        totD += d;
+        totH += h;
+        if (cuentaId && ((d > 0 && h === 0) || (h > 0 && d === 0))) validLines++;
+    });
+
+    const elD = document.getElementById('editor-total-debe');
+    const elH = document.getElementById('editor-total-haber');
+    const badge = document.getElementById('editor-cuadratura-badge');
+    const btnSave = document.getElementById('btn-guardar-asiento-manual');
+
+    if (elD) elD.textContent = `$${totD.toLocaleString('es-CL')}`;
+    if (elH) elH.textContent = `$${totH.toLocaleString('es-CL')}`;
+
+    const diff = Math.round((totD - totH) * 100) / 100;
+    const isBalanced = validLines >= 2 && totD > 0 && Math.abs(diff) < 0.01;
+    if (badge) {
+        if (isBalanced) {
+            badge.style.background = 'rgba(74,222,128,0.16)';
+            badge.style.color = '#4ade80';
+            badge.textContent = '✅ Asiento Cuadrado';
+        } else if (totD === 0 && totH === 0) {
+            badge.style.background = 'rgba(148,163,184,0.16)';
+            badge.style.color = '#cbd5e1';
+            badge.textContent = 'Ingresa al menos 2 líneas con cuenta y monto';
+        } else {
+            badge.style.background = 'rgba(248,113,113,0.16)';
+            badge.style.color = '#f87171';
+            badge.textContent = `⚠️ Descuadre: $${Math.abs(diff).toLocaleString('es-CL')}`;
+        }
+    }
+    if (btnSave) btnSave.disabled = !isBalanced;
+};
+
+window.openAsientoEditorModal = async function(asientoId = null) {
+    if (!globalContabilidadRut) return alert('Selecciona un cliente primero.');
+    if ((!window.maestroCuentas || window.maestroCuentas.length === 0) && typeof loadMaestroCuentas === 'function') {
+        await loadMaestroCuentas();
+    }
+
+    const isEdit = Boolean(asientoId);
+    const asiento = isEdit ? currentContabilidadAsientos.find(a => a.id === asientoId) : null;
+    if (isEdit && !asiento) return alert('No se encontró el asiento a editar.');
+
+    document.getElementById('editor-asiento-id').value = isEdit ? asiento.id : '';
+    document.getElementById('editor-asiento-titulo').innerHTML = isEdit
+        ? `<i class="fas fa-edit" style="color: #fbbf24; margin-right: 8px;"></i>Editar / Regularizar Asiento ${escapeDocHtml(formatAsientoNum(asiento))}`
+        : '<i class="fas fa-pen-nib" style="color: #2dd4bf; margin-right: 8px;"></i>Nuevo Asiento Contable Manual';
+    document.getElementById('editor-asiento-fecha').value = isEdit ? (asiento.fecha || '') : new Date().toISOString().slice(0, 10);
+    document.getElementById('editor-asiento-tipo').value = isEdit ? (asiento.tipoComprobante || 'AJUSTE') : 'TRASPASO';
+    document.getElementById('editor-asiento-glosa').value = isEdit ? (asiento.glosa || '') : '';
+    document.getElementById('editor-asiento-motivo').value = isEdit ? (asiento.motivoEdicion || '') : '';
+    document.getElementById('editor-asiento-motivo-wrap').style.display = isEdit ? 'block' : 'none';
+
+    const tbody = document.getElementById('asiento-editor-lines');
+    tbody.innerHTML = '';
+    if (isEdit && Array.isArray(asiento.movimientos) && asiento.movimientos.length > 0) {
+        asiento.movimientos.forEach(m => addAsientoEditorLine(m));
+    } else {
+        addAsientoEditorLine();
+        addAsientoEditorLine();
+    }
+    updateAsientoEditorTotals();
+
+    const modal = document.getElementById('modal-editor-asiento');
+    if (modal) modal.style.display = 'flex';
+};
+
+window.closeAsientoEditorModal = function() {
+    const modal = document.getElementById('modal-editor-asiento');
+    if (modal) modal.style.display = 'none';
+};
+
+window.guardarAsientoManual = async function() {
+    const asientoId = document.getElementById('editor-asiento-id')?.value.trim() || '';
+    const fecha = document.getElementById('editor-asiento-fecha')?.value.trim() || '';
+    const tipoComprobante = document.getElementById('editor-asiento-tipo')?.value || 'TRASPASO';
+    const glosa = document.getElementById('editor-asiento-glosa')?.value.trim() || '';
+    const motivoEdicion = document.getElementById('editor-asiento-motivo')?.value.trim() || '';
+
+    if (!fecha || !glosa) return alert('Completa la fecha y la glosa general del asiento.');
+
+    const rows = Array.from(document.querySelectorAll('#asiento-editor-lines .asiento-editor-row'));
+    const movimientos = [];
+    for (const row of rows) {
+        const sel = row.querySelector('.asiento-line-cuenta');
+        const cuentaId = sel?.value || '';
+        const cuentaCodigo = sel?.selectedOptions?.[0]?.dataset?.codigo || '';
+        const lineGlosa = row.querySelector('.asiento-line-glosa')?.value.trim() || '';
+        const debe = Math.max(0, Number(row.querySelector('.asiento-line-debe')?.value) || 0);
+        const haber = Math.max(0, Number(row.querySelector('.asiento-line-haber')?.value) || 0);
+        if (!cuentaId && debe === 0 && haber === 0) continue;
+        movimientos.push({ cuentaId, cuentaCodigo, glosa: lineGlosa, debe, haber });
+    }
+
+    const btn = document.getElementById('btn-guardar-asiento-manual');
+    if (btn) { btn.disabled = true; btn.textContent = 'Guardando...'; }
+
+    try {
+        const isEdit = Boolean(asientoId);
+        const url = isEdit
+            ? `${API_BASE_URL}/admin/asientos/${encodeURIComponent(asientoId)}`
+            : `${API_BASE_URL}/admin/asientos`;
+        const response = await fetch(url, {
+            method: isEdit ? 'PUT' : 'POST',
+            headers: { 'Content-Type': 'application/json', ...await adminAuthHeaders() },
+            body: JSON.stringify({
+                rutCliente: globalContabilidadRut,
+                fecha,
+                tipoComprobante,
+                glosa,
+                motivoEdicion,
+                movimientos
+            })
+        });
+        const result = await response.json();
+        if (!response.ok || !result.success) {
+            alert(safeAdminError(result.error, 'No se pudo guardar el asiento contable.', response.status));
+            return;
+        }
+        closeAsientoEditorModal();
+        alert(result.message || 'Asiento guardado correctamente.');
+        await loadGlobalContabilidadData();
+    } catch (e) {
+        alert(safeAdminError(e, 'Error de conexión al guardar el asiento.'));
+    } finally {
+        if (btn) { btn.textContent = 'Guardar Asiento'; updateAsientoEditorTotals(); }
+    }
+};
+
+window.numerarAsientosContabilidad = async function() {
+    if (!globalContabilidadRut) return alert('Selecciona un cliente primero.');
+    const renumerarTodos = confirm('¿Deseas renumerar TODOS los asientos cronológicamente desde #1?\n\n- Aceptar: renumera todos desde #1 por fecha.\n- Cancelar: solo numera los que todavía están sin número (S/N).');
+
+    try {
+        const response = await fetch(`${API_BASE_URL}/admin/asientos/numerar`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', ...await adminAuthHeaders() },
+            body: JSON.stringify({ rutCliente: globalContabilidadRut, renumerarTodos })
+        });
+        const result = await response.json();
+        if (!response.ok || !result.success) {
+            alert(safeAdminError(result.error, 'No se pudieron numerar los asientos.', response.status));
+            return;
+        }
+        alert(result.message || 'Numeración completada.');
+        await loadGlobalContabilidadData();
+    } catch (e) {
+        alert(safeAdminError(e, 'Error de conexión al numerar asientos.'));
+    }
+};
+
+window.reversarAsientoContabilidad = async function(asientoId) {
+    if (!globalContabilidadRut || !asientoId) return;
+    const asiento = currentContabilidadAsientos.find(a => a.id === asientoId);
+    const label = asiento ? formatAsientoNum(asiento) : asientoId;
+    const motivo = prompt(`¿Reversar el Asiento ${label}? Se creará un contra-asiento automático (Debe ↔ Haber).\n\nMotivo del reverso (opcional):`, 'Regularización contable');
+    if (motivo === null) return;
+
+    try {
+        const response = await fetch(`${API_BASE_URL}/admin/asientos/${encodeURIComponent(asientoId)}/reversar`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', ...await adminAuthHeaders() },
+            body: JSON.stringify({ rutCliente: globalContabilidadRut, motivo })
+        });
+        const result = await response.json();
+        if (!response.ok || !result.success) {
+            alert(safeAdminError(result.error, 'No se pudo reversar el asiento.', response.status));
+            return;
+        }
+        alert(result.message || 'Asiento reversado correctamente.');
+        await loadGlobalContabilidadData();
+    } catch (e) {
+        alert(safeAdminError(e, 'Error de conexión al reversar el asiento.'));
+    }
+};
+
+window.eliminarAsientoContabilidad = async function(asientoId) {
+    if (!globalContabilidadRut || !asientoId) return;
+    const asiento = currentContabilidadAsientos.find(a => a.id === asientoId);
+    const label = asiento ? formatAsientoNum(asiento) : asientoId;
+    if (!confirm(`¿Eliminar permanentemente el Asiento ${label}?\n\nSi prefieres mantener trazabilidad contable, usa "Reversar" en lugar de eliminar.`)) return;
+
+    try {
+        const response = await fetch(`${API_BASE_URL}/admin/asientos/${encodeURIComponent(asientoId)}?rutCliente=${encodeURIComponent(globalContabilidadRut)}`, {
+            method: 'DELETE',
+            headers: { ...await adminAuthHeaders() }
+        });
+        const result = await response.json();
+        if (!response.ok || !result.success) {
+            alert(safeAdminError(result.error, 'No se pudo eliminar el asiento.', response.status));
+            return;
+        }
+        alert(result.message || 'Asiento eliminado.');
+        await loadGlobalContabilidadData();
+    } catch (e) {
+        alert(safeAdminError(e, 'Error de conexión al eliminar el asiento.'));
+    }
+};
+
+window.loadLibroMayorData = async function() {
+    if (!globalContabilidadRut) return;
+    const container = document.getElementById('libro-mayor-container');
+    if (!container) return;
+    container.innerHTML = '<div class="module-card" style="text-align: center; color: #94a3b8; padding: 24px;">Generando Libro Mayor...</div>';
+
+    const periodo = document.getElementById('contabilidad-periodo')?.value || '';
+    const cuentaSel = document.getElementById('mayor-cuenta-select');
+    const cuentaCodigo = cuentaSel ? cuentaSel.value : '';
+
+    try {
+        const url = `${API_BASE_URL}/admin/libro-mayor?rutCliente=${encodeURIComponent(globalContabilidadRut)}${periodo ? `&periodo=${encodeURIComponent(periodo)}` : ''}${cuentaCodigo ? `&cuentaCodigo=${encodeURIComponent(cuentaCodigo)}` : ''}`;
+        const response = await fetch(url, { headers: { ...await adminAuthHeaders() } });
+        const result = await response.json();
+
+        if (!response.ok || !result.success || !result.data) {
+            container.innerHTML = '<div class="module-card" style="text-align: center; color: #f87171; padding: 24px;">No se pudo cargar el Libro Mayor.</div>';
+            return;
+        }
+
+        const mayor = result.data;
+        currentContabilidadMayor = mayor;
+
+        // Poblar selector de cuentas cuando está viendo todas
+        if (cuentaSel && !cuentaCodigo) {
+            const currentOptions = ['<option value="">Todas las cuentas con movimiento</option>'];
+            (mayor.cuentas || []).forEach(c => {
+                currentOptions.push(`<option value="${escapeDocHtml(c.codigo)}">${escapeDocHtml(c.codigo)} - ${escapeDocHtml(c.nombre)} (${escapeDocHtml(c.tipo || c.naturaleza)})</option>`);
+            });
+            cuentaSel.innerHTML = currentOptions.join('');
+        }
+
+        const elCtas = document.getElementById('mayor-kpi-cuentas');
+        const elDebe = document.getElementById('mayor-kpi-debe');
+        const elHaber = document.getElementById('mayor-kpi-haber');
+        const elDiff = document.getElementById('mayor-kpi-diff');
+        if (elCtas) elCtas.textContent = String(mayor.totalCuentas || 0);
+        if (elDebe) elDebe.textContent = `$${(Number(mayor.totalDebe) || 0).toLocaleString('es-CL')}`;
+        if (elHaber) elHaber.textContent = `$${(Number(mayor.totalHaber) || 0).toLocaleString('es-CL')}`;
+        if (elDiff) {
+            const d = Number(mayor.diferencia) || 0;
+            elDiff.textContent = d === 0 ? 'Cuadrado ($0)' : `$${Math.abs(d).toLocaleString('es-CL')}`;
+            elDiff.style.color = d === 0 ? '#4ade80' : '#f87171';
+        }
+
+        if (!mayor.cuentas || mayor.cuentas.length === 0) {
+            container.innerHTML = '<div class="module-card" style="text-align: center; color: #888; padding: 24px;">No hay movimientos registrados para generar el Libro Mayor en este período.</div>';
+            return;
+        }
+
+        container.innerHTML = mayor.cuentas.map(cta => {
+            const saldoLabel = cta.saldoDeudor > 0
+                ? `<span style="color: #fca5a5;">Saldo Deudor: $${cta.saldoDeudor.toLocaleString('es-CL')}</span>`
+                : (cta.saldoAcreedor > 0
+                    ? `<span style="color: #86efac;">Saldo Acreedor: $${cta.saldoAcreedor.toLocaleString('es-CL')}</span>`
+                    : '<span style="color: #94a3b8;">Saldada ($0)</span>');
+
+            const rowsHtml = (cta.movimientos || []).map(m => {
+                const numText = m.numeroCorrelativo ? `#${m.numeroCorrelativo}` : 'S/N';
+                const asientoBtn = m.asientoId
+                    ? `<button type="button" class="btn-secondary" style="padding: 2px 7px; font-size: 11px; color: #2dd4bf;" onclick="openVerAsientoModal('${escapeDocHtml(m.asientoId)}')">${escapeDocHtml(numText)}</button>`
+                    : escapeDocHtml(numText);
+                const saldoFmt = m.saldoAcumulado < 0
+                    ? `-$${Math.abs(m.saldoAcumulado).toLocaleString('es-CL')}`
+                    : `$${Number(m.saldoAcumulado || 0).toLocaleString('es-CL')}`;
+
+                return `<tr>
+                    <td style="color: #cbd5e1; white-space: nowrap;">${escapeDocHtml(m.fecha || '-')}</td>
+                    <td>${asientoBtn}</td>
+                    <td style="color: #fff;">${escapeDocHtml(m.glosa || '-')}</td>
+                    <td style="text-align: right; color: #f87171;">${m.debe > 0 ? '$' + m.debe.toLocaleString('es-CL') : '-'}</td>
+                    <td style="text-align: right; color: #4ade80;">${m.haber > 0 ? '$' + m.haber.toLocaleString('es-CL') : '-'}</td>
+                    <td style="text-align: right; font-weight: 600; color: #e2e8f0;">${saldoFmt}</td>
+                </tr>`;
+            }).join('');
+
+            return `<div class="module-card">
+                <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 12px;">
+                    <div>
+                        <span style="color: #60a5fa; font-weight: 700; font-size: 15px;">${escapeDocHtml(cta.codigo)} — ${escapeDocHtml(cta.nombre)}</span>
+                        <span class="badge" style="margin-left: 8px; background: rgba(148,163,184,0.14); color: #cbd5e1; font-size: 11px;">${escapeDocHtml(cta.tipo || cta.naturaleza)} · Naturaleza ${escapeDocHtml(cta.naturaleza)}</span>
+                    </div>
+                    <div style="font-size: 13px; font-weight: 700;">${saldoLabel}</div>
+                </div>
+                <div class="table-container">
+                    <table class="editable-table" style="width: 100%;">
+                        <thead>
+                            <tr>
+                                <th style="width: 105px;">Fecha</th>
+                                <th style="width: 85px;">Asiento</th>
+                                <th>Glosa</th>
+                                <th style="text-align: right; width: 120px;">Debe</th>
+                                <th style="text-align: right; width: 120px;">Haber</th>
+                                <th style="text-align: right; width: 135px;">Saldo Acumulado</th>
+                            </tr>
+                        </thead>
+                        <tbody>${rowsHtml}</tbody>
+                        <tfoot>
+                            <tr style="font-weight: 700; border-top: 2px solid rgba(255,255,255,0.1);">
+                                <td colspan="3" style="text-align: right; padding: 10px;">TOTALES CUENTA ${escapeDocHtml(cta.codigo)}</td>
+                                <td style="text-align: right; padding: 10px; color: #f87171;">$${cta.totalDebe.toLocaleString('es-CL')}</td>
+                                <td style="text-align: right; padding: 10px; color: #4ade80;">$${cta.totalHaber.toLocaleString('es-CL')}</td>
+                                <td style="text-align: right; padding: 10px; color: #fff;">$${Math.abs(cta.saldoFinal).toLocaleString('es-CL')}</td>
+                            </tr>
+                        </tfoot>
+                    </table>
+                </div>
+            </div>`;
+        }).join('');
+    } catch (e) {
+        console.error(e);
+        container.innerHTML = '<div class="module-card" style="text-align: center; color: #f87171; padding: 24px;">Error de conexión al generar el Libro Mayor.</div>';
+    }
+};
+
 function exportToExcel() {
+    if (!window.XLSX) return alert('La librería Excel no está disponible.');
     const sel = document.getElementById('admin-contabilidad-rut');
-    const clientName = sel.options[sel.selectedIndex].text;
-    const periodo = document.getElementById('contabilidad-periodo').value || 'Histórico';
-    
-    const table = document.getElementById('table-contabilidad-excel');
-    
-    // Convert html table to sheet
+    const clientName = (sel && sel.selectedOptions && sel.selectedOptions[0] ? sel.selectedOptions[0].text : globalContabilidadRut || 'Cliente').replace(/[\\/:*?"<>|]/g, '_');
+    const periodo = document.getElementById('contabilidad-periodo')?.value || 'Historico';
     const wb = XLSX.utils.book_new();
-    const ws = XLSX.utils.table_to_sheet(table);
 
-    // Ajustar anchos de columna (aproximados)
-    ws['!cols'] = [
-        { wch: 12 }, // Fecha
-        { wch: 40 }, // Glosa
-        { wch: 30 }, // Cuenta
-        { wch: 15 }, // Cargo
-        { wch: 15 }, // Abono
-        { wch: 20 }  // Saldo
-    ];
+    if (activeContabilidadTab === 'mayor' && currentContabilidadMayor && Array.isArray(currentContabilidadMayor.cuentas)) {
+        const aoa = [
+            [`Libro Mayor — ${clientName}`],
+            [`Período: ${periodo}`],
+            [],
+            ['Código', 'Cuenta', 'Fecha', 'N° Asiento', 'Glosa', 'Debe', 'Haber', 'Saldo Acumulado']
+        ];
+        currentContabilidadMayor.cuentas.forEach(cta => {
+            (cta.movimientos || []).forEach(m => {
+                aoa.push([cta.codigo, cta.nombre, m.fecha, m.numeroCorrelativo ? `#${m.numeroCorrelativo}` : 'S/N', m.glosa, m.debe, m.haber, m.saldoAcumulado]);
+            });
+            aoa.push([cta.codigo, `TOTAL ${cta.nombre}`, '', '', cta.saldoDeudor > 0 ? 'Saldo Deudor' : (cta.saldoAcreedor > 0 ? 'Saldo Acreedor' : 'Saldada'), cta.totalDebe, cta.totalHaber, cta.saldoFinal]);
+            aoa.push([]);
+        });
+        const ws = XLSX.utils.aoa_to_sheet(aoa);
+        ws['!cols'] = [{ wch: 10 }, { wch: 30 }, { wch: 12 }, { wch: 12 }, { wch: 42 }, { wch: 14 }, { wch: 14 }, { wch: 16 }];
+        XLSX.utils.book_append_sheet(wb, ws, 'Libro Mayor');
+        XLSX.writeFile(wb, `Libro_Mayor_${clientName}_${periodo}.xlsx`);
+        return;
+    }
 
-    // Crear un array of arrays para la cabecera customizada
-    const headerRow = [
-        [`Contabilidad: ${clientName}`],
+    const aoa = [
+        [`Libro Diario — ${clientName}`],
         [`Período: ${periodo}`],
-        []
+        [],
+        ['N° Asiento', 'Fecha', 'Tipo / Origen', 'Código Cuenta', 'Cuenta', 'Glosa', 'Debe', 'Haber']
     ];
-    XLSX.utils.sheet_add_aoa(ws, headerRow, { origin: "A1" });
-    
-    // Como table_to_sheet extrae la tabla desde A1, necesitamos mover todo 3 filas hacia abajo
-    const tableWs = XLSX.utils.table_to_sheet(table);
-    XLSX.utils.sheet_add_json(ws, XLSX.utils.sheet_to_json(tableWs, {header: 1}), {skipHeader: true, origin: "A4"});
-
-    XLSX.utils.book_append_sheet(wb, ws, 'Libro Mayor');
-    
-    XLSX.writeFile(wb, `Libro_Mayor_${clientName}_${periodo}.xlsx`);
+    (currentContabilidadAsientos || []).forEach(asiento => {
+        (asiento.movimientos || []).forEach(m => {
+            aoa.push([
+                formatAsientoNum(asiento),
+                asiento.fecha || '',
+                asiento.tipoComprobante || asiento.origen || 'ASIENTO',
+                m.cuenta?.codigo || '',
+                m.cuenta?.nombre || '',
+                m.glosa || asiento.glosa || '',
+                Number(m.debe) || 0,
+                Number(m.haber) || 0
+            ]);
+        });
+    });
+    const ws = XLSX.utils.aoa_to_sheet(aoa);
+    ws['!cols'] = [{ wch: 12 }, { wch: 12 }, { wch: 18 }, { wch: 12 }, { wch: 30 }, { wch: 42 }, { wch: 14 }, { wch: 14 }];
+    XLSX.utils.book_append_sheet(wb, ws, 'Libro Diario');
+    XLSX.writeFile(wb, `Libro_Diario_${clientName}_${periodo}.xlsx`);
 }
 
 // ==========================================

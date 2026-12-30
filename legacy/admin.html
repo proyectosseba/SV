@@ -1418,67 +1418,127 @@
 
             <!-- VISTA: CONTABILIDAD (ADMIN GLOBAL) -->
             <div id="view-contabilidad-global" class="module-view" style="display: none;">
-                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px;">
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px; flex-wrap: wrap; gap: 12px;">
                     <div>
                         <h2 style="margin: 0; font-size: 24px;">Contabilidad General</h2>
-                        <p style="margin: 5px 0 0 0; color: var(--color-text-muted); font-size: 14px;">Revisa el libro diario e ingresos/egresos clasificados.</p>
+                        <p style="margin: 5px 0 0 0; color: var(--color-text-muted); font-size: 14px;">Libro Diario (asientos numerados, manuales, regularización y reversos) y Libro Mayor por cuenta.</p>
                     </div>
                 </div>
 
                 <div style="background: rgba(0,0,0,0.3); border: 1px solid var(--color-glass-border); border-radius: 10px; padding: 20px; margin-bottom: 20px;">
-                    <div style="display: grid; grid-template-columns: repeat(2, 1fr); gap: 15px;">
+                    <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 15px;">
                         <div class="context-group">
                             <label style="color:#aaa; font-size: 12px; display:block; margin-bottom:5px;">RUT Cliente</label>
-                            <select id="admin-contabilidad-rut" style="background: rgba(0,0,0,0.5); border: 1px solid var(--color-glass-border); padding: 12px; color: white; border-radius: 8px; width: 100%; font-size: 16px;" onchange="loadGlobalContabilidadData()">
+                            <select id="admin-contabilidad-rut" style="background: rgba(0,0,0,0.5); border: 1px solid var(--color-glass-border); padding: 12px; color: white; border-radius: 8px; width: 100%; font-size: 15px;" onchange="loadGlobalContabilidadData()">
                                 <option value="">Seleccione un cliente...</option>
                             </select>
+                        </div>
+                        <div class="context-group">
+                            <label style="color:#aaa; font-size: 12px; display:block; margin-bottom:5px;">Filtrar por Período (opcional)</label>
+                            <div style="display: flex; gap: 8px;">
+                                <input type="month" id="contabilidad-periodo" class="form-input" style="padding: 11px; border-radius: 8px; border: 1px solid rgba(255,255,255,0.1); background: rgba(255,255,255,0.05); color: white; flex: 1;" onchange="loadGlobalContabilidadData()">
+                                <button type="button" class="btn-secondary" style="padding: 10px 12px; font-size: 12px;" title="Ver todos los períodos" onclick="document.getElementById('contabilidad-periodo').value=''; loadGlobalContabilidadData();">Todos</button>
+                            </div>
                         </div>
                     </div>
                 </div>
 
-                <div id="global-contabilidad-content" style="display: none; margin-top: 20px;">
-                    <div style="display: flex; justify-content: space-between; align-items: flex-end; margin-bottom: 20px;">
-                        <div>
-                            <label style="font-size: 13px; color: #888; display: block; margin-bottom: 5px;">Filtrar por Período</label>
-                            <input type="month" id="contabilidad-periodo" class="form-input" style="padding: 10px; border-radius: 8px; border: 1px solid rgba(255,255,255,0.1); background: rgba(255,255,255,0.05); color: white;" onchange="loadGlobalContabilidadData()">
-                        </div>
-                        <div style="display: flex; gap: 10px; align-items: center;">
-                            <button class="btn-primary" id="btn-sync-dtes-asientos" onclick="sincronizarDtesAContabilidad()" style="padding: 10px 20px; font-size: 13px; display: flex; align-items: center; gap: 6px;">
-                                <i class="fas fa-sync-alt"></i> Sincronizar DTEs a Asientos
+                <div id="global-contabilidad-content" style="display: none; margin-top: 16px;">
+                    <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 16px;">
+                        <div class="sv-tabs-bar" role="tablist" style="margin-bottom: 0;">
+                            <button type="button" class="sv-tab-btn active" data-conta-tab="diario" onclick="switchContabilidadTab('diario')">
+                                <i class="fas fa-book"></i> Libro Diario (Asientos)
                             </button>
-                            <button class="btn-secondary" onclick="exportToExcel()" style="padding: 10px 20px; font-size: 13px; display: flex; align-items: center; gap: 5px;">
-                                <i class="fas fa-file-excel"></i> Exportar Excel (.xlsx)
+                            <button type="button" class="sv-tab-btn" data-conta-tab="mayor" onclick="switchContabilidadTab('mayor')">
+                                <i class="fas fa-layer-group"></i> Libro Mayor (Por Cuenta)
+                            </button>
+                        </div>
+                        <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
+                            <button type="button" class="btn-primary" id="btn-nuevo-asiento-manual" onclick="openAsientoEditorModal()" style="padding: 9px 16px; font-size: 13px; display: flex; align-items: center; gap: 6px;">
+                                <i class="fas fa-plus"></i> Nuevo Asiento Manual
+                            </button>
+                            <button type="button" class="btn-secondary" id="btn-numerar-asientos" onclick="numerarAsientosContabilidad()" style="padding: 9px 14px; font-size: 13px; display: flex; align-items: center; gap: 6px;" title="Asignar numeración correlativa cronológica">
+                                <i class="fas fa-list-ol"></i> Numerar
+                            </button>
+                            <button type="button" class="btn-secondary" id="btn-sync-dtes-asientos" onclick="sincronizarDtesAContabilidad()" style="padding: 9px 14px; font-size: 13px; display: flex; align-items: center; gap: 6px;">
+                                <i class="fas fa-sync-alt"></i> Sincronizar DTEs
+                            </button>
+                            <button type="button" class="btn-secondary" onclick="exportToExcel()" style="padding: 9px 14px; font-size: 13px; display: flex; align-items: center; gap: 6px;">
+                                <i class="fas fa-file-excel"></i> Exportar Excel
                             </button>
                         </div>
                     </div>
-                    <div class="module-card">
-                        <h4 style="margin-top: 0;">Libro de Ingresos y Egresos (Clasificados y Conciliados)</h4>
-                        <div class="table-container">
-                            <table class="editable-table" id="table-contabilidad-excel">
-                                <thead>
-                                    <tr>
-                                        <th>Fecha</th>
-                                        <th>Glosa Bancaria</th>
-                                        <th>Cuenta Contable / Match</th>
-                                        <th style="text-align: right;">Cargo</th>
-                                        <th style="text-align: right;">Abono</th>
-                                        <th style="text-align: right;">Saldo Acumulado</th>
-                                    </tr>
-                                </thead>
-                                <tbody id="global-table-contabilidad-body">
-                                    <tr>
-                                        <td colspan="6" style="text-align: center; color: #888; font-style: italic; padding: 20px;">Selecciona un cliente...</td>
-                                    </tr>
-                                </tbody>
-                                <tfoot>
-                                    <tr style="background: rgba(255,255,255,0.02); font-weight: bold; border-top: 2px solid rgba(255,255,255,0.1);">
-                                        <td colspan="3" style="text-align: right; padding: 15px;">TOTAL PERÍODO</td>
-                                        <td id="contabilidad-total-cargo" style="text-align: right; padding: 15px; color: #ff6b6b;">$0</td>
-                                        <td id="contabilidad-total-abono" style="text-align: right; padding: 15px; color: #4ade80;">$0</td>
-                                        <td id="contabilidad-diferencia" style="text-align: right; padding: 15px; color: white;">$0</td>
-                                    </tr>
-                                </tfoot>
-                            </table>
+
+                    <!-- PESTAÑA 1: LIBRO DIARIO -->
+                    <div id="conta-tab-diario" class="sv-tab-panel active">
+                        <div class="module-card">
+                            <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 12px;">
+                                <h4 style="margin: 0;">Libro Diario — Asientos Contables</h4>
+                                <span id="contabilidad-asientos-count" style="font-size: 12px; color: #94a3b8;">0 asientos</span>
+                            </div>
+                            <div class="table-container">
+                                <table class="editable-table" id="table-contabilidad-excel">
+                                    <thead>
+                                        <tr>
+                                            <th style="width: 72px;">N°</th>
+                                            <th style="width: 105px;">Fecha</th>
+                                            <th>Glosa / Cuentas</th>
+                                            <th style="width: 150px;">Tipo / Origen</th>
+                                            <th style="text-align: right; width: 120px;">Debe</th>
+                                            <th style="text-align: right; width: 120px;">Haber</th>
+                                            <th style="text-align: right; width: 220px;">Acciones</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody id="global-table-contabilidad-body">
+                                        <tr>
+                                            <td colspan="7" style="text-align: center; color: #888; font-style: italic; padding: 20px;">Selecciona un cliente...</td>
+                                        </tr>
+                                    </tbody>
+                                    <tfoot>
+                                        <tr style="background: rgba(255,255,255,0.02); font-weight: bold; border-top: 2px solid rgba(255,255,255,0.1);">
+                                            <td colspan="4" style="text-align: right; padding: 14px;">TOTAL PERÍODO</td>
+                                            <td id="contabilidad-total-cargo" style="text-align: right; padding: 14px; color: #ff6b6b;">$0</td>
+                                            <td id="contabilidad-total-abono" style="text-align: right; padding: 14px; color: #4ade80;">$0</td>
+                                            <td id="contabilidad-diferencia" style="text-align: right; padding: 14px; color: white;">Cuadrado ($0)</td>
+                                        </tr>
+                                    </tfoot>
+                                </table>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- PESTAÑA 2: LIBRO MAYOR -->
+                    <div id="conta-tab-mayor" class="sv-tab-panel" style="display: none;">
+                        <div class="module-card" style="margin-bottom: 16px;">
+                            <div style="display: flex; justify-content: space-between; align-items: flex-end; flex-wrap: wrap; gap: 12px;">
+                                <div style="flex: 1 1 280px;">
+                                    <label style="font-size: 12px; color: #94a3b8; display: block; margin-bottom: 5px;">Filtrar por Cuenta Contable</label>
+                                    <select id="mayor-cuenta-select" class="form-input" style="width: 100%; background: rgba(0,0,0,0.45); color: white;" onchange="loadLibroMayorData()">
+                                        <option value="">Todas las cuentas con movimiento</option>
+                                    </select>
+                                </div>
+                                <div style="display: flex; gap: 12px; flex-wrap: wrap;">
+                                    <div style="background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.08); border-radius: 8px; padding: 8px 14px;">
+                                        <div style="font-size: 11px; color: #94a3b8;">Cuentas</div>
+                                        <div id="mayor-kpi-cuentas" style="font-size: 16px; font-weight: 700; color: #fff;">0</div>
+                                    </div>
+                                    <div style="background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.08); border-radius: 8px; padding: 8px 14px;">
+                                        <div style="font-size: 11px; color: #94a3b8;">Total Debe</div>
+                                        <div id="mayor-kpi-debe" style="font-size: 16px; font-weight: 700; color: #f87171;">$0</div>
+                                    </div>
+                                    <div style="background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.08); border-radius: 8px; padding: 8px 14px;">
+                                        <div style="font-size: 11px; color: #94a3b8;">Total Haber</div>
+                                        <div id="mayor-kpi-haber" style="font-size: 16px; font-weight: 700; color: #4ade80;">$0</div>
+                                    </div>
+                                    <div style="background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.08); border-radius: 8px; padding: 8px 14px;">
+                                        <div style="font-size: 11px; color: #94a3b8;">Cuadratura</div>
+                                        <div id="mayor-kpi-diff" style="font-size: 16px; font-weight: 700; color: #4ade80;">$0</div>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                        <div id="libro-mayor-container" style="display: flex; flex-direction: column; gap: 16px;">
+                            <div class="module-card" style="text-align: center; color: #888; padding: 24px;">Selecciona un cliente para generar el Libro Mayor.</div>
                         </div>
                     </div>
                 </div>
@@ -3736,6 +3796,127 @@
                 <button type="button" id="btn-submit-resp-alerta" class="btn-primary" onclick="submitResolveAlertModal()">
                     <i class="fas fa-paper-plane"></i> Guardar y Enviar
                 </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Modal Visualizar Asiento Contable (Comprobante) -->
+    <div id="modal-ver-asiento" class="modal-overlay" style="display: none;">
+        <div class="modal-content" style="max-width: 760px;">
+            <div class="modal-header">
+                <div>
+                    <h3 id="ver-asiento-titulo" style="margin: 0;"><i class="fas fa-file-invoice" style="color: #2dd4bf; margin-right: 8px;"></i>Comprobante de Asiento</h3>
+                    <div id="ver-asiento-meta" style="font-size: 12px; color: #94a3b8; margin-top: 4px;"></div>
+                </div>
+                <button type="button" class="close-modal" onclick="closeVerAsientoModal()"><i class="fas fa-times"></i></button>
+            </div>
+            <div class="modal-body" style="padding: 20px;">
+                <div id="ver-asiento-badges" style="display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px;"></div>
+                <div style="background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.08); border-radius: 8px; padding: 12px; margin-bottom: 14px;">
+                    <div style="font-size: 11px; color: #94a3b8; text-transform: uppercase;">Glosa General</div>
+                    <div id="ver-asiento-glosa" style="color: #fff; font-weight: 500; margin-top: 4px;">-</div>
+                </div>
+                <div class="table-container">
+                    <table class="editable-table" style="width: 100%;">
+                        <thead>
+                            <tr>
+                                <th style="width: 90px;">Código</th>
+                                <th>Cuenta Contable</th>
+                                <th>Glosa Línea</th>
+                                <th style="text-align: right; width: 120px;">Debe</th>
+                                <th style="text-align: right; width: 120px;">Haber</th>
+                            </tr>
+                        </thead>
+                        <tbody id="ver-asiento-lines"></tbody>
+                        <tfoot>
+                            <tr style="font-weight: 700; border-top: 2px solid rgba(255,255,255,0.12);">
+                                <td colspan="3" style="text-align: right; padding: 10px;">TOTALES</td>
+                                <td id="ver-asiento-total-debe" style="text-align: right; padding: 10px; color: #f87171;">$0</td>
+                                <td id="ver-asiento-total-haber" style="text-align: right; padding: 10px; color: #4ade80;">$0</td>
+                            </tr>
+                        </tfoot>
+                    </table>
+                </div>
+                <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin-top: 18px;">
+                    <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                        <button type="button" id="btn-ver-asiento-editar" class="btn-secondary" style="padding: 8px 14px; font-size: 13px;"><i class="fas fa-edit"></i> Editar / Regularizar</button>
+                        <button type="button" id="btn-ver-asiento-reversar" class="btn-secondary" style="padding: 8px 14px; font-size: 13px; color: #fbbf24; border-color: rgba(251,191,36,0.4);"><i class="fas fa-undo"></i> Reversar</button>
+                        <button type="button" id="btn-ver-asiento-eliminar" class="btn-secondary" style="padding: 8px 14px; font-size: 13px; color: #f87171; border-color: rgba(248,113,113,0.4);"><i class="fas fa-trash-alt"></i> Eliminar</button>
+                    </div>
+                    <button type="button" class="btn-primary" onclick="closeVerAsientoModal()" style="padding: 8px 16px; font-size: 13px;">Cerrar</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Modal Crear / Editar (Regularizar) Asiento Contable Manual -->
+    <div id="modal-editor-asiento" class="modal-overlay" style="display: none;">
+        <div class="modal-content" style="max-width: 820px; max-height: 90vh; overflow-y: auto;">
+            <div class="modal-header">
+                <div>
+                    <h3 id="editor-asiento-titulo" style="margin: 0;"><i class="fas fa-pen-nib" style="color: #2dd4bf; margin-right: 8px;"></i>Nuevo Asiento Contable Manual</h3>
+                    <div id="editor-asiento-subtitulo" style="font-size: 12px; color: #94a3b8; margin-top: 4px;">Partida doble obligatoria (Total Debe = Total Haber)</div>
+                </div>
+                <button type="button" class="close-modal" onclick="closeAsientoEditorModal()"><i class="fas fa-times"></i></button>
+            </div>
+            <div class="modal-body" style="padding: 20px;">
+                <input type="hidden" id="editor-asiento-id" value="">
+                <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; margin-bottom: 14px;">
+                    <div>
+                        <label style="font-size: 12px; color: #94a3b8; display: block; margin-bottom: 4px;">Fecha del Asiento</label>
+                        <input type="date" id="editor-asiento-fecha" class="form-input" style="width: 100%;">
+                    </div>
+                    <div>
+                        <label style="font-size: 12px; color: #94a3b8; display: block; margin-bottom: 4px;">Tipo de Comprobante</label>
+                        <select id="editor-asiento-tipo" class="form-input" style="width: 100%; background: rgba(0,0,0,0.45); color: white;">
+                            <option value="TRASPASO">Traspaso</option>
+                            <option value="INGRESO">Ingreso</option>
+                            <option value="EGRESO">Egreso</option>
+                            <option value="AJUSTE">Ajuste / Regularización</option>
+                            <option value="APERTURA">Apertura de Ejercicio</option>
+                        </select>
+                    </div>
+                </div>
+                <div style="margin-bottom: 14px;">
+                    <label style="font-size: 12px; color: #94a3b8; display: block; margin-bottom: 4px;">Glosa General</label>
+                    <input type="text" id="editor-asiento-glosa" class="form-input" style="width: 100%;" placeholder="Ej: Provisión honorarios profesionales mes diciembre 2026">
+                </div>
+                <div id="editor-asiento-motivo-wrap" style="display: none; margin-bottom: 14px;">
+                    <label style="font-size: 12px; color: #fbbf24; display: block; margin-bottom: 4px;">Motivo de Regularización / Edición (auditoría)</label>
+                    <input type="text" id="editor-asiento-motivo" class="form-input" style="width: 100%;" placeholder="Ej: Reclasificación de cuenta 4101 a 4102 Ingresos por Honorarios">
+                </div>
+
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
+                    <strong style="font-size: 13px; color: #e2e8f0;">Líneas del Asiento (Debe / Haber)</strong>
+                    <button type="button" class="btn-secondary" onclick="addAsientoEditorLine()" style="padding: 5px 12px; font-size: 12px;"><i class="fas fa-plus"></i> Agregar Línea</button>
+                </div>
+                <div class="table-container" style="margin-bottom: 14px;">
+                    <table class="editable-table" style="width: 100%;">
+                        <thead>
+                            <tr>
+                                <th style="min-width: 240px;">Cuenta (Plan de Cuentas)</th>
+                                <th>Glosa Línea (opcional)</th>
+                                <th style="width: 125px; text-align: right;">Debe ($)</th>
+                                <th style="width: 125px; text-align: right;">Haber ($)</th>
+                                <th style="width: 44px;"></th>
+                            </tr>
+                        </thead>
+                        <tbody id="asiento-editor-lines"></tbody>
+                    </table>
+                </div>
+
+                <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; padding: 12px; border-radius: 8px; background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.08); margin-bottom: 16px;">
+                    <div style="display: flex; gap: 18px; flex-wrap: wrap; font-size: 13px;">
+                        <span>Total Debe: <strong id="editor-total-debe" style="color: #f87171;">$0</strong></span>
+                        <span>Total Haber: <strong id="editor-total-haber" style="color: #4ade80;">$0</strong></span>
+                    </div>
+                    <span id="editor-cuadratura-badge" class="badge" style="background: rgba(248,113,113,0.16); color: #f87171;">Ingresa al menos 2 líneas cuadradas</span>
+                </div>
+
+                <div style="display: flex; justify-content: flex-end; gap: 10px;">
+                    <button type="button" class="btn-secondary" onclick="closeAsientoEditorModal()" style="padding: 8px 16px;">Cancelar</button>
+                    <button type="button" id="btn-guardar-asiento-manual" class="btn-primary" onclick="guardarAsientoManual()" style="padding: 8px 18px;" disabled>Guardar Asiento</button>
+                </div>
             </div>
         </div>
     </div>
