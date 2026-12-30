@@ -2420,58 +2420,7 @@
                     </div>
                 </div>
 
-                <!-- Modal Eliminación Segura de Documento (Portal vs Papelera Drive) -->
-                <div id="admin-delete-doc-modal" class="modal-overlay" style="display: none;">
-                    <div class="modal-content" style="max-width: 480px;">
-                        <div class="modal-header">
-                            <h3 style="margin: 0;"><i class="fas fa-trash-alt" style="color: #f87171; margin-right: 8px;"></i>Eliminar Documento</h3>
-                            <button class="close-modal" onclick="closeAdminDeleteDocModal()"><i class="fas fa-times"></i></button>
-                        </div>
-                        <div class="modal-body" style="padding: 20px;">
-                            <p style="margin: 0 0 14px 0; color: #cbd5e1; font-size: 14px;">
-                                Documento: <strong id="admin-delete-doc-name" style="color: #fff;">-</strong><br>
-                                Cliente: <span id="admin-delete-doc-client" style="color: #94a3b8;">-</span>
-                            </p>
 
-                            <input type="hidden" id="admin-delete-doc-id" value="">
-                            <input type="hidden" id="admin-delete-doc-client-id" value="">
-
-                            <div style="display: flex; flex-direction: column; gap: 10px; margin-bottom: 16px;">
-                                <label style="display: flex; align-items: flex-start; gap: 10px; padding: 12px; border-radius: 8px; border: 1px solid rgba(148,163,184,0.25); background: rgba(255,255,255,0.03); cursor: pointer;">
-                                    <input type="radio" name="admin-delete-doc-mode" value="portal_only" checked onchange="onAdminDeleteModeChange()" style="margin-top: 3px;">
-                                    <div>
-                                        <div style="font-weight: 600; color: #f8fafc;">Eliminar solo del portal (Recomendado)</div>
-                                        <div style="font-size: 12px; color: #94a3b8; margin-top: 2px;">Quita el registro de las bandejas del portal y mantiene el respaldo físico intacto en Google Drive.</div>
-                                    </div>
-                                </label>
-
-                                <label style="display: flex; align-items: flex-start; gap: 10px; padding: 12px; border-radius: 8px; border: 1px solid rgba(248,113,113,0.35); background: rgba(248,113,113,0.06); cursor: pointer;">
-                                    <input type="radio" name="admin-delete-doc-mode" value="trash_drive" onchange="onAdminDeleteModeChange()" style="margin-top: 3px;">
-                                    <div>
-                                        <div style="font-weight: 600; color: #fca5a5;">Eliminar del portal y mover a papelera en Google Drive</div>
-                                        <div style="font-size: 12px; color: #cbd5e1; margin-top: 2px;">Quita el registro del portal y envía el archivo en Google Drive a la papelera.</div>
-                                    </div>
-                                </label>
-                            </div>
-
-                            <div id="admin-delete-drive-warning" style="display: none; padding: 12px; border-radius: 8px; background: rgba(245,158,11,0.12); border: 1px solid rgba(245,158,11,0.45); margin-bottom: 16px; font-size: 12px; color: #fde68a;">
-                                <div style="font-weight: 600; margin-bottom: 6px;">⚠️ Advertencia sobre respaldo en Google Drive</div>
-                                <div style="margin-bottom: 10px;">El archivo se moverá a la papelera de Google Drive (recuperable solo mientras Drive conserve la papelera). Si el documento se necesita como respaldo tributario, elige <strong>Eliminar solo del portal</strong>.</div>
-                                <label style="display: flex; align-items: center; gap: 8px; cursor: pointer; color: #fff;">
-                                    <input type="checkbox" id="admin-delete-drive-confirm" onchange="onAdminDeleteModeChange()">
-                                    <span>Confirmo que deseo mover también el respaldo en Drive a la papelera</span>
-                                </label>
-                            </div>
-
-                            <div style="display: flex; gap: 10px; justify-content: flex-end;">
-                                <button type="button" class="btn-secondary" onclick="closeAdminDeleteDocModal()" style="padding: 8px 16px; border-radius: 8px;">Cancelar</button>
-                                <button type="button" id="btn-confirm-admin-delete-doc" class="btn btn-primary" onclick="confirmAdminDeleteDocument()" style="background: #dc2626; border-color: #dc2626; padding: 8px 16px; border-radius: 8px;">
-                                    Eliminar del portal
-                                </button>
-                            </div>
-                        </div>
-                    </div>
-                </div>
                 
                 <!-- Filtros Gestión Documental -->
                 <div class="doc-filters-bar" style="background: rgba(255,255,255,0.02); border: 1px solid rgba(255,255,255,0.05); border-radius: 12px; padding: 20px; margin-bottom: 16px; display: grid; grid-template-columns: repeat(auto-fit, minmax(185px, 1fr)); gap: 15px; width: 100%; max-width: 100%; min-width: 0; box-sizing: border-box;">
@@ -3691,6 +3640,59 @@
             <div style="display: flex; justify-content: flex-end; gap: 10px; margin-top: 18px;">
                 <button type="button" class="btn-secondary" onclick="closeClassifyDocumentModal()">Cancelar</button>
                 <button type="button" id="btn-save-classify-doc" class="btn-primary" onclick="guardarClasificacionDocumento()">Guardar Clasificación</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Modal Eliminación Segura de Documento (Portal vs Papelera Drive) -->
+    <div id="admin-delete-doc-modal" class="modal-overlay" style="display: none;">
+        <div class="modal-content" style="max-width: 480px;">
+            <div class="modal-header">
+                <h3 style="margin: 0;"><i class="fas fa-trash-alt" style="color: #f87171; margin-right: 8px;"></i>Eliminar Documento</h3>
+                <button class="close-modal" onclick="closeAdminDeleteDocModal()"><i class="fas fa-times"></i></button>
+            </div>
+            <div class="modal-body" style="padding: 20px;">
+                <p style="margin: 0 0 14px 0; color: #cbd5e1; font-size: 14px;">
+                    Documento: <strong id="admin-delete-doc-name" style="color: #fff;">-</strong><br>
+                    Cliente: <span id="admin-delete-doc-client" style="color: #94a3b8;">-</span>
+                </p>
+
+                <input type="hidden" id="admin-delete-doc-id" value="">
+                <input type="hidden" id="admin-delete-doc-client-id" value="">
+
+                <div style="display: flex; flex-direction: column; gap: 10px; margin-bottom: 16px;">
+                    <label style="display: flex; align-items: flex-start; gap: 10px; padding: 12px; border-radius: 8px; border: 1px solid rgba(148,163,184,0.25); background: rgba(255,255,255,0.03); cursor: pointer;">
+                        <input type="radio" name="admin-delete-doc-mode" value="portal_only" checked onchange="onAdminDeleteModeChange()" style="margin-top: 3px;">
+                        <div>
+                            <div style="font-weight: 600; color: #f8fafc;">Eliminar solo del portal (Recomendado)</div>
+                            <div style="font-size: 12px; color: #94a3b8; margin-top: 2px;">Quita el registro de las bandejas del portal y mantiene el respaldo físico intacto en Google Drive.</div>
+                        </div>
+                    </label>
+
+                    <label style="display: flex; align-items: flex-start; gap: 10px; padding: 12px; border-radius: 8px; border: 1px solid rgba(248,113,113,0.35); background: rgba(248,113,113,0.06); cursor: pointer;">
+                        <input type="radio" name="admin-delete-doc-mode" value="trash_drive" onchange="onAdminDeleteModeChange()" style="margin-top: 3px;">
+                        <div>
+                            <div style="font-weight: 600; color: #fca5a5;">Eliminar del portal y mover a papelera en Google Drive</div>
+                            <div style="font-size: 12px; color: #cbd5e1; margin-top: 2px;">Quita el registro del portal y envía el archivo en Google Drive a la papelera.</div>
+                        </div>
+                    </label>
+                </div>
+
+                <div id="admin-delete-drive-warning" style="display: none; padding: 12px; border-radius: 8px; background: rgba(245,158,11,0.12); border: 1px solid rgba(245,158,11,0.45); margin-bottom: 16px; font-size: 12px; color: #fde68a;">
+                    <div style="font-weight: 600; margin-bottom: 6px;">⚠️ Advertencia sobre respaldo en Google Drive</div>
+                    <div style="margin-bottom: 10px;">El archivo se moverá a la papelera de Google Drive (recuperable solo mientras Drive conserve la papelera). Si el documento se necesita como respaldo tributario, elige <strong>Eliminar solo del portal</strong>.</div>
+                    <label style="display: flex; align-items: center; gap: 8px; cursor: pointer; color: #fff;">
+                        <input type="checkbox" id="admin-delete-drive-confirm" onchange="onAdminDeleteModeChange()">
+                        <span>Confirmo que deseo mover también el respaldo en Drive a la papelera</span>
+                    </label>
+                </div>
+
+                <div style="display: flex; gap: 10px; justify-content: flex-end;">
+                    <button type="button" class="btn-secondary" onclick="closeAdminDeleteDocModal()" style="padding: 8px 16px; border-radius: 8px;">Cancelar</button>
+                    <button type="button" id="btn-confirm-admin-delete-doc" class="btn btn-primary" onclick="confirmAdminDeleteDocument()" style="background: #dc2626; border-color: #dc2626; padding: 8px 16px; border-radius: 8px;">
+                        Eliminar del portal
+                    </button>
+                </div>
             </div>
         </div>
     </div>
