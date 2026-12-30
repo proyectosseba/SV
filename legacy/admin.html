@@ -12,15 +12,16 @@
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
     <style>
         :root {
-            --color-primary: #02ba9c; /* Verde turquesa para admin */
-            --color-primary-hover: #04d9b6;
+            color-scheme: dark;
+            --color-primary: #9c02ba; /* Morado corporativo fiel a página principal */
+            --color-primary-hover: #b804d9;
             --color-secondary: #1a1a24;
-            --color-bg: #0f1219; /* Ms oscuro para admin */
-            --color-sidebar: #0a0c10;
-            --color-glass: rgba(255, 255, 255, 0.03);
+            --color-bg: #14141c;
+            --color-sidebar: #101016;
+            --color-glass: rgba(255, 255, 255, 0.025);
             --color-glass-border: rgba(255, 255, 255, 0.08);
-            --color-text-main: #f0f0f0;
-            --color-text-muted: #999;
+            --color-text-main: #f4f4f8;
+            --color-text-muted: #b8c0cc;
         }
 
         * { box-sizing: border-box; }
@@ -51,8 +52,8 @@
         }
 
         .bg-glow {
-            position: fixed; top: -10%; left: 200px; width: 800px; height: 800px;
-            background: radial-gradient(circle, rgba(2,186,156,0.08) 0%, rgba(0,0,0,0) 60%);
+            position: fixed; top: -15%; right: -5%; width: 780px; height: 780px;
+            background: radial-gradient(circle, rgba(156,2,186,0.14) 0%, rgba(0,0,0,0) 65%);
             border-radius: 50%; z-index: 0; pointer-events: none;
         }
 
@@ -101,7 +102,7 @@
         .sidebar-logo-container { display: flex; flex-direction: column; }
         .sidebar-logo { font-size: 22px; font-weight: 800; color: white; margin: 0; letter-spacing: -0.5px; transition: font-size 0.2s ease;}
         .sidebar-logo span { color: var(--color-primary); }
-        .sidebar-badge { font-size: 10px; font-weight: 700; background: rgba(2,186,156,0.2); color: #02ba9c; padding: 3px 8px; border-radius: 4px; align-self: flex-start; letter-spacing: 1px; display: inline-block; margin-top: 2px; transition: opacity 0.2s ease;}
+        .sidebar-badge { font-size: 10px; font-weight: 700; background: rgba(156,2,186,0.2); color: #d870f0; padding: 3px 8px; border-radius: 999px; align-self: flex-start; letter-spacing: 1px; display: inline-block; margin-top: 2px; transition: opacity 0.2s ease;}
 
         .sidebar-menu { 
             padding: 20px 10px; flex: 1; overflow-y: auto; overflow-x: hidden; display: flex; flex-direction: column; gap: 5px; 
@@ -111,18 +112,18 @@
         .sidebar-menu::-webkit-scrollbar {
             display: none; /* Chrome/Safari/Opera */
         }
-        .menu-item { display: flex; align-items: center; gap: 12px; padding: 12px 15px; border-radius: 8px; color: var(--color-text-main); text-decoration: none; font-size: 14px; font-weight: 500; transition: all 0.2s ease; cursor: pointer; white-space: nowrap;}
-        .menu-item:hover { background: rgba(255,255,255,0.05); }
-        .menu-item.active { background: linear-gradient(90deg, rgba(2,186,156,0.2) 0%, rgba(2,186,156,0) 100%); border-left: 3px solid var(--color-primary); color: white; font-weight: 600; }
-        .menu-icon { font-size: 16px; opacity: 0.8; }
-        .menu-item.active .menu-icon { opacity: 1; }
+        .menu-item { display: flex; align-items: center; gap: 12px; padding: 11px 14px; border-radius: 10px; color: var(--color-text-main); text-decoration: none; font-size: 13.5px; font-weight: 500; transition: all 0.2s ease; cursor: pointer; white-space: nowrap;}
+        .menu-item:hover { background: rgba(255,255,255,0.05); color: #fff; }
+        .menu-item.active { background: linear-gradient(90deg, rgba(156,2,186,0.22) 0%, rgba(156,2,186,0.02) 100%); border-left: 3px solid var(--color-primary); color: white; font-weight: 600; }
+        .menu-icon { font-size: 15px; opacity: 0.85; }
+        .menu-item.active .menu-icon { opacity: 1; color: #d870f0; }
 
         /* --- MAIN CONTENT --- */
         .main-wrapper { flex: 1; display: flex; flex-direction: column; position: relative; z-index: 1; min-width: 0; max-width: 100%; overflow-x: hidden; }
-        .topbar { height: 70px; background: rgba(15, 18, 25, 0.8); backdrop-filter: blur(10px); border-bottom: 1px solid var(--color-glass-border); display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 0 24px; min-width: 0; max-width: 100%; }
-        .topbar-title { font-size: 18px; font-weight: 600; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .topbar { height: 70px; background: rgba(20, 20, 28, 0.85); backdrop-filter: blur(12px); border-bottom: 1px solid var(--color-glass-border); display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 0 24px; min-width: 0; max-width: 100%; }
+        .topbar-title { font-size: 18px; font-weight: 700; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; letter-spacing: -0.2px; }
         .user-profile { display: flex; align-items: center; gap: 12px; flex-shrink: 0; }
-        .avatar { width: 35px; height: 35px; border-radius: 50%; background: var(--color-primary); display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 14px; color: black; }
+        .avatar { width: 35px; height: 35px; border-radius: 50%; background: var(--color-primary); display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 14px; color: #ffffff; box-shadow: 0 4px 12px rgba(156, 2, 186, 0.35); }
 
         .content-area { flex: 1; min-width: 0; width: 100%; max-width: 100%; padding: 24px; overflow-y: auto; overflow-x: hidden; }
         .module-view { width: 100%; max-width: 100%; min-width: 0; }
@@ -131,22 +132,23 @@
             width: 100%;
             max-width: 100%;
             min-width: 0;
-            background: rgba(15, 23, 42, 0.72);
-            border: 1px solid rgba(148, 163, 184, 0.25);
+            background: #1a1a24;
+            border: 1px solid rgba(255, 255, 255, 0.16);
             border-radius: 8px;
             color: var(--color-text-main);
             font-size: 13px;
             outline: none;
             text-overflow: ellipsis;
+            color-scheme: dark;
         }
-        .form-input:focus { border-color: var(--color-primary); }
+        .form-input:focus { border-color: var(--color-primary); box-shadow: 0 0 0 2px rgba(156, 2, 186, 0.22); }
 
         .modal-overlay {
             position: fixed; inset: 0; background: rgba(0, 0, 0, 0.8); z-index: 9999;
             align-items: center; justify-content: center; padding: 16px;
         }
         .modal-content {
-            background: #141824; border: 1px solid var(--color-glass-border); border-radius: 12px;
+            background: #16151d; border: 1px solid rgba(156, 2, 186, 0.35); border-radius: 14px;
             color: var(--color-text-main); width: 100%; max-width: 520px; overflow: hidden;
             box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
         }
@@ -155,7 +157,7 @@
             padding: 16px 20px; border-bottom: 1px solid var(--color-glass-border);
         }
         .close-modal {
-            background: transparent; border: none; color: #94a3b8; font-size: 18px;
+            background: transparent; border: none; color: var(--color-text-muted); font-size: 18px;
             cursor: pointer; padding: 4px 8px; line-height: 1;
         }
         .close-modal:hover { color: #ffffff; }
@@ -164,25 +166,25 @@
         .sv-tabs-bar {
             display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 18px;
             padding: 6px; background: rgba(255, 255, 255, 0.03);
-            border: 1px solid var(--color-glass-border); border-radius: 10px;
+            border: 1px solid var(--color-glass-border); border-radius: 12px;
         }
         .sv-tab-btn {
             display: inline-flex; align-items: center; gap: 8px;
-            padding: 9px 14px; border-radius: 8px; border: 1px solid transparent;
-            background: transparent; color: #94a3b8; font-size: 13px; font-weight: 600;
+            padding: 9px 14px; border-radius: 999px; border: 1px solid transparent;
+            background: transparent; color: var(--color-text-muted); font-size: 13px; font-weight: 600;
             cursor: pointer; transition: all 0.18s ease;
         }
         .sv-tab-btn:hover { color: #ffffff; background: rgba(255, 255, 255, 0.05); }
         .sv-tab-btn.active {
-            color: #ffffff; background: rgba(2, 186, 156, 0.16);
-            border-color: rgba(2, 186, 156, 0.45);
+            color: #ffffff; background: rgba(156, 2, 186, 0.2);
+            border-color: rgba(156, 2, 186, 0.48);
         }
         .sv-tab-panel { display: none; }
         .sv-tab-panel.active { display: block; }
         .sv-module-chip {
             display: inline-flex; align-items: center; gap: 6px;
             padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 600;
-            background: rgba(2, 186, 156, 0.14); border: 1px solid rgba(2, 186, 156, 0.35); color: #5eead4;
+            background: rgba(156, 2, 186, 0.16); border: 1px solid rgba(156, 2, 186, 0.38); color: #e9d5ff;
         }
 
         /* --- DIRECTORIO & DETALLE DEL CLIENTE (RESPONSIVE SIN OVERFLOW) --- */
@@ -436,31 +438,31 @@
             .f29-compact-bar { grid-template-columns: 1fr; }
         }
         
-        .module-card { background: var(--color-glass); border: 1px solid var(--color-glass-border); border-radius: 12px; padding: 24px; box-shadow: 0 10px 30px rgba(0,0,0,0.2); display: flex; flex-direction: column; gap: 20px; width: 100%; max-width: 100%; min-width: 0; overflow-x: auto; }
+        .module-card { background: var(--color-glass); border: 1px solid var(--color-glass-border); border-radius: 14px; padding: 24px; box-shadow: 0 10px 30px rgba(0,0,0,0.22); display: flex; flex-direction: column; gap: 20px; width: 100%; max-width: 100%; min-width: 0; overflow-x: auto; }
         .module-header h2 { color: white; margin: 0 0 5px 0; font-size: 24px; font-weight: 700; }
         .module-header p { color: var(--color-text-muted); margin: 0; font-size: 14px; }
 
-        .btn-primary { padding: 12px 24px; background-color: var(--color-primary); color: #000; border: none; border-radius: 6px; cursor: pointer; font-weight: 700; font-size: 14px; transition: all 0.2s ease; }
-        .btn-primary:hover { background-color: var(--color-primary-hover); transform: translateY(-1px); }
-        .btn-primary:disabled { opacity: 0.5; cursor: not-allowed; transform: none; }
+        .btn-primary { padding: 11px 22px; background-color: var(--color-primary); color: #ffffff; border: 1px solid transparent; border-radius: 999px; cursor: pointer; font-weight: 600; font-size: 13.5px; transition: all 0.2s ease; box-shadow: 0 6px 18px rgba(156, 2, 186, 0.28); }
+        .btn-primary:hover { background-color: var(--color-primary-hover); transform: translateY(-1px); box-shadow: 0 8px 22px rgba(156, 2, 186, 0.4); }
+        .btn-primary:disabled { opacity: 0.5; cursor: not-allowed; transform: none; box-shadow: none; }
 
-        .btn-secondary { padding: 8px 16px; background-color: rgba(255,255,255,0.05); color: white; border: 1px solid var(--color-glass-border); border-radius: 6px; cursor: pointer; font-weight: 600; font-size: 13px; transition: all 0.2s; }
-        .btn-secondary:hover { background-color: rgba(255,255,255,0.1); }
+        .btn-secondary { padding: 9px 18px; background-color: rgba(255,255,255,0.04); color: #f8fafc; border: 1px solid rgba(255,255,255,0.24); border-radius: 999px; cursor: pointer; font-weight: 600; font-size: 13px; transition: all 0.2s ease; }
+        .btn-secondary:hover { background-color: rgba(255,255,255,0.1); border-color: rgba(255,255,255,0.42); color: #ffffff; }
 
-        .table-container { flex: 1; overflow-x: auto; border: 1px solid var(--color-glass-border); background-color: rgba(0,0,0,0.3); border-radius: 10px; }
+        .table-container { flex: 1; overflow-x: auto; border: 1px solid var(--color-glass-border); background-color: rgba(0,0,0,0.28); border-radius: 10px; }
         table { width: 100%; border-collapse: collapse; font-size: 13px; }
-        table th, table td { padding: 12px; text-align: left; border-bottom: 1px solid var(--color-glass-border); white-space: normal; word-break: normal; }
-        table th { background-color: rgba(255,255,255,0.02); color: #aaa; font-weight: 600; font-size: 11px; text-transform: uppercase; letter-spacing: 0.5px; white-space: nowrap; }
-        table tbody tr:hover { background: rgba(255,255,255,0.02); }
+        table th, table td { padding: 12px; text-align: left; border-bottom: 1px solid var(--color-glass-border); white-space: normal; word-break: break-word; vertical-align: middle; }
+        table th { background-color: rgba(255,255,255,0.03); color: var(--color-text-muted); font-weight: 600; font-size: 11px; text-transform: uppercase; letter-spacing: 0.5px; white-space: nowrap; }
+        table tbody tr:hover { background: rgba(255,255,255,0.025); }
 
-        .badge { padding: 4px 8px; border-radius: 4px; font-size: 11px; font-weight: 700; }
+        .badge { padding: 4px 10px; border-radius: 999px; font-size: 11px; font-weight: 700; }
         .badge-warning { background: rgba(255,193,7,0.2); color: #ffc107; }
         .badge-success { background: rgba(74,222,128,0.2); color: #4ade80; }
 
         /* Estilos de las pestañas del detalle de cliente */
         .tabs-container { display: flex; gap: 10px; border-bottom: 1px solid var(--color-glass-border); }
         .tab-btn { padding: 12px 20px; cursor: pointer; color: var(--color-text-muted); font-size: 14px; font-weight: 600; border-bottom: 2px solid transparent; transition: all 0.3s; margin-bottom: -1px; }
-        .tab-btn.active { color: var(--color-primary); border-bottom: 2px solid var(--color-primary); }
+        .tab-btn.active { color: #d870f0; border-bottom: 2px solid var(--color-primary); }
         .tab-btn:hover:not(.active) { color: white; }
 
         /* KPIs */
@@ -1823,21 +1825,21 @@
                     </div>
 
                     <div style="margin-top:24px; display:flex; gap:12px;">
-                        <button onclick="document.getElementById('modal-variables-nomina').style.display='none'" style="flex:1; padding:12px; background:rgba(255,255,255,0.05); border:1px solid rgba(255,255,255,0.1); border-radius:8px; color:#aaa; cursor:pointer; font-size:14px;">Cancelar</button>
-                        <button id="btn-calcular-preview" onclick="previewNomina()" style="flex:2; padding:12px; background:linear-gradient(135deg,#02ba9c,#018570); border:none; border-radius:8px; color:white; font-weight:700; cursor:pointer; font-size:14px;">🔍 Calcular (Preview)</button>
+                        <button onclick="document.getElementById('modal-variables-nomina').style.display='none'" class="btn-secondary" style="flex:1; padding:12px;">Cancelar</button>
+                        <button id="btn-calcular-preview" onclick="previewNomina()" class="btn-primary" style="flex:2; padding:12px;">🔍 Calcular (Preview)</button>
                     </div>
                 </div>
             </div>
 
             <!-- MODAL: PREVIEW / PREVISUALIZACIÓN (PASO 2) -->
             <div id="modal-preview-nomina" style="display:none; position:fixed; inset:0; background:rgba(0,0,0,0.8); z-index:2100; align-items:center; justify-content:center;">
-                <div style="background:#1a1a2e; border:1px solid rgba(2,186,156,0.3); border-radius:16px; padding:32px; width:580px; max-width:95vw; max-height:90vh; overflow-y:auto; box-shadow: 0 25px 60px rgba(0,0,0,0.5);">
+                <div style="background:#16151d; border:1px solid rgba(156,2,186,0.38); border-radius:16px; padding:32px; width:580px; max-width:95vw; max-height:90vh; overflow-y:auto; box-shadow: 0 25px 60px rgba(0,0,0,0.5);">
                     <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:20px;">
                         <div>
-                            <h3 style="margin:0; font-size:18px; color:#02ba9c;">📄 Preview de Liquidación</h3>
-                            <p style="margin:4px 0 0 0; font-size:13px; color:#888;">Paso 2 de 2 · Revisa antes de generar el PDF definitivo</p>
+                            <h3 style="margin:0; font-size:18px; color:#d870f0;">📄 Preview de Liquidación</h3>
+                            <p style="margin:4px 0 0 0; font-size:13px; color:var(--color-text-muted);">Paso 2 de 2 · Revisa antes de generar el PDF definitivo</p>
                         </div>
-                        <button onclick="cerrarPreview()" style="background:none;border:none;color:#888;font-size:22px;cursor:pointer;">✕</button>
+                        <button onclick="cerrarPreview()" style="background:none;border:none;color:var(--color-text-muted);font-size:22px;cursor:pointer;">✕</button>
                     </div>
 
                     <div id="preview-contenido">
@@ -1845,8 +1847,8 @@
                     </div>
 
                     <div style="margin-top:24px; display:flex; gap:12px;">
-                        <button onclick="cerrarPreview()" style="flex:1; padding:12px; background:rgba(255,255,255,0.05); border:1px solid rgba(255,255,255,0.1); border-radius:8px; color:#aaa; cursor:pointer; font-size:14px;">← Volver a Editar</button>
-                        <button id="btn-generar-pdf-final" onclick="generarPDFFinal()" style="flex:2; padding:12px; background:linear-gradient(135deg,#e91e8c,#c2185b); border:none; border-radius:8px; color:white; font-weight:700; cursor:pointer; font-size:14px;">✅ Confirmar y Generar PDF</button>
+                        <button onclick="cerrarPreview()" class="btn-secondary" style="flex:1; padding:12px;">← Volver a Editar</button>
+                        <button id="btn-generar-pdf-final" onclick="generarPDFFinal()" class="btn-primary" style="flex:2; padding:12px;">✅ Confirmar y Generar PDF</button>
                     </div>
                 </div>
             </div>
@@ -1870,21 +1872,21 @@
                 <div class="module-card" style="padding: 16px 18px; gap: 12px; margin-bottom: 16px;">
                     <div class="f29-compact-bar">
                         <div>
-                            <label style="color:#aaa; font-size: 12px; display: block; margin-bottom: 4px;">Cliente</label>
-                            <select id="imp-rut-cliente" class="form-input" style="width: 100%; height: 38px; padding: 0 10px; background: rgba(0,0,0,0.5); border: 1px solid var(--color-glass-border); border-radius: 6px; color: white;" onchange="if(this.value) calcularF29DesdeRegistros()">
+                            <label style="color:var(--color-text-muted); font-size: 12px; display: block; margin-bottom: 4px;">Cliente</label>
+                            <select id="imp-rut-cliente" class="form-input" style="width: 100%; height: 38px; padding: 0 10px; background: #1a1a24; border: 1px solid var(--color-glass-border); border-radius: 8px; color: white;" onchange="if(this.value) calcularF29DesdeRegistros()">
                                 <option value="">Seleccione un cliente...</option>
                             </select>
                         </div>
                         <div>
-                            <label style="color:#aaa; font-size: 12px; display: block; margin-bottom: 4px;">Período Tributario</label>
-                            <input type="month" id="f29-periodo" class="form-input" style="width: 100%; height: 38px; padding: 0 10px; background: rgba(0,0,0,0.5); border: 1px solid var(--color-glass-border); border-radius: 6px; color: white; color-scheme: dark;" onchange="if(document.getElementById('imp-rut-cliente').value) calcularF29DesdeRegistros()">
+                            <label style="color:var(--color-text-muted); font-size: 12px; display: block; margin-bottom: 4px;">Período Tributario</label>
+                            <input type="month" id="f29-periodo" class="form-input" style="width: 100%; height: 38px; padding: 0 10px; background: #1a1a24; border: 1px solid var(--color-glass-border); border-radius: 8px; color: white; color-scheme: dark;" onchange="if(document.getElementById('imp-rut-cliente').value) calcularF29DesdeRegistros()">
                         </div>
                         <button class="btn-primary" id="btn-load-tax-profile" style="padding: 0 18px; height: 38px; white-space: nowrap;">
                             <i class="fas fa-calculator"></i> Calcular F29
                         </button>
                     </div>
 
-                    <div id="tax-profile-container" style="display: none; padding: 12px 14px; background: rgba(2,186,156,0.06); border: 1px solid rgba(2,186,156,0.22); border-radius: 8px;">
+                    <div id="tax-profile-container" style="display: none; padding: 12px 14px; background: rgba(156,2,186,0.08); border: 1px solid rgba(156,2,186,0.28); border-radius: 10px;">
                         <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 10px;">
                             <div style="display: flex; gap: 18px; font-size: 12px; flex-wrap: wrap;">
                                 <div><span style="color: #888;">Régimen:</span> <strong id="lbl-regimen">-</strong></div>
@@ -2119,7 +2121,7 @@
                     </div>
 
                     <div style="text-align: right;">
-                        <button id="btn-process-engine" class="btn-primary" style="padding: 12px 24px; font-size: 15px; background: linear-gradient(135deg, #02ba9c, #018a73);">🚀 Procesar al Motor Central</button>
+                        <button id="btn-process-engine" class="btn-primary" style="padding: 12px 26px; font-size: 14.5px;">🚀 Procesar al Motor Central</button>
                     </div>
                 </details>
 

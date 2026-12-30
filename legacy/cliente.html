@@ -269,8 +269,9 @@
         }
 
         table { width: 100%; border-collapse: collapse; font-size: 13px; }
-        table th, table td { padding: 11px 12px; text-align: left; border-bottom: 1px solid var(--color-glass-border); white-space: nowrap; }
-        table th { background-color: rgba(255,255,255,0.025); color: var(--color-text-muted); font-weight: 600; font-size: 11px; text-transform: uppercase; letter-spacing: 0.5px; }
+        table th, table td { padding: 12px 14px; text-align: left; border-bottom: 1px solid var(--color-glass-border); vertical-align: middle; }
+        table th { background-color: rgba(255,255,255,0.03); color: var(--color-text-muted); font-weight: 600; font-size: 11px; text-transform: uppercase; letter-spacing: 0.6px; white-space: nowrap; }
+        table td { white-space: normal; word-break: break-word; }
         
         /* Consistencia Dark-Mode para todos los inputs de fecha/mes y selects */
         .content-area input[type="month"],
@@ -1292,20 +1293,20 @@
 
                 <div class="module-card">
                     <h3 style="margin-top: 0;">Historial de Documentos</h3>
-                    <div class="table-container" style="border: none; background: transparent;">
-                        <table style="width: 100%;">
+                    <div class="table-container">
+                        <table style="width: 100%; min-width: 720px;">
                             <thead>
                                 <tr>
-                                    <th style="background: rgba(255,255,255,0.05); padding: 15px; text-align: left; font-size: 11px; text-transform: uppercase; letter-spacing: 1px; color: #888;">Documento</th>
-                                    <th style="background: rgba(255,255,255,0.05); padding: 15px; text-align: left; font-size: 11px; text-transform: uppercase; letter-spacing: 1px; color: #888;">Subido por</th>
-                                    <th style="background: rgba(255,255,255,0.05); padding: 15px; text-align: left; font-size: 11px; text-transform: uppercase; letter-spacing: 1px; color: #888;">Fecha</th>
-                                    <th style="background: rgba(255,255,255,0.05); padding: 15px; text-align: left; font-size: 11px; text-transform: uppercase; letter-spacing: 1px; color: #888;">Estado</th>
-                                    <th style="background: rgba(255,255,255,0.05); padding: 15px; text-align: left; font-size: 11px; text-transform: uppercase; letter-spacing: 1px; color: #888;">Observación</th>
-                                    <th style="background: rgba(255,255,255,0.05); padding: 15px; text-align: left; font-size: 11px; text-transform: uppercase; letter-spacing: 1px; color: #888;">Acción</th>
+                                    <th>Documento</th>
+                                    <th>Subido por</th>
+                                    <th>Fecha</th>
+                                    <th>Estado</th>
+                                    <th>Observación</th>
+                                    <th style="text-align: right;">Acción</th>
                                 </tr>
                             </thead>
                             <tbody id="mis-documentos-body">
-                                <tr><td colspan="6" style="text-align:center; padding: 20px;">Cargando tus documentos...</td></tr>
+                                <tr><td colspan="6" style="text-align:center; padding: 20px; color: var(--color-text-muted);">Cargando tus documentos...</td></tr>
                             </tbody>
                         </table>
                     </div>

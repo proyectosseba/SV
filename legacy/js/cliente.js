@@ -2734,18 +2734,19 @@ window.loadMisDocumentos = async function() {
                     : statusInfo.label;
 
                 const tdDoc = document.createElement('td');
-                tdDoc.style.padding = '15px';
+                tdDoc.style.cssText = 'padding: 14px; min-width: 220px; max-width: 300px;';
                 const docWrap = document.createElement('div');
-                docWrap.style.cssText = 'display:flex; align-items:center; gap:10px;';
+                docWrap.style.cssText = 'display:flex; align-items:center; gap:10px; min-width: 0;';
                 const icon = document.createElement('i');
                 icon.className = fileName.toLowerCase().match(/\.(jpg|jpeg|png)$/) ? 'fas fa-image' : 'fas fa-file-pdf';
-                icon.style.cssText = `color: ${fileName.toLowerCase().match(/\.(jpg|jpeg|png)$/) ? '#4ade80' : '#e74c3c'}; font-size: 20px;`;
+                icon.style.cssText = `color: ${fileName.toLowerCase().match(/\.(jpg|jpeg|png)$/) ? '#d870f0' : '#f43f5e'}; font-size: 18px; flex-shrink: 0;`;
                 const docInfo = document.createElement('div');
+                docInfo.style.cssText = 'min-width: 0;';
                 const docTitle = document.createElement('div');
-                docTitle.style.fontWeight = '500';
+                docTitle.style.cssText = 'font-weight: 600; color: #f8fafc; word-break: break-word; line-height: 1.35;';
                 docTitle.textContent = fileName;
                 const docSub = document.createElement('div');
-                docSub.style.cssText = 'font-size: 11px; color: #888;';
+                docSub.style.cssText = 'font-size: 11px; color: #94a3b8; margin-top: 2px;';
                 docSub.textContent = doc.clasificacion
                     ? `${String(doc.clasificacion).replace(/_/g, ' ')} · ID: ${String(doc.id || '').substring(0, 6)}`
                     : `ID: ${String(doc.id || '').substring(0, 6)}`;
@@ -2754,30 +2755,31 @@ window.loadMisDocumentos = async function() {
                 tdDoc.appendChild(docWrap);
 
                 const tdUploader = document.createElement('td');
-                tdUploader.style.padding = '15px';
+                tdUploader.style.cssText = 'padding: 14px; white-space: nowrap;';
                 tdUploader.innerHTML = doc.subidoPor === 'contador'
-                    ? '<span style="color:#4ade80; font-weight:600;"><i class="fas fa-user-tie"></i> Contador</span>'
-                    : '<span style="color:#aaa;"><i class="fas fa-user"></i> Tú</span>';
+                    ? '<span style="color:#d870f0; font-weight:600;"><i class="fas fa-user-tie" style="margin-right:5px;"></i>Contador</span>'
+                    : '<span style="color:#cbd5e1;"><i class="fas fa-user" style="margin-right:5px;"></i>Tú</span>';
 
                 const tdFecha = document.createElement('td');
-                tdFecha.style.cssText = 'padding: 15px; color: #bbb;';
+                tdFecha.style.cssText = 'padding: 14px; color: #cbd5e1; white-space: nowrap;';
                 tdFecha.textContent = f;
 
                 const tdEstado = document.createElement('td');
-                tdEstado.style.padding = '15px';
+                tdEstado.style.cssText = 'padding: 14px; white-space: nowrap;';
                 const badge = document.createElement('span');
-                badge.style.cssText = `background: ${statusInfo.bg}; color: ${statusInfo.color}; padding: 4px 10px; border-radius: 6px; font-size: 12px; font-weight: 600; display: inline-block;`;
+                badge.style.cssText = `background: ${statusInfo.bg}; color: ${statusInfo.color}; padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; display: inline-block;`;
                 badge.textContent = statusLabel;
                 tdEstado.appendChild(badge);
 
                 const tdObs = document.createElement('td');
-                tdObs.style.cssText = 'padding: 15px; color: #cbd5e1; font-size: 13px; max-width: 260px;';
+                tdObs.style.cssText = 'padding: 14px; color: #cbd5e1; font-size: 13px; max-width: 300px; min-width: 180px; white-space: normal; line-height: 1.45; word-break: break-word;';
                 tdObs.textContent = doc.observacion ? doc.observacion : 'Sin observaciones';
 
                 const tdAccion = document.createElement('td');
-                tdAccion.style.padding = '15px';
+                tdAccion.style.cssText = 'padding: 14px; white-space: nowrap; text-align: right;';
                 const btnVer = document.createElement('button');
-                btnVer.style.cssText = 'background: var(--color-primary); color: white; border: none; padding: 6px 12px; border-radius: 6px; cursor: pointer;';
+                btnVer.type = 'button';
+                btnVer.style.cssText = 'background: var(--color-primary); color: white; border: none; padding: 7px 14px; border-radius: 999px; cursor: pointer; font-size: 12.5px; font-weight: 600; display: inline-flex; align-items: center; gap: 6px; white-space: nowrap;';
                 btnVer.innerHTML = '<i class="fas fa-eye"></i> Ver';
                 btnVer.addEventListener('click', () => viewClientDocument(doc.id));
                 tdAccion.appendChild(btnVer);
