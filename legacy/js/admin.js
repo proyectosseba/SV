@@ -9084,4 +9084,414 @@ window.guardarIndicadoresManuales = async function() {
     }
 };
 
+// ==========================================
+// MI NEGOCIO / INGRESOS POR HONORARIOS DEL ESTUDIO
+// ==========================================
+
+window.miNegocioState = {
+    periodo: '',
+    kpis: null,
+    filas: [],
+    clientes: []
+};
+
+function formatMiNegocioClp(value) {
+    const num = Math.round(Number(value) || 0);
+    return `$${num.toLocaleString('es-CL')}`;
+}
+
+function getDefaultMiNegocioPeriodo() {
+    const now = new Date();
+    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+}
+
+function computeClientDueDateFrontend(periodo, diaCobro) {
+    const safePeriodo = /^\d{4}-\d{2}$/.test(String(periodo || '')) ? periodo : getDefaultMiNegocioPeriodo();
+    const [yStr, mStr] = safePeriodo.split('-');
+    const lastDay = new Date(Number(yStr), Number(mStr), 0).getDate();
+    const dayNum = Math.round(Number(diaCobro));
+    const safeDay = Number.isInteger(dayNum) && dayNum >= 1 ? Math.min(dayNum, lastDay) : Math.min(5, lastDay);
+    return `${yStr}-${mStr}-${String(safeDay).padStart(2, '0')}`;
+}
+
+function renderMiNegocioStatusBadge(estado, origen) {
+    const st = String(estado || 'pendiente').toLowerCase();
+    const map = {
+        pagado: { bg: 'rgba(74, 222, 128, 0.18)', color: '#4ade80', label: 'Pagado' },
+        pendiente: { bg: 'rgba(251, 191, 36, 0.18)', color: '#fbbf24', label: origen === 'plan' ? 'Pendiente (plan)' : 'Pendiente' },
+        parcial: { bg: 'rgba(96, 165, 250, 0.18)', color: '#60a5fa', label: 'Abono parcial' },
+        anulado: { bg: 'rgba(148, 163, 184, 0.18)', color: '#94a3b8', label: 'Anulado' }
+    };
+    const info = map[st] || map.pendiente;
+    return `<span class="badge" style="background: ${info.bg}; color: ${info.color}; white-space: nowrap;">${info.label}</span>`;
+}
+
+function populateMiNegocioClientesSelect(selectedId = '') {
+    const sel = document.getElementById('mn-pago-cliente');
+    if (!sel) return;
+    const list = Array.isArray(window.miNegocioState.clientes) && window.miNegocioState.clientes.length > 0
+        ? window.miNegocioState.clientes
+        : (Array.isArray(window.clientesData) ? window.clientesData.map((c) => ({
+            id: c.id || c.rut,
+            rut: c.rut || c.id,
+            razonSocial: c.razonSocial || c.nombre || c.rut || c.id,
+            planContratado: c.planContratado || '',
+            montoMensualCLP: Number(c.montoMensualCLP) || 0,
+            diaCobro: Number(c.diaCobro) || 5,
+            metodoPago: c.metodoPago || 'Transferencia bancaria',
+            estadoOperativo: c.estado || 'activo'
+        })) : []);
+
+    sel.innerHTML = '<option value="">Seleccione un cliente...</option>';
+    list.forEach((c) => {
+        const opt = document.createElement('option');
+        opt.value = c.id;
+        const suffix = c.estadoOperativo && c.estadoOperativo !== 'activo' ? ` · [${c.estadoOperativoLabel || c.estadoOperativo}]` : '';
+        opt.textContent = `${c.rut || c.id} - ${c.razonSocial || 'Cliente'}${suffix}`;
+        sel.appendChild(opt);
+    });
+
+    if (selectedId) {
+        sel.value = selectedId;
+    }
+}
+
+window.loadMiNegocio = async function() {
+    const periodoInput = document.getElementById('mn-periodo');
+    const tbody = document.getElementById('mn-pagos-tbody');
+    if (periodoInput && !periodoInput.value) {
+        periodoInput.value = getDefaultMiNegocioPeriodo();
+    }
+    const periodo = (periodoInput && periodoInput.value) || getDefaultMiNegocioPeriodo();
+
+    if (tbody) {
+        tbody.innerHTML = '<tr><td colspan="6" style="text-align: center; padding: 24px; color: #94a3b8;">Cargando estado de pagos...</td></tr>';
+    }
+
+    try {
+        const res = await fetch(`${API_BASE_URL}/admin/mi-negocio/resumen?periodo=${encodeURIComponent(periodo)}`, {
+            headers: { ...await adminAuthHeaders() }
+        });
+        const json = await res.json().catch(() => ({}));
+        if (!res.ok || !json.success || !json.data) {
+            const msg = safeAdminError(json.error, 'No se pudo cargar Mi Negocio.', res.status);
+            if (tbody) {
+                tbody.innerHTML = `<tr><td colspan="6" style="text-align: center; padding: 24px; color: #fca5a5;">${escapeDocHtml(msg)}</td></tr>`;
+            }
+            return;
+        }
+
+        const data = json.data;
+        window.miNegocioState = {
+            periodo: data.periodo || periodo,
+            kpis: data.kpis || {},
+            filas: Array.isArray(data.filas) ? data.filas : [],
+            clientes: Array.isArray(data.clientes) ? data.clientes : []
+        };
+
+        const kpis = window.miNegocioState.kpis;
+        const elActivos = document.getElementById('mn-kpi-clientes-activos');
+        const elActivosSub = document.getElementById('mn-kpi-clientes-sub');
+        const elFacturado = document.getElementById('mn-kpi-facturado');
+        const elCobrado = document.getElementById('mn-kpi-cobrado');
+        const elPorCobrar = document.getElementById('mn-kpi-por-cobrar');
+
+        if (elActivos) elActivos.textContent = String(Number(kpis.clientesActivos) || 0);
+        if (elActivosSub) {
+            const pend = Number(kpis.clientesPendientesCarpeta) || 0;
+            elActivosSub.textContent = pend > 0
+                ? `+ ${pend} pendiente${pend === 1 ? '' : 's'} de carpeta`
+                : 'Clientes operativos en cartera';
+        }
+        if (elFacturado) elFacturado.textContent = formatMiNegocioClp(kpis.facturadoMes);
+        if (elCobrado) elCobrado.textContent = formatMiNegocioClp(kpis.cobradoMes);
+        if (elPorCobrar) elPorCobrar.textContent = formatMiNegocioClp(kpis.porCobrarMes);
+
+        populateMiNegocioClientesSelect();
+
+        if (!tbody) return;
+        const filas = window.miNegocioState.filas;
+        if (filas.length === 0) {
+            tbody.innerHTML = '<tr><td colspan="6" style="text-align: center; padding: 26px; color: #94a3b8;">No hay pagos registrados ni cuotas proyectadas para este período. Usa <strong>+ Registrar pago</strong> para agregar el primero.</td></tr>';
+            return;
+        }
+
+        tbody.innerHTML = filas.map((f, idx) => {
+            const isProjected = f.origen === 'plan' || !f.id;
+            const pagoIdEsc = escapeDocHtml(f.id || '');
+            const subMonto = f.estado === 'parcial'
+                ? `<div style="font-size: 11px; color: #93c5fd;">Abonado: ${formatMiNegocioClp(f.montoPagado)} · Saldo: ${formatMiNegocioClp(f.saldoPendiente)}</div>`
+                : '';
+            const subFecha = f.fechaPago
+                ? `<div style="font-size: 11px; color: #4ade80;">Pagado: ${escapeDocHtml(f.fechaPago)}</div>`
+                : '';
+            const subRef = f.referencia
+                ? `<div style="font-size: 11px; color: #94a3b8;">Ref: ${escapeDocHtml(f.referencia)}</div>`
+                : '';
+
+            let actionsHtml = '';
+            if (isProjected) {
+                actionsHtml = `<button type="button" class="btn-primary" style="padding: 5px 11px; font-size: 12px;" onclick="openModalRegistrarPagoMiNegocio(${idx})">Registrar pago</button>`;
+            } else {
+                const markPaidBtn = (f.estado === 'pendiente' || f.estado === 'parcial')
+                    ? `<button type="button" class="btn-primary" style="padding: 5px 10px; font-size: 12px;" onclick="marcarPagoMiNegocioPagado('${pagoIdEsc}')">Marcar pagado</button>`
+                    : '';
+                actionsHtml = `
+                    <div style="display: flex; gap: 6px; justify-content: flex-end; flex-wrap: wrap;">
+                        ${markPaidBtn}
+                        <button type="button" class="btn-secondary" style="padding: 5px 10px; font-size: 12px;" onclick="openModalRegistrarPagoMiNegocio(${idx})">Editar</button>
+                        <button type="button" class="btn-secondary" style="padding: 5px 9px; font-size: 12px; color: #ff6b6b; border-color: rgba(255,107,107,0.35);" onclick="eliminarPagoMiNegocio('${pagoIdEsc}')" title="Eliminar"><i class="fas fa-trash"></i></button>
+                    </div>
+                `;
+            }
+
+            return `
+                <tr style="border-bottom: 1px solid rgba(255,255,255,0.06);">
+                    <td style="padding: 13px 12px;">
+                        <div style="font-weight: 600; color: #fff;">${escapeDocHtml(f.clienteNombre || 'Cliente')}</div>
+                        <div style="font-size: 11.5px; color: #94a3b8;">${escapeDocHtml(f.clienteRut || f.clienteId || '')}</div>
+                    </td>
+                    <td style="padding: 13px 12px; color: #e2e8f0;">
+                        <div>${escapeDocHtml(f.plan || 'Honorarios Mensuales')}</div>
+                        ${subRef}
+                    </td>
+                    <td class="num-cell" style="padding: 13px 12px; text-align: right; font-weight: 600; color: #fff;">
+                        ${formatMiNegocioClp(f.monto)}
+                        ${subMonto}
+                    </td>
+                    <td style="padding: 13px 12px;">${renderMiNegocioStatusBadge(f.estado, f.origen)}</td>
+                    <td class="date-cell" style="padding: 13px 12px; color: #cbd5e1;">
+                        ${escapeDocHtml(f.fechaVencimiento || '—')}
+                        ${subFecha}
+                    </td>
+                    <td style="padding: 13px 12px; text-align: right;">${actionsHtml}</td>
+                </tr>
+            `;
+        }).join('');
+    } catch (err) {
+        console.error('Error cargando Mi Negocio:', window.SVErrorSanitizer ? window.SVErrorSanitizer.sanitizeForLog(err) : 'mi_negocio_load_error');
+        if (tbody) {
+            tbody.innerHTML = '<tr><td colspan="6" style="text-align: center; padding: 24px; color: #fca5a5;">Error de conexión al cargar Mi Negocio.</td></tr>';
+        }
+    }
+};
+
+window.toggleMiNegocioParcialField = function() {
+    const estado = document.getElementById('mn-pago-estado')?.value || 'pagado';
+    const wrap = document.getElementById('mn-pago-parcial-wrap');
+    if (wrap) wrap.style.display = estado === 'parcial' ? 'flex' : 'none';
+};
+
+window.onMiNegocioClienteChange = function() {
+    const clienteId = document.getElementById('mn-pago-cliente')?.value || '';
+    if (!clienteId) return;
+    const match = (window.miNegocioState.clientes || []).find((c) => c.id === clienteId);
+    if (!match) return;
+
+    const periodo = document.getElementById('mn-pago-periodo')?.value || window.miNegocioState.periodo || getDefaultMiNegocioPeriodo();
+    const planEl = document.getElementById('mn-pago-plan');
+    const montoEl = document.getElementById('mn-pago-monto');
+    const venceEl = document.getElementById('mn-pago-vence');
+    const metodoEl = document.getElementById('mn-pago-metodo');
+
+    if (planEl && (!planEl.value || planEl.dataset.autofilled === '1')) {
+        planEl.value = match.planContratado || 'Honorarios Mensuales';
+        planEl.dataset.autofilled = '1';
+    }
+    if (montoEl && (!montoEl.value || montoEl.dataset.autofilled === '1') && match.montoMensualCLP > 0) {
+        montoEl.value = String(match.montoMensualCLP);
+        montoEl.dataset.autofilled = '1';
+    }
+    if (venceEl) {
+        venceEl.value = computeClientDueDateFrontend(periodo, match.diaCobro);
+    }
+    if (metodoEl && match.metodoPago) {
+        const hasOpt = Array.from(metodoEl.options).some((o) => o.value === match.metodoPago);
+        if (hasOpt) metodoEl.value = match.metodoPago;
+    }
+};
+
+window.openModalRegistrarPagoMiNegocio = function(rowIndex) {
+    const modal = document.getElementById('modal-mi-negocio-pago');
+    if (!modal) return;
+
+    const isFromRow = Number.isInteger(rowIndex) && window.miNegocioState.filas[rowIndex];
+    const row = isFromRow ? window.miNegocioState.filas[rowIndex] : null;
+    const isEditing = Boolean(row && row.id);
+    const periodo = document.getElementById('mn-periodo')?.value || window.miNegocioState.periodo || getDefaultMiNegocioPeriodo();
+    const todayIso = new Date().toISOString().slice(0, 10);
+
+    populateMiNegocioClientesSelect(row ? row.clienteId : '');
+
+    const setVal = (id, val) => { const el = document.getElementById(id); if (el) el.value = val; };
+    const titleEl = document.getElementById('mn-modal-title');
+    if (titleEl) {
+        titleEl.innerHTML = isEditing
+            ? '<i class="fas fa-edit" style="color: var(--color-primary); margin-right: 8px;"></i>Editar pago de honorarios'
+            : '<i class="fas fa-hand-holding-usd" style="color: var(--color-primary); margin-right: 8px;"></i>Registrar pago de honorarios';
+    }
+
+    setVal('mn-pago-id', isEditing ? row.id : '');
+    setVal('mn-pago-periodo', (row && row.periodo) || periodo);
+    const planEl = document.getElementById('mn-pago-plan');
+    const montoEl = document.getElementById('mn-pago-monto');
+    if (planEl) { planEl.value = (row && row.plan) || ''; planEl.dataset.autofilled = row ? '0' : '1'; }
+    if (montoEl) { montoEl.value = (row && row.monto) ? String(row.monto) : ''; montoEl.dataset.autofilled = row ? '0' : '1'; }
+
+    setVal('mn-pago-estado', isEditing ? (row.estado || 'pagado') : 'pagado');
+    setVal('mn-pago-monto-pagado', (row && row.estado === 'parcial' && row.montoPagado) ? String(row.montoPagado) : '');
+    setVal('mn-pago-vence', (row && row.fechaVencimiento) || computeClientDueDateFrontend(periodo, 5));
+    setVal('mn-pago-fecha-pago', (row && row.fechaPago) || todayIso);
+    setVal('mn-pago-metodo', (row && row.metodoPago) || 'Transferencia bancaria');
+    setVal('mn-pago-referencia', (row && row.referencia) || '');
+    setVal('mn-pago-observacion', (row && row.origen === 'pago' ? row.observacion : '') || '');
+
+    const activarChk = document.getElementById('mn-pago-activar-plan');
+    if (activarChk) activarChk.checked = true;
+
+    const statusEl = document.getElementById('mn-pago-status');
+    if (statusEl) { statusEl.style.display = 'none'; statusEl.textContent = ''; }
+
+    if (!row) {
+        const activeCtx = typeof getActiveGlobalClientContext === 'function' ? getActiveGlobalClientContext() : { clientId: '' };
+        if (activeCtx.clientId) {
+            const matched = (window.miNegocioState.clientes || []).find((c) => (
+                c.id === activeCtx.clientId ||
+                (window.SVClientDirectory && window.SVClientDirectory.isSameClientRut(c.rut, activeCtx.clientId))
+            ));
+            if (matched) {
+                setVal('mn-pago-cliente', matched.id);
+                onMiNegocioClienteChange();
+            }
+        }
+    }
+
+    toggleMiNegocioParcialField();
+    modal.style.display = 'flex';
+};
+
+window.closeModalRegistrarPagoMiNegocio = function() {
+    const modal = document.getElementById('modal-mi-negocio-pago');
+    if (modal) modal.style.display = 'none';
+};
+
+window.guardarPagoMiNegocio = async function() {
+    const pagoId = String(document.getElementById('mn-pago-id')?.value || '').trim();
+    const clienteId = String(document.getElementById('mn-pago-cliente')?.value || '').trim();
+    const periodo = String(document.getElementById('mn-pago-periodo')?.value || '').trim();
+    const plan = String(document.getElementById('mn-pago-plan')?.value || '').trim();
+    const monto = Number(document.getElementById('mn-pago-monto')?.value || 0);
+    const estado = String(document.getElementById('mn-pago-estado')?.value || 'pagado').trim();
+    const montoPagado = Number(document.getElementById('mn-pago-monto-pagado')?.value || 0);
+    const fechaVencimiento = String(document.getElementById('mn-pago-vence')?.value || '').trim();
+    const fechaPago = String(document.getElementById('mn-pago-fecha-pago')?.value || '').trim();
+    const metodoPago = String(document.getElementById('mn-pago-metodo')?.value || 'Transferencia bancaria').trim();
+    const referencia = String(document.getElementById('mn-pago-referencia')?.value || '').trim();
+    const observacion = String(document.getElementById('mn-pago-observacion')?.value || '').trim();
+    const activarPlan = Boolean(document.getElementById('mn-pago-activar-plan')?.checked);
+
+    const statusEl = document.getElementById('mn-pago-status');
+    const showStatus = (msg, isError = true) => {
+        if (!statusEl) return;
+        statusEl.style.display = 'block';
+        statusEl.style.background = isError ? 'rgba(239, 68, 68, 0.14)' : 'rgba(74, 222, 128, 0.14)';
+        statusEl.style.border = isError ? '1px solid rgba(239, 68, 68, 0.35)' : '1px solid rgba(74, 222, 128, 0.35)';
+        statusEl.style.color = isError ? '#fca5a5' : '#86efac';
+        statusEl.textContent = msg;
+    };
+
+    if (!clienteId) return showStatus('Selecciona un cliente.');
+    if (!/^\d{4}-\d{2}$/.test(periodo)) return showStatus('Selecciona un período válido (YYYY-MM).');
+    if (!Number.isFinite(monto) || monto <= 0) return showStatus('Ingresa un monto total mayor a $0.');
+    if (estado === 'parcial' && (!Number.isFinite(montoPagado) || montoPagado <= 0 || montoPagado >= monto)) {
+        return showStatus('Para un abono parcial, el monto abonado debe ser mayor a $0 y menor al monto total.');
+    }
+
+    const btn = document.getElementById('btn-mn-guardar-pago');
+    const prevTxt = btn ? btn.textContent : 'Guardar Pago';
+    if (btn) { btn.disabled = true; btn.textContent = 'Guardando...'; }
+
+    try {
+        const isEdit = Boolean(pagoId);
+        const url = isEdit
+            ? `${API_BASE_URL}/admin/mi-negocio/pagos/${encodeURIComponent(pagoId)}`
+            : `${API_BASE_URL}/admin/mi-negocio/pagos`;
+        const res = await fetch(url, {
+            method: isEdit ? 'PATCH' : 'POST',
+            headers: { 'Content-Type': 'application/json', ...await adminAuthHeaders() },
+            body: JSON.stringify({
+                clienteId,
+                periodo,
+                plan,
+                monto,
+                estado,
+                montoPagado: estado === 'parcial' ? montoPagado : undefined,
+                fechaVencimiento,
+                fechaPago,
+                metodoPago,
+                referencia,
+                observacion,
+                activarPlan
+            })
+        });
+        const json = await res.json().catch(() => ({}));
+        if (!res.ok || !json.success) {
+            showStatus(safeAdminError(json.error, 'No se pudo guardar el pago.', res.status));
+            return;
+        }
+
+        closeModalRegistrarPagoMiNegocio();
+        const periodoFilter = document.getElementById('mn-periodo');
+        if (periodoFilter && periodoFilter.value !== periodo) {
+            periodoFilter.value = periodo;
+        }
+        await loadMiNegocio();
+    } catch (err) {
+        console.error('Error guardando pago Mi Negocio:', window.SVErrorSanitizer ? window.SVErrorSanitizer.sanitizeForLog(err) : 'mi_negocio_save_error');
+        showStatus(safeAdminError(err, 'Error de conexión al guardar el pago.'));
+    } finally {
+        if (btn) { btn.disabled = false; btn.textContent = prevTxt; }
+    }
+};
+
+window.marcarPagoMiNegocioPagado = async function(pagoId) {
+    if (!pagoId) return;
+    const todayIso = new Date().toISOString().slice(0, 10);
+    try {
+        const res = await fetch(`${API_BASE_URL}/admin/mi-negocio/pagos/${encodeURIComponent(pagoId)}`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json', ...await adminAuthHeaders() },
+            body: JSON.stringify({ estado: 'pagado', fechaPago: todayIso })
+        });
+        const json = await res.json().catch(() => ({}));
+        if (!res.ok || !json.success) {
+            alert(safeAdminError(json.error, 'No se pudo actualizar el pago.', res.status));
+            return;
+        }
+        await loadMiNegocio();
+    } catch (err) {
+        alert(safeAdminError(err, 'Error de conexión al marcar el pago.'));
+    }
+};
+
+window.eliminarPagoMiNegocio = async function(pagoId) {
+    if (!pagoId) return;
+    if (!confirm('¿Eliminar este registro de pago de Mi Negocio?')) return;
+    try {
+        const res = await fetch(`${API_BASE_URL}/admin/mi-negocio/pagos/${encodeURIComponent(pagoId)}`, {
+            method: 'DELETE',
+            headers: { ...await adminAuthHeaders() }
+        });
+        const json = await res.json().catch(() => ({}));
+        if (!res.ok || !json.success) {
+            alert(safeAdminError(json.error, 'No se pudo eliminar el pago.', res.status));
+            return;
+        }
+        await loadMiNegocio();
+    } catch (err) {
+        alert(safeAdminError(err, 'Error de conexión al eliminar el pago.'));
+    }
+};
+
+
 

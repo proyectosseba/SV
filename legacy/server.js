@@ -44,6 +44,7 @@ const reconciliationEngine = require('./reconciliationEngine.js');
 const clientActivity = require('./clientActivity.js');
 const f29Engine = require('./f29Engine.js');
 const serviceCatalog = require('./serviceCatalog.js');
+const miNegocioDomain = require('./miNegocioDomain.js');
 const periodLock = require('./periodLock.js');
 const taxParametersDomain = require('./taxParametersDomain.js');
 const cuadraturaEngine = require('./cuadraturaEngine.js');
@@ -3010,6 +3011,150 @@ app.patch('/api/admin/clientes/:clienteId/plan', httpSecurity.requireAdmin, asyn
     } catch (error) {
         console.error('Error actualizando plan del cliente:', errorSanitizer.sanitizeForLog(error));
         return res.status(500).json({ success: false, error: 'No se pudo actualizar el plan del cliente.' });
+    }
+});
+
+// ==========================================================================
+// MI NEGOCIO / INGRESOS POR HONORARIOS DEL ESTUDIO
+// ==========================================================================
+
+// GET /api/admin/mi-negocio/resumen?periodo=YYYY-MM
+app.get('/api/admin/mi-negocio/resumen', httpSecurity.requireAdmin, async (req, res) => {
+    try {
+        if (!db) return res.status(503).json({ success: false, error: 'Firestore no disponible.' });
+        const periodo = miNegocioDomain.normalizePeriodo(req.query.periodo);
+
+        const [clientesSnap, pagosSnap] = await Promise.all([
+            db.collection('clientes').get(),
+            db.collection('miNegocioPagos').where('periodo', '==', periodo).get()
+        ]);
+
+        const clientes = [];
+        clientesSnap.forEach((doc) => {
+            clientes.push({ id: doc.id, ...doc.data() });
+        });
+
+        const pagos = [];
+        pagosSnap.forEach((doc) => {
+            pagos.push({ id: doc.id, ...doc.data() });
+        });
+
+        const resumen = miNegocioDomain.buildMiNegocioResumen({ periodo, clientes, pagos });
+        return res.json({ success: true, data: resumen });
+    } catch (error) {
+        console.error('Error cargando resumen de Mi Negocio:', errorSanitizer.sanitizeForLog(error));
+        return res.status(500).json({ success: false, error: 'No se pudo cargar el resumen de Mi Negocio.' });
+    }
+});
+
+// POST /api/admin/mi-negocio/pagos — registra o actualiza un pago de honorarios de un cliente
+app.post('/api/admin/mi-negocio/pagos', httpSecurity.requireAdmin, async (req, res) => {
+    try {
+        if (!db) return res.status(503).json({ success: false, error: 'Firestore no disponible.' });
+        const client = await findClientByIdentifier(req.body && req.body.clienteId);
+        if (!client) {
+            return res.status(404).json({ success: false, error: 'Cliente no encontrado.' });
+        }
+
+        const validation = miNegocioDomain.validatePaymentPayload(
+            { ...req.body, clienteId: client.id },
+            { id: client.id, ...client.data }
+        );
+        if (!validation.valid) {
+            return res.status(validation.status || 400).json({ success: false, error: validation.error });
+        }
+
+        const nowIso = new Date().toISOString();
+        const record = {
+            ...validation.value,
+            updatedAt: nowIso,
+            updatedBy: (req.user && req.user.email) || 'admin'
+        };
+
+        const existingId = typeof req.body.pagoId === 'string' ? req.body.pagoId.trim() : '';
+        let docRef;
+        if (existingId && /^[a-zA-Z0-9_-]{3,120}$/.test(existingId)) {
+            docRef = db.collection('miNegocioPagos').doc(existingId);
+            await docRef.set(record, { merge: true });
+        } else {
+            record.createdAt = nowIso;
+            record.createdBy = record.updatedBy;
+            docRef = await db.collection('miNegocioPagos').add(record);
+        }
+
+        if (req.body && req.body.activarPlan === true && record.estado === 'pagado') {
+            await db.collection('clientes').doc(client.id).set({
+                estadoPlan: 'activo',
+                planActivadoAt: nowIso
+            }, { merge: true });
+        }
+
+        return res.status(201).json({
+            success: true,
+            id: docRef.id,
+            data: { id: docRef.id, ...record },
+            message: 'Pago registrado correctamente.'
+        });
+    } catch (error) {
+        console.error('Error registrando pago en Mi Negocio:', errorSanitizer.sanitizeForLog(error));
+        return res.status(500).json({ success: false, error: 'No se pudo registrar el pago.' });
+    }
+});
+
+// PATCH /api/admin/mi-negocio/pagos/:pagoId — actualiza estado o datos de un pago existente
+app.patch('/api/admin/mi-negocio/pagos/:pagoId', httpSecurity.requireAdmin, async (req, res) => {
+    try {
+        if (!db) return res.status(503).json({ success: false, error: 'Firestore no disponible.' });
+        const pagoId = String(req.params.pagoId || '').trim();
+        if (!/^[a-zA-Z0-9_-]{3,120}$/.test(pagoId)) {
+            return res.status(400).json({ success: false, error: 'Identificador de pago inválido.' });
+        }
+        const docRef = db.collection('miNegocioPagos').doc(pagoId);
+        const snap = await docRef.get();
+        if (!snap.exists) {
+            return res.status(404).json({ success: false, error: 'Pago no encontrado.' });
+        }
+        const current = snap.data() || {};
+        const client = await findClientByIdentifier(req.body.clienteId || current.clienteId);
+        const mergedPayload = { ...current, ...req.body, clienteId: client ? client.id : current.clienteId };
+        const validation = miNegocioDomain.validatePaymentPayload(
+            mergedPayload,
+            client ? { id: client.id, ...client.data } : { id: current.clienteId, rut: current.clienteRut, razonSocial: current.clienteNombre }
+        );
+        if (!validation.valid) {
+            return res.status(validation.status || 400).json({ success: false, error: validation.error });
+        }
+        const updated = {
+            ...validation.value,
+            updatedAt: new Date().toISOString(),
+            updatedBy: (req.user && req.user.email) || 'admin'
+        };
+        await docRef.set(updated, { merge: true });
+        return res.json({ success: true, id: pagoId, data: { id: pagoId, ...updated }, message: 'Pago actualizado.' });
+    } catch (error) {
+        console.error('Error actualizando pago en Mi Negocio:', errorSanitizer.sanitizeForLog(error));
+        return res.status(500).json({ success: false, error: 'No se pudo actualizar el pago.' });
+    }
+});
+
+// DELETE /api/admin/mi-negocio/pagos/:pagoId — elimina un registro de pago
+app.delete('/api/admin/mi-negocio/pagos/:pagoId', httpSecurity.requireAdmin, async (req, res) => {
+    try {
+        if (!db) return res.status(503).json({ success: false, error: 'Firestore no disponible.' });
+        const pagoId = String(req.params.pagoId || '').trim();
+        if (!/^[a-zA-Z0-9_-]{3,120}$/.test(pagoId)) {
+            return res.status(400).json({ success: false, error: 'Identificador de pago inválido.' });
+        }
+        const docRef = db.collection('miNegocioPagos').doc(pagoId);
+        const snap = await docRef.get();
+        if (!snap.exists) {
+            return res.status(404).json({ success: false, error: 'Pago no encontrado.' });
+        }
+        await docRef.delete();
+        return res.json({ success: true, id: pagoId, message: 'Pago eliminado correctamente.' });
+    } catch (error) {
+        console.error('Error eliminando pago en Mi Negocio:', errorSanitizer.sanitizeForLog(error));
+        return res.status(500).json({ success: false, error: 'No se pudo eliminar el pago.' });
     }
 });
 

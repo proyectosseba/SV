@@ -2427,52 +2427,152 @@
 
             <!-- VISTA: MI NEGOCIO -->
             <div id="view-mi-negocio" class="module-view" style="display: none;">
-                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 30px;">
-                    <h2 style="margin: 0; font-size: 24px; font-weight: 700;">Mi negocio / Ingresos por honorarios</h2>
-                    <button class="btn-secondary" style="background: rgba(255,255,255,0.05); border: none; font-size: 18px; padding: 5px 15px;">•••</button>
-                </div>
-
-                <div class="kpis" style="grid-template-columns: repeat(4, 1fr); margin-bottom: 40px; gap: 20px;">
-                    <div class="kpi-box" style="background: rgba(255,255,255,0.03); border: none; padding: 25px; border-radius: 12px;">
-                        <div class="kpi-title" style="color: #aaa; font-size: 14px; margin-bottom: 10px;">Clientes activos</div>
-                        <div class="kpi-value" style="color: white; font-size: 32px; font-weight: 700;">—</div>
+                <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 26px;">
+                    <div>
+                        <h2 style="margin: 0; font-size: 24px; font-weight: 700;">Mi negocio / Ingresos por honorarios</h2>
+                        <p style="margin: 4px 0 0 0; color: var(--color-text-muted); font-size: 13px;">Control mensual de cobranza, honorarios del estudio y estado de pago por cliente.</p>
                     </div>
-                    <div class="kpi-box" style="background: rgba(255,255,255,0.03); border: none; padding: 25px; border-radius: 12px;">
-                        <div class="kpi-title" style="color: #aaa; font-size: 14px; margin-bottom: 10px;">Facturado este mes</div>
-                        <div class="kpi-value" style="color: white; font-size: 32px; font-weight: 700;">$0</div>
-                    </div>
-                    <div class="kpi-box" style="background: rgba(255,255,255,0.03); border: none; padding: 25px; border-radius: 12px;">
-                        <div class="kpi-title" style="color: #aaa; font-size: 14px; margin-bottom: 10px;">Cobrado</div>
-                        <div class="kpi-value" style="color: #4ade80; font-size: 32px; font-weight: 700;">$0</div>
-                    </div>
-                    <div class="kpi-box" style="background: rgba(255,255,255,0.03); border: none; padding: 25px; border-radius: 12px;">
-                        <div class="kpi-title" style="color: #aaa; font-size: 14px; margin-bottom: 10px;">Por cobrar</div>
-                        <div class="kpi-value" style="color: #ff6b6b; font-size: 32px; font-weight: 700;">$0</div>
+                    <div style="display: flex; gap: 10px; align-items: center; flex-wrap: wrap;">
+                        <input type="month" id="mn-periodo" class="form-input" style="width: 165px;" onchange="loadMiNegocio()">
+                        <button type="button" class="btn-secondary" style="padding: 8px 14px; font-size: 13px;" onclick="loadMiNegocio()">
+                            <i class="fas fa-sync-alt" style="margin-right: 5px;"></i>Actualizar
+                        </button>
                     </div>
                 </div>
 
-                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px;">
-                    <h3 style="margin: 0; font-size: 20px; font-weight: 600;">Estado de pago por cliente</h3>
-                    <button class="btn-secondary" style="background: transparent; border: 1px solid #555; padding: 8px 16px; border-radius: 8px; color: white;">+ Registrar pago</button>
+                <div class="kpis" style="grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); margin-bottom: 32px; gap: 18px;">
+                    <div class="kpi-box" style="background: rgba(255,255,255,0.03); border: 1px solid var(--color-glass-border); padding: 22px; border-radius: 12px;">
+                        <div class="kpi-title" style="color: #aaa; font-size: 13px; margin-bottom: 8px;">Clientes activos</div>
+                        <div id="mn-kpi-clientes-activos" class="kpi-value" style="color: white; font-size: 30px; font-weight: 700;">0</div>
+                        <div id="mn-kpi-clientes-sub" style="color: #94a3b8; font-size: 11.5px; margin-top: 6px;">Cargando directorio...</div>
+                    </div>
+                    <div class="kpi-box" style="background: rgba(255,255,255,0.03); border: 1px solid var(--color-glass-border); padding: 22px; border-radius: 12px;">
+                        <div class="kpi-title" style="color: #aaa; font-size: 13px; margin-bottom: 8px;">Facturado este mes</div>
+                        <div id="mn-kpi-facturado" class="kpi-value" style="color: white; font-size: 30px; font-weight: 700;">$0</div>
+                    </div>
+                    <div class="kpi-box" style="background: rgba(255,255,255,0.03); border: 1px solid var(--color-glass-border); padding: 22px; border-radius: 12px;">
+                        <div class="kpi-title" style="color: #aaa; font-size: 13px; margin-bottom: 8px;">Cobrado</div>
+                        <div id="mn-kpi-cobrado" class="kpi-value" style="color: #4ade80; font-size: 30px; font-weight: 700;">$0</div>
+                    </div>
+                    <div class="kpi-box" style="background: rgba(255,255,255,0.03); border: 1px solid var(--color-glass-border); padding: 22px; border-radius: 12px;">
+                        <div class="kpi-title" style="color: #aaa; font-size: 13px; margin-bottom: 8px;">Por cobrar</div>
+                        <div id="mn-kpi-por-cobrar" class="kpi-value" style="color: #ff6b6b; font-size: 30px; font-weight: 700;">$0</div>
+                    </div>
                 </div>
 
-                <div class="table-container" style="background: transparent; border: none;">
-                    <table style="width: 100%; border-collapse: collapse;">
+                <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 16px;">
+                    <h3 style="margin: 0; font-size: 19px; font-weight: 600;">Estado de pago por cliente</h3>
+                    <button type="button" id="btn-mn-registrar-pago" class="btn-primary" style="padding: 9px 18px; font-size: 13px;" onclick="openModalRegistrarPagoMiNegocio()">
+                        <i class="fas fa-plus" style="margin-right: 6px;"></i>Registrar pago
+                    </button>
+                </div>
+
+                <div class="table-container" style="background: rgba(255,255,255,0.02); border: 1px solid var(--color-glass-border); border-radius: 12px; overflow-x: auto;">
+                    <table style="width: 100%; min-width: 780px; border-collapse: collapse;">
                         <thead>
                             <tr style="border-bottom: 1px solid #333;">
-                                <th style="color: #888; font-weight: 500; text-align: left; padding: 15px 0;">Cliente</th>
-                                <th style="color: #888; font-weight: 500; text-align: left; padding: 15px 0;">Plan</th>
-                                <th style="color: #888; font-weight: 500; text-align: left; padding: 15px 0;">Monto</th>
-                                <th style="color: #888; font-weight: 500; text-align: left; padding: 15px 0;">Estado</th>
-                                <th style="color: #888; font-weight: 500; text-align: left; padding: 15px 0;">Vence</th>
+                                <th style="color: #888; font-weight: 500; text-align: left; padding: 14px 12px;">Cliente</th>
+                                <th style="color: #888; font-weight: 500; text-align: left; padding: 14px 12px;">Plan</th>
+                                <th style="color: #888; font-weight: 500; text-align: right; padding: 14px 12px;">Monto</th>
+                                <th style="color: #888; font-weight: 500; text-align: left; padding: 14px 12px;">Estado</th>
+                                <th style="color: #888; font-weight: 500; text-align: left; padding: 14px 12px;">Vence</th>
+                                <th style="color: #888; font-weight: 500; text-align: right; padding: 14px 12px;">Acciones</th>
                             </tr>
                         </thead>
-                        <tbody>
+                        <tbody id="mn-pagos-tbody">
                             <tr>
-                                <td colspan="5" style="text-align: center; padding: 24px; color: #888;">No hay pagos registrados para este período.</td>
+                                <td colspan="6" style="text-align: center; padding: 24px; color: #888;">Cargando estado de pagos...</td>
                             </tr>
                         </tbody>
                     </table>
+                </div>
+            </div>
+
+            <!-- MODAL: REGISTRAR / EDITAR PAGO MI NEGOCIO -->
+            <div id="modal-mi-negocio-pago" class="modal-overlay" style="display: none;">
+                <div class="modal-content" style="max-width: 600px; max-height: 92vh; overflow-y: auto;">
+                    <div class="modal-header">
+                        <div style="min-width: 0;">
+                            <h3 id="mn-modal-title" style="margin: 0; font-size: 18px;"><i class="fas fa-hand-holding-usd" style="color: var(--color-primary); margin-right: 8px;"></i>Registrar pago de honorarios</h3>
+                            <div style="font-size: 12px; color: #94a3b8; margin-top: 4px;">Registra un cobro mensual, abono parcial o cuota pendiente del estudio.</div>
+                        </div>
+                        <button type="button" class="close-modal" onclick="closeModalRegistrarPagoMiNegocio()" aria-label="Cerrar"><i class="fas fa-times"></i></button>
+                    </div>
+                    <div class="modal-body" style="padding: 20px; display: flex; flex-direction: column; gap: 14px;">
+                        <input type="hidden" id="mn-pago-id" value="">
+                        <div class="op-modal-grid">
+                            <div class="op-modal-field" style="grid-column: span 2;">
+                                <label for="mn-pago-cliente">Cliente</label>
+                                <select id="mn-pago-cliente" class="form-input" onchange="onMiNegocioClienteChange()">
+                                    <option value="">Seleccione un cliente...</option>
+                                </select>
+                            </div>
+                            <div class="op-modal-field">
+                                <label for="mn-pago-periodo">Período</label>
+                                <input type="month" id="mn-pago-periodo" class="form-input">
+                            </div>
+                        </div>
+                        <div class="op-modal-grid">
+                            <div class="op-modal-field" style="grid-column: span 2;">
+                                <label for="mn-pago-plan">Plan / Concepto</label>
+                                <input type="text" id="mn-pago-plan" class="form-input" placeholder="Ej: Plan Inteligente (F29 + RCV)">
+                            </div>
+                            <div class="op-modal-field">
+                                <label for="mn-pago-monto">Monto Total ($ CLP)</label>
+                                <input type="number" id="mn-pago-monto" class="form-input" min="1" step="100" placeholder="Ej: 39990">
+                            </div>
+                        </div>
+                        <div class="op-modal-grid">
+                            <div class="op-modal-field">
+                                <label for="mn-pago-estado">Estado</label>
+                                <select id="mn-pago-estado" class="form-input" onchange="toggleMiNegocioParcialField()">
+                                    <option value="pagado">Pagado</option>
+                                    <option value="pendiente">Pendiente</option>
+                                    <option value="parcial">Abono parcial</option>
+                                    <option value="anulado">Anulado</option>
+                                </select>
+                            </div>
+                            <div class="op-modal-field" id="mn-pago-parcial-wrap" style="display: none;">
+                                <label for="mn-pago-monto-pagado">Monto Abonado ($)</label>
+                                <input type="number" id="mn-pago-monto-pagado" class="form-input" min="1" step="100" placeholder="Ej: 20000">
+                            </div>
+                            <div class="op-modal-field">
+                                <label for="mn-pago-vence">Fecha Vencimiento</label>
+                                <input type="date" id="mn-pago-vence" class="form-input">
+                            </div>
+                            <div class="op-modal-field">
+                                <label for="mn-pago-fecha-pago">Fecha de Pago</label>
+                                <input type="date" id="mn-pago-fecha-pago" class="form-input">
+                            </div>
+                        </div>
+                        <div class="op-modal-grid">
+                            <div class="op-modal-field">
+                                <label for="mn-pago-metodo">Método de Pago</label>
+                                <select id="mn-pago-metodo" class="form-input">
+                                    <option value="Transferencia bancaria">Transferencia bancaria</option>
+                                    <option value="Efectivo">Efectivo</option>
+                                    <option value="Tarjeta / Link de pago">Tarjeta / Link de pago</option>
+                                    <option value="Otro">Otro</option>
+                                </select>
+                            </div>
+                            <div class="op-modal-field" style="grid-column: span 2;">
+                                <label for="mn-pago-referencia">N° Comprobante / Referencia</label>
+                                <input type="text" id="mn-pago-referencia" class="form-input" placeholder="Ej: Transferencia BCI #458912">
+                            </div>
+                        </div>
+                        <div class="op-modal-field">
+                            <label for="mn-pago-observacion">Observación (opcional)</label>
+                            <input type="text" id="mn-pago-observacion" class="form-input" placeholder="Notas internas del cobro">                        </div>
+                        <label style="display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: #cbd5e1; cursor: pointer;">
+                            <input type="checkbox" id="mn-pago-activar-plan" checked>
+                            <span>Activar plan del cliente automáticamente si estaba pendiente de activación (cuando el pago queda en estado Pagado)</span>
+                        </label>
+                        <div id="mn-pago-status" style="display: none; font-size: 12.5px; padding: 8px 10px; border-radius: 8px;"></div>
+                        <div style="display: flex; justify-content: flex-end; gap: 10px; margin-top: 6px;">
+                            <button type="button" class="btn-secondary" onclick="closeModalRegistrarPagoMiNegocio()">Cancelar</button>
+                            <button type="button" id="btn-mn-guardar-pago" class="btn-primary" onclick="guardarPagoMiNegocio()">Guardar Pago</button>
+                        </div>
+                    </div>
                 </div>
             </div>
 
@@ -3756,6 +3856,7 @@
                 document.getElementById('topbar-title').innerText = "Reportes Generales";
             } else if (viewId === 'view-mi-negocio') {
                 document.getElementById('topbar-title').innerText = "Mi Negocio";
+                if (typeof loadMiNegocio === 'function') loadMiNegocio();
             } else if (viewId === 'view-calendario') {
                 document.getElementById('topbar-title').innerText = "Calendario Tributario";
             } else if (viewId === 'view-documental') {
