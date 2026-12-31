@@ -54,30 +54,48 @@ function procesarNomina(trabajadores, variables, parametrosLegales, indicadores)
     return liquidaciones;
 }
 
+function getHorasMensualesPorJornada(jornadaRaw) {
+    const j = String(jornadaRaw || 'COMPLETA_44').toUpperCase().trim();
+    if (j === 'ART_22') return 0; // Exento limitación de jornada: no devenga horas extras
+    if (j === 'COMPLETA_45') return 180;
+    if (j === 'COMPLETA_44') return 176;
+    if (j === 'COMPLETA_42') return 168;
+    if (j === 'COMPLETA_40') return 160;
+    if (j === 'PARCIAL_30') return 120;
+    return 176;
+}
+
 function calcularLiquidacion(trabajador, variable, param) {
-    const sueldoBase = Math.max(0, Number(trabajador.SUELDO_BASE) || 0);
+    const sueldoBase = Math.max(0, Math.round(Number(trabajador.SUELDO_BASE) || 0));
     const diasAusentes = Math.min(30, Math.max(0, Number(variable.DIAS_AUSENTES) || 0));
     const horasExtras = Math.max(0, Number(variable.HORAS_EXTRAS) || 0);
-    const bonos = Math.max(0, Number(variable.BONOS) || 0);
-    const anticipos = Math.max(0, Number(variable.ANTICIPOS) || 0);
+    const bonos = Math.max(0, Math.round(Number(variable.BONOS) || 0));
+    const anticipos = Math.max(0, Math.round(Number(variable.ANTICIPOS) || 0));
+    const jornada = String(trabajador.JORNADA || trabajador.jornada || 'COMPLETA_44').toUpperCase().trim();
+    const tipoGratificacion = String(trabajador.TIPO_GRATIFICACION || trabajador.tipoGratificacion || 'ART_50_TOPE').toUpperCase().trim();
+    const tipoTrabajador = String(trabajador.TIPO_TRABAJADOR || trabajador.tipoTrabajador || 'ACTIVO').toUpperCase().trim();
 
     // 1. Sueldo Base Proporcional (30 días mes comercial)
     const diasTrabajados = Math.max(0, 30 - diasAusentes);
     const sueldoBaseProporcional = Math.round((sueldoBase / 30) * diasTrabajados);
 
-    // 2. Horas Extras (Recargo 50%)
-    const factorHoraExtra = (sueldoBase / 30) * 28 / 180 * 1.5;
-    const montoHorasExtras = Math.round(factorHoraExtra * horasExtras);
+    // 2. Horas Extras (Recargo 50% según jornada Ley 21.561; Art. 22 no devenga HE)
+    const horasMensuales = getHorasMensualesPorJornada(jornada);
+    const factorHoraExtra = horasMensuales > 0 ? ((sueldoBase / 30) * 28 / horasMensuales) * 1.5 : 0;
+    const montoHorasExtras = horasMensuales > 0 ? Math.round(factorHoraExtra * horasExtras) : 0;
 
-    // 3. Gratificación Legal (25% con tope de 4.75 Ingresos Mínimos Mensuales / 12)
+    // 3. Gratificación Legal (Art. 50: 25% con tope 4.75 IMM / 12; Art. 47 anual o Sin Gratificación: $0 mensual)
     const topeGratificacionAnual = 4.75 * param.sueldo_minimo;
     const topeGratificacionMensual = Math.round(topeGratificacionAnual / 12);
-    let gratificacion = Math.round((sueldoBaseProporcional + montoHorasExtras + bonos) * 0.25);
-    if (gratificacion > topeGratificacionMensual) {
-        gratificacion = topeGratificacionMensual;
+    let gratificacion = 0;
+    if (tipoGratificacion === 'ART_50_TOPE' || tipoGratificacion === 'ART_50') {
+        gratificacion = Math.round((sueldoBaseProporcional + montoHorasExtras + bonos) * 0.25);
+        if (gratificacion > topeGratificacionMensual) {
+            gratificacion = topeGratificacionMensual;
+        }
     }
 
-    // 4. Total Imponible y Haberes No Imponibles (Asignación Familiar Ley 18.987)
+    // 4. Total Imponible y Haberes No Imponibles (Asignación Familiar Ley 18.987 + Movilización + Colación Art. 41 inc. 2° CT)
     const totalImponible = sueldoBaseProporcional + montoHorasExtras + bonos + gratificacion;
     const cargasFamiliares = Math.max(0, Math.floor(Number(trabajador.CARGAS_FAMILIARES ?? trabajador.cargasFamiliares ?? trabajador.cargas ?? 0) || 0));
     const asignacionFamiliar = taxParameters.calculateAsignacionFamiliar(
@@ -85,7 +103,9 @@ function calcularLiquidacion(trabajador, variable, param) {
         cargasFamiliares,
         param.tramos_asignacion_familiar
     );
-    const haberesNoImponibles = asignacionFamiliar;
+    const movilizacion = Math.max(0, Math.round(Number(trabajador.MOVILIZACION ?? trabajador.movilizacion ?? 0) || 0));
+    const colacion = Math.max(0, Math.round(Number(trabajador.COLACION ?? trabajador.colacion ?? 0) || 0));
+    const haberesNoImponibles = asignacionFamiliar + movilizacion + colacion;
     const totalHaberes = totalImponible + haberesNoImponibles;
 
     // Topes Imponibles (guarda segura: si uf <= 0, no colapsa topes/cotizaciones a $0)
@@ -97,11 +117,11 @@ function calcularLiquidacion(trabajador, variable, param) {
 
     // 5. Descuentos Legales (Previsión y Salud)
 
-    // AFP
+    // AFP (PENSIONADO_NO_COTIZA está exento de cotización obligatoria AFP)
     const nombreAFPInput = (trabajador.AFP || '').trim();
     const nombreAFPKey = Object.keys(param.afp_rates).find(k => nombreAFPInput.toUpperCase().includes(k.toUpperCase()));
     const tasaAFP = nombreAFPKey ? param.afp_rates[nombreAFPKey] / 100 : 0.10;
-    const descAFP = Math.round(baseCalculoAFP * tasaAFP);
+    const descAFP = tipoTrabajador === 'PENSIONADO_NO_COTIZA' ? 0 : Math.round(baseCalculoAFP * tasaAFP);
 
     // Salud (FONASA / ISAPRE con tope legal de rebaja tributaria 7% Art. 42 N° 1 LIR / Art. 18 D.L. 3.500)
     const sistSalud = String(trabajador.SALUD || 'FONASA').toUpperCase().trim();
@@ -118,14 +138,15 @@ function calcularLiquidacion(trabajador, variable, param) {
     }
     const saludRebajableTributable = Math.min(descSalud, minimoLegalSalud);
 
-    // Seguro de Cesantía (AFC trabajador: 0.6% indefinido, 0% plazo fijo)
+    // Seguro de Cesantía (AFC trabajador: 0.6% indefinido para ACTIVO; 0% plazo fijo / obra-faena / pensionados)
     let descCesantia = 0;
     const tipoContrato = String(trabajador.TIPO_CONTRATO || '').toUpperCase().trim();
-    if (tipoContrato === 'INDEFINIDO') {
+    const esPensionado = tipoTrabajador === 'PENSIONADO_COTIZA' || tipoTrabajador === 'PENSIONADO_NO_COTIZA';
+    if (!esPensionado && tipoContrato === 'INDEFINIDO') {
         descCesantia = Math.round(baseCalculoCesantia * (param.cesantia_indefinido / 100));
     }
 
-    // 6. Impuesto Único de Segunda Categoría (solo rebaja salud legal hasta 7% topeado; asignación familiar es no tributable)
+    // 6. Impuesto Único de Segunda Categoría (solo rebaja salud legal hasta 7% topeado; haberes no imponibles exentos)
     const baseTributable = Math.max(0, totalImponible - descAFP - saludRebajableTributable - descCesantia);
     const impuestoUnico = calcularImpuestoUnicoDinamico(baseTributable, param.utm, param.tabla_impuesto);
 
@@ -139,12 +160,18 @@ function calcularLiquidacion(trabajador, variable, param) {
         utm: param.utm,
         ufSinTopeFallback: !hasValidUf,
         sueldoMinimoUsado: param.sueldo_minimo,
-        tasaAfpAplicada: tasaAFP * 100,
+        jornada,
+        horasMensualesUsadas: horasMensuales,
+        tipoGratificacion,
+        tipoTrabajador,
+        movilizacion,
+        colacion,
+        tasaAfpAplicada: tipoTrabajador === 'PENSIONADO_NO_COTIZA' ? 0 : tasaAFP * 100,
         nombreAfpAplicada: nombreAFPKey || 'Desconocida',
         tasaSaludMinima: param.tasa_salud,
         saludRebajableTributable,
         adicionalIsapre,
-        tasaCesantiaAplicada: tipoContrato === 'INDEFINIDO' ? param.cesantia_indefinido : 0,
+        tasaCesantiaAplicada: (!esPensionado && tipoContrato === 'INDEFINIDO') ? param.cesantia_indefinido : 0,
         topeImponibleUsado: param.tope_afp_uf,
         topeCesantiaUsado: param.tope_seg_cesantia_uf,
         cargasFamiliares,
@@ -163,6 +190,8 @@ function calcularLiquidacion(trabajador, variable, param) {
         total_imponible: totalImponible,
         cargas_familiares: cargasFamiliares,
         asignacion_familiar: asignacionFamiliar,
+        movilizacion,
+        colacion,
         haberes_no_imponibles: haberesNoImponibles,
         total_haberes: totalHaberes,
         desc_afp: descAFP,

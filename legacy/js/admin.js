@@ -2715,25 +2715,30 @@ async function sincronizarDtesAContabilidad() {
 
 let currentContabilidadAsientos = [];
 let currentContabilidadMayor = null;
+let currentContabilidadBalance8 = null;
 let activeContabilidadTab = 'diario';
 
 window.switchContabilidadTab = function(tabName) {
-    activeContabilidadTab = tabName === 'mayor' ? 'mayor' : 'diario';
+    const allowedTabs = ['diario', 'mayor', 'balance8'];
+    activeContabilidadTab = allowedTabs.includes(tabName) ? tabName : 'diario';
     document.querySelectorAll('[data-conta-tab]').forEach(btn => {
         btn.classList.toggle('active', btn.dataset.contaTab === activeContabilidadTab);
     });
-    const diarioPanel = document.getElementById('conta-tab-diario');
-    const mayorPanel = document.getElementById('conta-tab-mayor');
-    if (diarioPanel) {
-        diarioPanel.style.display = activeContabilidadTab === 'diario' ? 'block' : 'none';
-        diarioPanel.classList.toggle('active', activeContabilidadTab === 'diario');
-    }
-    if (mayorPanel) {
-        mayorPanel.style.display = activeContabilidadTab === 'mayor' ? 'block' : 'none';
-        mayorPanel.classList.toggle('active', activeContabilidadTab === 'mayor');
-    }
+    const panels = {
+        diario: document.getElementById('conta-tab-diario'),
+        mayor: document.getElementById('conta-tab-mayor'),
+        balance8: document.getElementById('conta-tab-balance8')
+    };
+    Object.entries(panels).forEach(([key, panel]) => {
+        if (!panel) return;
+        const isActive = activeContabilidadTab === key;
+        panel.style.display = isActive ? 'block' : 'none';
+        panel.classList.toggle('active', isActive);
+    });
     if (activeContabilidadTab === 'mayor' && globalContabilidadRut) {
         loadLibroMayorData();
+    } else if (activeContabilidadTab === 'balance8' && globalContabilidadRut) {
+        loadBalance8ColumnasData();
     }
 };
 
@@ -2756,6 +2761,7 @@ async function loadGlobalContabilidadData() {
         document.getElementById('global-contabilidad-content').style.display = 'none';
         currentContabilidadAsientos = [];
         currentContabilidadMayor = null;
+        currentContabilidadBalance8 = null;
         return;
     }
     globalContabilidadRut = rutInput;
@@ -2883,6 +2889,8 @@ async function loadGlobalContabilidadData() {
 
         if (activeContabilidadTab === 'mayor') {
             await loadLibroMayorData();
+        } else if (activeContabilidadTab === 'balance8') {
+            await loadBalance8ColumnasData();
         }
     } catch (e) {
         console.error(e);
@@ -3467,12 +3475,193 @@ window.loadLibroMayorData = async function() {
     }
 };
 
+function formatBalance8Amount(value) {
+    const num = Number(value) || 0;
+    return num === 0 ? '-' : `$${num.toLocaleString('es-CL')}`;
+}
+
+window.loadBalance8ColumnasData = async function() {
+    if (!globalContabilidadRut) return;
+    const tbody = document.getElementById('balance8-tbody');
+    const tfoot = document.getElementById('balance8-tfoot');
+    const badgesEl = document.getElementById('balance8-cuadratura-badges');
+    const subtitleEl = document.getElementById('balance8-subtitle');
+    if (!tbody) return;
+
+    tbody.innerHTML = '<tr><td colspan="10" style="text-align: center; color: #b8c0cc; padding: 24px;">Calculando Balance de 8 Columnas...</td></tr>';
+    if (tfoot) tfoot.innerHTML = '';
+    if (badgesEl) badgesEl.innerHTML = '';
+
+    const periodo = document.getElementById('contabilidad-periodo')?.value || '';
+
+    try {
+        const url = `${API_BASE_URL}/admin/balance-8-columnas?rutCliente=${encodeURIComponent(globalContabilidadRut)}${periodo ? `&periodo=${encodeURIComponent(periodo)}` : ''}`;
+        const response = await fetch(url, { headers: { ...await adminAuthHeaders() } });
+        const result = await response.json();
+
+        if (!response.ok || !result.success || !result.data) {
+            currentContabilidadBalance8 = null;
+            const msg = safeAdminError(result && result.error, 'No se pudo cargar el Balance de 8 Columnas.', response.status);
+            tbody.innerHTML = `<tr><td colspan="10" style="text-align: center; color: #f87171; padding: 24px;">${escapeDocHtml(msg)}</td></tr>`;
+            return;
+        }
+
+        const bal = result.data;
+        currentContabilidadBalance8 = bal;
+
+        const elCtas = document.getElementById('balance8-kpi-cuentas');
+        const elResLabel = document.getElementById('balance8-kpi-resultado-label');
+        const elRes = document.getElementById('balance8-kpi-resultado');
+        if (elCtas) elCtas.textContent = String(bal.totalCuentas || 0);
+        if (subtitleEl) {
+            subtitleEl.textContent = `Período: ${bal.periodo || 'Histórico completo'} · Solo asientos contabilizados.`;
+        }
+        if (elResLabel) {
+            elResLabel.textContent = (bal.filaResultado && bal.filaResultado.etiqueta) || 'Resultado del Ejercicio';
+        }
+        if (elRes) {
+            const resVal = Number(bal.resultadoEjercicio) || 0;
+            elRes.textContent = resVal < 0
+                ? `-$${Math.abs(resVal).toLocaleString('es-CL')}`
+                : `$${resVal.toLocaleString('es-CL')}`;
+            elRes.style.color = bal.esUtilidad ? '#4ade80' : '#f87171';
+        }
+
+        if (badgesEl && bal.cuadrado) {
+            const mkBadge = (ok, label) => `<span class="badge" style="background: ${ok ? 'rgba(74,222,128,0.14)' : 'rgba(248,113,113,0.16)'}; color: ${ok ? '#4ade80' : '#f87171'}; border: 1px solid ${ok ? 'rgba(74,222,128,0.35)' : 'rgba(248,113,113,0.35)'}; font-size: 11px;"><i class="fas ${ok ? 'fa-check-circle' : 'fa-exclamation-triangle'}" style="margin-right: 4px;"></i>${label}</span>`;
+            badgesEl.innerHTML = [
+                mkBadge(Boolean(bal.cuadrado.sumas), 'Sumas'),
+                mkBadge(Boolean(bal.cuadrado.saldos), 'Saldos'),
+                mkBadge(Boolean(bal.cuadrado.ecuacionContable), 'Ecuación Contable')
+            ].join('');
+        }
+
+        if (!Array.isArray(bal.filas) || bal.filas.length === 0) {
+            tbody.innerHTML = '<tr><td colspan="10" style="text-align: center; color: #888; padding: 24px;">No hay asientos contabilizados para generar el Balance de 8 Columnas en este período.</td></tr>';
+            return;
+        }
+
+        tbody.innerHTML = bal.filas.map(f => `<tr>
+            <td style="font-weight: 700; color: #d870f0; white-space: nowrap;">${escapeDocHtml(f.codigo)}</td>
+            <td style="color: #f4f4f8;">${escapeDocHtml(f.nombre)}</td>
+            <td style="text-align: right; white-space: nowrap; color: #e2e8f0;">${formatBalance8Amount(f.debe)}</td>
+            <td style="text-align: right; white-space: nowrap; color: #e2e8f0;">${formatBalance8Amount(f.haber)}</td>
+            <td style="text-align: right; white-space: nowrap; color: #fca5a5;">${formatBalance8Amount(f.deudor)}</td>
+            <td style="text-align: right; white-space: nowrap; color: #86efac;">${formatBalance8Amount(f.acreedor)}</td>
+            <td style="text-align: right; white-space: nowrap; color: #93c5fd;">${formatBalance8Amount(f.activo)}</td>
+            <td style="text-align: right; white-space: nowrap; color: #c4b5fd;">${formatBalance8Amount(f.pasivo)}</td>
+            <td style="text-align: right; white-space: nowrap; color: #f87171;">${formatBalance8Amount(f.perdida)}</td>
+            <td style="text-align: right; white-space: nowrap; color: #4ade80;">${formatBalance8Amount(f.ganancia)}</td>
+        </tr>`).join('');
+
+        if (tfoot && bal.subtotales && bal.filaResultado && bal.totalesIguales) {
+            const sub = bal.subtotales;
+            const resRow = bal.filaResultado;
+            const tot = bal.totalesIguales;
+            const resColor = bal.esUtilidad ? '#4ade80' : '#f87171';
+            tfoot.innerHTML = `
+                <tr style="background: rgba(255,255,255,0.03); font-weight: 700; border-top: 2px solid rgba(255,255,255,0.14);">
+                    <td colspan="2" style="text-align: right; padding: 10px;">SUBTOTALES</td>
+                    <td style="text-align: right; padding: 10px;">$${(Number(sub.debe) || 0).toLocaleString('es-CL')}</td>
+                    <td style="text-align: right; padding: 10px;">$${(Number(sub.haber) || 0).toLocaleString('es-CL')}</td>
+                    <td style="text-align: right; padding: 10px;">$${(Number(sub.deudor) || 0).toLocaleString('es-CL')}</td>
+                    <td style="text-align: right; padding: 10px;">$${(Number(sub.acreedor) || 0).toLocaleString('es-CL')}</td>
+                    <td style="text-align: right; padding: 10px;">$${(Number(sub.activo) || 0).toLocaleString('es-CL')}</td>
+                    <td style="text-align: right; padding: 10px;">$${(Number(sub.pasivo) || 0).toLocaleString('es-CL')}</td>
+                    <td style="text-align: right; padding: 10px;">$${(Number(sub.perdida) || 0).toLocaleString('es-CL')}</td>
+                    <td style="text-align: right; padding: 10px;">$${(Number(sub.ganancia) || 0).toLocaleString('es-CL')}</td>
+                </tr>
+                <tr style="background: rgba(156, 2, 186, 0.08); font-weight: 700; color: ${resColor};">
+                    <td colspan="2" style="text-align: right; padding: 10px;">${escapeDocHtml(resRow.etiqueta || 'Resultado del Ejercicio')}</td>
+                    <td colspan="4" style="text-align: center; color: #94a3b8; font-weight: 500;">—</td>
+                    <td style="text-align: right; padding: 10px;">${formatBalance8Amount(resRow.activo)}</td>
+                    <td style="text-align: right; padding: 10px;">${formatBalance8Amount(resRow.pasivo)}</td>
+                    <td style="text-align: right; padding: 10px;">${formatBalance8Amount(resRow.perdida)}</td>
+                    <td style="text-align: right; padding: 10px;">${formatBalance8Amount(resRow.ganancia)}</td>
+                </tr>
+                <tr style="background: rgba(255,255,255,0.06); font-weight: 800; border-top: 2px solid rgba(216, 112, 240, 0.45); color: #fff;">
+                    <td colspan="2" style="text-align: right; padding: 12px;">TOTALES IGUALES</td>
+                    <td style="text-align: right; padding: 12px;">$${(Number(tot.debe) || 0).toLocaleString('es-CL')}</td>
+                    <td style="text-align: right; padding: 12px;">$${(Number(tot.haber) || 0).toLocaleString('es-CL')}</td>
+                    <td style="text-align: right; padding: 12px;">$${(Number(tot.deudor) || 0).toLocaleString('es-CL')}</td>
+                    <td style="text-align: right; padding: 12px;">$${(Number(tot.acreedor) || 0).toLocaleString('es-CL')}</td>
+                    <td style="text-align: right; padding: 12px;">$${(Number(tot.activo) || 0).toLocaleString('es-CL')}</td>
+                    <td style="text-align: right; padding: 12px;">$${(Number(tot.pasivo) || 0).toLocaleString('es-CL')}</td>
+                    <td style="text-align: right; padding: 12px;">$${(Number(tot.perdida) || 0).toLocaleString('es-CL')}</td>
+                    <td style="text-align: right; padding: 12px;">$${(Number(tot.ganancia) || 0).toLocaleString('es-CL')}</td>
+                </tr>`;
+        }
+    } catch (e) {
+        console.error(e);
+        currentContabilidadBalance8 = null;
+        tbody.innerHTML = '<tr><td colspan="10" style="text-align: center; color: #f87171; padding: 24px;">Error de conexión al generar el Balance de 8 Columnas.</td></tr>';
+    }
+};
+
 function exportToExcel() {
     if (!window.XLSX) return alert('La librería Excel no está disponible.');
     const sel = document.getElementById('admin-contabilidad-rut');
     const clientName = (sel && sel.selectedOptions && sel.selectedOptions[0] ? sel.selectedOptions[0].text : globalContabilidadRut || 'Cliente').replace(/[\\/:*?"<>|]/g, '_');
     const periodo = document.getElementById('contabilidad-periodo')?.value || 'Historico';
     const wb = XLSX.utils.book_new();
+
+    if (activeContabilidadTab === 'balance8' && currentContabilidadBalance8 && Array.isArray(currentContabilidadBalance8.filas)) {
+        const bal = currentContabilidadBalance8;
+        const aoa = [
+            [`Balance Tributario de 8 Columnas — ${clientName}`],
+            [`Período: ${bal.periodo || periodo}`],
+            [],
+            ['Código', 'Cuenta', 'Débitos', 'Créditos', 'Saldo Deudor', 'Saldo Acreedor', 'Activo', 'Pasivo', 'Pérdida', 'Ganancia']
+        ];
+        bal.filas.forEach(f => {
+            aoa.push([
+                f.codigo,
+                f.nombre,
+                Number(f.debe) || 0,
+                Number(f.haber) || 0,
+                Number(f.deudor) || 0,
+                Number(f.acreedor) || 0,
+                Number(f.activo) || 0,
+                Number(f.pasivo) || 0,
+                Number(f.perdida) || 0,
+                Number(f.ganancia) || 0
+            ]);
+        });
+        if (bal.subtotales) {
+            aoa.push([
+                '', 'SUBTOTALES',
+                bal.subtotales.debe, bal.subtotales.haber,
+                bal.subtotales.deudor, bal.subtotales.acreedor,
+                bal.subtotales.activo, bal.subtotales.pasivo,
+                bal.subtotales.perdida, bal.subtotales.ganancia
+            ]);
+        }
+        if (bal.filaResultado) {
+            aoa.push([
+                '', bal.filaResultado.etiqueta || 'Resultado del Ejercicio',
+                0, 0, 0, 0,
+                bal.filaResultado.activo, bal.filaResultado.pasivo,
+                bal.filaResultado.perdida, bal.filaResultado.ganancia
+            ]);
+        }
+        if (bal.totalesIguales) {
+            aoa.push([
+                '', 'TOTALES IGUALES',
+                bal.totalesIguales.debe, bal.totalesIguales.haber,
+                bal.totalesIguales.deudor, bal.totalesIguales.acreedor,
+                bal.totalesIguales.activo, bal.totalesIguales.pasivo,
+                bal.totalesIguales.perdida, bal.totalesIguales.ganancia
+            ]);
+        }
+        const ws = XLSX.utils.aoa_to_sheet(aoa);
+        ws['!cols'] = [
+            { wch: 10 }, { wch: 32 }, { wch: 14 }, { wch: 14 }, { wch: 14 },
+            { wch: 14 }, { wch: 14 }, { wch: 14 }, { wch: 14 }, { wch: 14 }
+        ];
+        XLSX.utils.book_append_sheet(wb, ws, 'Balance 8 Columnas');
+        XLSX.writeFile(wb, `Balance_8_Columnas_${clientName}_${periodo}.xlsx`);
+        return;
+    }
 
     if (activeContabilidadTab === 'mayor' && currentContabilidadMayor && Array.isArray(currentContabilidadMayor.cuentas)) {
         const aoa = [
@@ -4436,24 +4625,350 @@ window.closeNuevoTrabajadorModal = function() {
     if (modal) modal.style.display = 'none';
 };
 
+window.formatAndValidateWorkerRutInput = function(applyFormatting = true) {
+    const input = document.getElementById('admin-rem-rut');
+    const feedback = document.getElementById('admin-rem-rut-feedback');
+    if (!input) return true;
+    const raw = input.value.trim();
+    if (!raw) {
+        if (feedback) {
+            feedback.textContent = 'Puedes escribirlo con o sin puntos/guión; se valida Módulo 11.';
+            feedback.style.color = '#94a3b8';
+        }
+        return false;
+    }
+    if (!window.SVClientDirectory || typeof window.SVClientDirectory.validateRutDv !== 'function') {
+        return true;
+    }
+    const check = window.SVClientDirectory.validateRutDv(raw);
+    if (applyFormatting && check.formatted) {
+        input.value = check.formatted;
+    }
+    if (feedback) {
+        if (check.valid) {
+            feedback.textContent = `RUT válido (${check.formatted}).`;
+            feedback.style.color = '#4ade80';
+        } else if (check.expectedDv) {
+            feedback.textContent = `Dígito verificador inválido: para ese número corresponde -${check.expectedDv}.`;
+            feedback.style.color = '#f87171';
+        } else {
+            feedback.textContent = 'Formato incompleto (ej: 18642310-0 o 18.642.310-0).';
+            feedback.style.color = '#fbbf24';
+        }
+    }
+    return check.valid;
+};
+
+function parseFechaFichaToIso(rawVal) {
+    if (rawVal == null || rawVal === '') return '';
+    if (typeof rawVal === 'number' && Number.isFinite(rawVal) && rawVal > 20000 && rawVal < 80000) {
+        // Número serial de fecha Excel (base 1899-12-30)
+        const utcMs = Math.round((rawVal - 25569) * 86400 * 1000);
+        const dt = new Date(utcMs);
+        if (!Number.isNaN(dt.getTime())) {
+            return dt.toISOString().slice(0, 10);
+        }
+    }
+    const str = String(rawVal).trim();
+    const isoMatch = str.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$/);
+    if (isoMatch) {
+        return `${isoMatch[1]}-${isoMatch[2].padStart(2, '0')}-${isoMatch[3].padStart(2, '0')}`;
+    }
+    const clMatch = str.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})$/);
+    if (clMatch) {
+        return `${clMatch[3]}-${clMatch[2].padStart(2, '0')}-${clMatch[1].padStart(2, '0')}`;
+    }
+    return '';
+}
+
+function normalizeFichaKey(raw) {
+    return String(raw || '')
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '_')
+        .replace(/^_+|_+$/g, '');
+}
+
+function matchSelectOptionFuzzy(selectId, rawValue, synonyms = {}) {
+    const sel = document.getElementById(selectId);
+    if (!sel || !rawValue) return false;
+    const norm = normalizeFichaKey(rawValue);
+    if (synonyms[norm]) {
+        sel.value = synonyms[norm];
+        return sel.value === synonyms[norm];
+    }
+    for (const opt of Array.from(sel.options)) {
+        const vNorm = normalizeFichaKey(opt.value);
+        const tNorm = normalizeFichaKey(opt.textContent);
+        if (vNorm === norm || tNorm === norm || tNorm.includes(norm) || norm.includes(vNorm)) {
+            sel.value = opt.value;
+            return true;
+        }
+    }
+    return false;
+}
+
+window.descargarFichaTrabajadorTemplate = function() {
+    if (!window.XLSX) {
+        return alert('La librería Excel no está disponible en este momento.');
+    }
+    const rows = [
+        ['Campo', 'Valor', 'Formato / Valores sugeridos'],
+        ['RUT Trabajador', '18.642.310-0', 'Con o sin puntos/guión (validado Módulo 11)'],
+        ['Nombres', 'Matías Ignacio', 'Solo nombres'],
+        ['Apellido Paterno', 'Fuentes', 'Obligatorio Previred / LRE'],
+        ['Apellido Materno', 'Paredes', 'Obligatorio Previred / LRE'],
+        ['Sexo', 'M', 'M (Masculino) | F (Femenino)'],
+        ['Fecha Nacimiento', '1994-08-12', 'AAAA-MM-DD o DD-MM-AAAA'],
+        ['Nacionalidad', 'CHILENA', 'CHILENA | EXTRANJERA'],
+        ['Dirección', 'Av. Colón 450', 'Calle y número (Art. 10 CT)'],
+        ['Comuna', 'San Bernardo', 'Comuna de domicilio'],
+        ['Correo', 'matias.fuentes@correo.cl', 'Para envío de liquidación PDF'],
+        ['Fecha de Ingreso', '2026-01-02', 'AAAA-MM-DD o DD-MM-AAAA'],
+        ['Fecha de Contrato', '2026-01-02', 'AAAA-MM-DD o DD-MM-AAAA'],
+        ['Tipo Contrato', 'INDEFINIDO', 'INDEFINIDO | PLAZO_FIJO | OBRA_FAENA'],
+        ['Fecha Término', '', 'Obligatoria si es PLAZO_FIJO (AAAA-MM-DD)'],
+        ['Jornada Laboral', 'COMPLETA_44', 'COMPLETA_44 | COMPLETA_42 | COMPLETA_40 | PARCIAL_30 | ART_22'],
+        ['Cargo', 'Operario de Producción', 'Cargo o función'],
+        ['Sueldo Base', 650000, 'Monto mensual en CLP sin puntos'],
+        ['Tipo Gratificación', 'ART_50_TOPE', 'ART_50_TOPE | ART_47_ANUAL | SIN_GRATIFICACION'],
+        ['Movilización', 35000, 'Haber no imponible mensual CLP'],
+        ['Colación', 35000, 'Haber no imponible mensual CLP'],
+        ['Cargas Familiares', 0, 'Número entero (0 o mayor)'],
+        ['Tipo Trabajador', 'ACTIVO', 'ACTIVO | PENSIONADO_COTIZA | PENSIONADO_NO_COTIZA'],
+        ['AFP', 'MODELO', 'CAPITAL | CUPRUM | HABITAT | MODELO | PLANVITAL | PROVIDA | UNO'],
+        ['Salud', 'FONASA', 'FONASA | BANMEDICA | COLMENA | CONSALUD | CRUZBLANCA | NUEVAMASVIDA'],
+        ['Plan Isapre (UF)', 0, '0 si es FONASA, o monto en UF (ej: 3.45)'],
+        ['Banco', 'BancoEstado', 'Opcional para transferencia de sueldo'],
+        ['Tipo de Cuenta', 'CUENTA_RUT', 'CUENTA_RUT | CUENTA_VISTA | CUENTA_CORRIENTE'],
+        ['Número de Cuenta', '18642310', 'Opcional']
+    ];
+    const wb = XLSX.utils.book_new();
+    const ws = XLSX.utils.aoa_to_sheet(rows);
+    ws['!cols'] = [{ wch: 24 }, { wch: 32 }, { wch: 58 }];
+    XLSX.utils.book_append_sheet(wb, ws, 'Ficha Trabajador');
+    XLSX.writeFile(wb, 'Ficha_Ingreso_Trabajador_SV.xlsx');
+};
+
+window.importarFichaTrabajador = async function(event) {
+    const file = event && event.target && event.target.files ? event.target.files[0] : null;
+    const statusEl = document.getElementById('admin-rem-ficha-status');
+    if (!file) return;
+    if (!window.XLSX) {
+        alert('La librería Excel no está disponible para leer la ficha.');
+        return;
+    }
+
+    try {
+        const buffer = await file.arrayBuffer();
+        const wb = XLSX.read(buffer, { type: 'array' });
+        const firstSheet = wb.Sheets[wb.SheetNames[0]];
+        const matrix = XLSX.utils.sheet_to_json(firstSheet, { header: 1, defval: '' });
+
+        const kv = {};
+        if (matrix.length >= 2) {
+            const firstHeaderNorm = normalizeFichaKey(matrix[0][0]);
+            const secondHeaderNorm = normalizeFichaKey(matrix[0][1]);
+            const isVertical = (firstHeaderNorm === 'campo' || secondHeaderNorm === 'valor')
+                || (matrix.length >= 4 && matrix[0].length <= 4);
+
+            if (isVertical) {
+                for (let i = 0; i < matrix.length; i += 1) {
+                    const key = normalizeFichaKey(matrix[i][0]);
+                    const val = matrix[i][1];
+                    if (key && key !== 'campo' && val !== '' && val != null) {
+                        kv[key] = val;
+                    }
+                }
+            } else {
+                const headers = matrix[0].map(normalizeFichaKey);
+                const dataRow = matrix[1] || [];
+                headers.forEach((h, idx) => {
+                    if (h && dataRow[idx] !== '' && dataRow[idx] != null) {
+                        kv[h] = dataRow[idx];
+                    }
+                });
+            }
+        }
+
+        const pick = (...keys) => {
+            for (const k of keys) {
+                if (kv[k] !== undefined && kv[k] !== '') return kv[k];
+            }
+            return '';
+        };
+
+        let filled = 0;
+        const setVal = (id, val) => {
+            const el = document.getElementById(id);
+            if (!el || val === '' || val == null) return false;
+            el.value = String(val).trim();
+            filled += 1;
+            return true;
+        };
+
+        const rutVal = pick('rut_trabajador', 'rut', 'rut_empleado');
+        if (setVal('admin-rem-rut', rutVal)) {
+            window.formatAndValidateWorkerRutInput(true);
+        }
+
+        const nombresVal = pick('nombres', 'nombre');
+        const apPatVal = pick('apellido_paterno', 'paterno');
+        const apMatVal = pick('apellido_materno', 'materno');
+        const nombreCompletoVal = pick('nombre_completo', 'trabajador', 'nombres_y_apellidos');
+        if (nombresVal) {
+            setVal('admin-rem-nombre', nombresVal);
+            if (apPatVal) setVal('admin-rem-apellido-paterno', apPatVal);
+            if (apMatVal) setVal('admin-rem-apellido-materno', apMatVal);
+        } else if (nombreCompletoVal) {
+            const parts = String(nombreCompletoVal).trim().split(/\s+/);
+            if (parts.length >= 3) {
+                setVal('admin-rem-nombre', parts.slice(0, -2).join(' '));
+                setVal('admin-rem-apellido-paterno', parts[parts.length - 2]);
+                setVal('admin-rem-apellido-materno', parts[parts.length - 1]);
+            } else {
+                setVal('admin-rem-nombre', parts[0] || '');
+                if (parts[1]) setVal('admin-rem-apellido-paterno', parts.slice(1).join(' '));
+            }
+        }
+
+        if (matchSelectOptionFuzzy('admin-rem-sexo', pick('sexo', 'genero'), { m: 'M', masculino: 'M', hombre: 'M', f: 'F', femenino: 'F', mujer: 'F' })) filled += 1;
+        const fNac = parseFechaFichaToIso(pick('fecha_nacimiento', 'fecha_de_nacimiento', 'nacimiento'));
+        if (fNac) setVal('admin-rem-fecha-nacimiento', fNac);
+        if (matchSelectOptionFuzzy('admin-rem-nacionalidad', pick('nacionalidad'), { chilena: 'CHILENA', chileno: 'CHILENA', extranjera: 'EXTRANJERA', extranjero: 'EXTRANJERA' })) filled += 1;
+        setVal('admin-rem-direccion', pick('direccion', 'direccion_particular', 'domicilio'));
+        setVal('admin-rem-comuna', pick('comuna'));
+        setVal('admin-rem-correo', pick('correo', 'email', 'correo_electronico'));
+
+        const fIngreso = parseFechaFichaToIso(pick('fecha_de_ingreso', 'fecha_ingreso', 'ingreso'));
+        const fContrato = parseFechaFichaToIso(pick('fecha_de_contrato', 'fecha_contrato', 'contrato'));
+        const fTermino = parseFechaFichaToIso(pick('fecha_termino', 'fecha_de_termino', 'termino_contrato'));
+        if (fIngreso) setVal('admin-rem-fecha-ingreso', fIngreso);
+        if (fContrato) setVal('admin-rem-fecha', fContrato);
+        else if (fIngreso) setVal('admin-rem-fecha', fIngreso);
+        if (fTermino) setVal('admin-rem-fecha-termino', fTermino);
+
+        if (matchSelectOptionFuzzy('admin-rem-tipo', pick('tipo_contrato', 'tipo_de_contrato'), {
+            indefinido: 'INDEFINIDO', plazo_fijo: 'PLAZO_FIJO', fijo: 'PLAZO_FIJO', obra_faena: 'OBRA_FAENA', obra: 'OBRA_FAENA'
+        })) filled += 1;
+
+        if (matchSelectOptionFuzzy('admin-rem-jornada', pick('jornada_laboral', 'jornada', 'tipo_jornada'), {
+            completa: 'COMPLETA_44', completa_44: 'COMPLETA_44', '44': 'COMPLETA_44', '44_hrs': 'COMPLETA_44',
+            completa_42: 'COMPLETA_42', '42': 'COMPLETA_42', '42_hrs': 'COMPLETA_42',
+            completa_40: 'COMPLETA_40', '40': 'COMPLETA_40', '40_hrs': 'COMPLETA_40',
+            parcial: 'PARCIAL_30', parcial_30: 'PARCIAL_30', '30_hrs': 'PARCIAL_30',
+            art_22: 'ART_22', articulo_22: 'ART_22', exento_art_22: 'ART_22'
+        })) filled += 1;
+
+        setVal('admin-rem-cargo', pick('cargo', 'cargo_funcion', 'funcion'));
+
+        if (matchSelectOptionFuzzy('admin-rem-gratificacion', pick('tipo_gratificacion', 'gratificacion', 'gratificacion_legal'), {
+            art_50_tope: 'ART_50_TOPE', art_50: 'ART_50_TOPE', mensual: 'ART_50_TOPE',
+            art_47_anual: 'ART_47_ANUAL', art_47: 'ART_47_ANUAL', anual: 'ART_47_ANUAL',
+            sin_gratificacion: 'SIN_GRATIFICACION', no: 'SIN_GRATIFICACION', ninguna: 'SIN_GRATIFICACION'
+        })) filled += 1;
+
+        const sueldoRaw = String(pick('sueldo_base', 'sueldo', 'sueldo_base_clp')).replace(/[^\d]/g, '');
+        if (sueldoRaw) setVal('admin-rem-sueldo', sueldoRaw);
+        const movRaw = String(pick('movilizacion', 'asignacion_movilizacion')).replace(/[^\d]/g, '');
+        if (movRaw !== '') setVal('admin-rem-movilizacion', movRaw);
+        const colRaw = String(pick('colacion', 'asignacion_colacion')).replace(/[^\d]/g, '');
+        if (colRaw !== '') setVal('admin-rem-colacion', colRaw);
+        const cargasRaw = String(pick('cargas_familiares', 'cargas')).replace(/[^\d]/g, '');
+        if (cargasRaw !== '') setVal('admin-rem-cargas', cargasRaw);
+
+        if (matchSelectOptionFuzzy('admin-rem-tipo-trabajador', pick('tipo_trabajador', 'calidad_previsional'), {
+            activo: 'ACTIVO', pensionado_cotiza: 'PENSIONADO_COTIZA', pensionado_no_cotiza: 'PENSIONADO_NO_COTIZA'
+        })) filled += 1;
+
+        if (matchSelectOptionFuzzy('admin-rem-afp', pick('afp'))) filled += 1;
+        if (matchSelectOptionFuzzy('admin-rem-salud', pick('salud', 'prevision_salud', 'isapre_fonasa'), {
+            fonasa: 'FONASA', fonasa_7: 'FONASA', nueva_masvida: 'NUEVAMASVIDA', cruz_blanca: 'CRUZBLANCA'
+        })) filled += 1;
+
+        const planRaw = String(pick('plan_isapre_uf', 'plan_isapre', 'plan_uf')).replace(',', '.').replace(/[^0-9.]/g, '');
+        if (planRaw !== '') setVal('admin-rem-plan', planRaw);
+
+        setVal('admin-rem-banco', pick('banco'));
+        if (matchSelectOptionFuzzy('admin-rem-tipo-cuenta', pick('tipo_de_cuenta', 'tipo_cuenta'), {
+            cuenta_rut: 'CUENTA_RUT', cuentarrut: 'CUENTA_RUT', cuenta_vista: 'CUENTA_VISTA', vista: 'CUENTA_VISTA', cuenta_corriente: 'CUENTA_CORRIENTE', corriente: 'CUENTA_CORRIENTE'
+        })) filled += 1;
+        setVal('admin-rem-numero-cuenta', pick('numero_de_cuenta', 'numero_cuenta', 'n_cuenta'));
+
+        if (statusEl) {
+            statusEl.style.display = 'block';
+            if (filled > 0) {
+                statusEl.style.color = '#4ade80';
+                statusEl.innerHTML = `<i class="fas fa-check-circle" style="margin-right: 5px;"></i>Ficha <strong>${escapeDocHtml(file.name)}</strong> cargada (${filled} campos autocompletados). Revisa y haz clic en Guardar Trabajador.`;
+            } else {
+                statusEl.style.color = '#fbbf24';
+                statusEl.innerHTML = `<i class="fas fa-exclamation-triangle" style="margin-right: 5px;"></i>No se reconocieron campos en <strong>${escapeDocHtml(file.name)}</strong>. Usa el botón "Descargar Ficha (.xlsx)" como plantilla.`;
+            }
+        }
+    } catch (err) {
+        console.error('Error importando ficha trabajador:', err);
+        if (statusEl) {
+            statusEl.style.display = 'block';
+            statusEl.style.color = '#f87171';
+            statusEl.textContent = 'No se pudo leer el archivo seleccionado. Verifica que sea un Excel (.xlsx) o CSV válido.';
+        }
+    } finally {
+        if (event && event.target) event.target.value = '';
+    }
+};
+
 async function guardarTrabajador() {
     const btn = document.getElementById('btn-guardar-trabajador')
         || (typeof event !== 'undefined' && event && event.target && event.target.closest ? event.target.closest('button') : null);
     const btnText = btn ? btn.innerText : 'Guardar Trabajador';
     
     const rutEmpresa = document.getElementById('admin-rem-empresa').value.trim();
+    window.formatAndValidateWorkerRutInput(true);
     const rutTrabajador = document.getElementById('admin-rem-rut').value.trim();
-    const nombre = document.getElementById('admin-rem-nombre').value.trim();
+    const nombres = document.getElementById('admin-rem-nombre').value.trim();
+    const apellidoPaterno = document.getElementById('admin-rem-apellido-paterno')?.value.trim() || '';
+    const apellidoMaterno = document.getElementById('admin-rem-apellido-materno')?.value.trim() || '';
+    const nombre = [nombres, apellidoPaterno, apellidoMaterno].filter(Boolean).join(' ');
+    const sexo = document.getElementById('admin-rem-sexo')?.value || '';
+    const fechaNacimiento = document.getElementById('admin-rem-fecha-nacimiento')?.value || '';
+    const nacionalidad = document.getElementById('admin-rem-nacionalidad')?.value || 'CHILENA';
+    const direccion = document.getElementById('admin-rem-direccion')?.value.trim() || '';
+    const comuna = document.getElementById('admin-rem-comuna')?.value.trim() || '';
+    const correo = document.getElementById('admin-rem-correo')?.value.trim() || '';
+    const fechaIngreso = document.getElementById('admin-rem-fecha-ingreso')?.value || '';
     const fechaContrato = document.getElementById('admin-rem-fecha').value;
+    const fechaTermino = document.getElementById('admin-rem-fecha-termino')?.value || '';
     const tipoContrato = document.getElementById('admin-rem-tipo').value;
+    const jornada = document.getElementById('admin-rem-jornada')?.value || 'COMPLETA_44';
+    const cargo = document.getElementById('admin-rem-cargo')?.value.trim() || '';
+    const tipoGratificacion = document.getElementById('admin-rem-gratificacion')?.value || 'ART_50_TOPE';
     const sueldoBase = document.getElementById('admin-rem-sueldo').value;
+    const movilizacion = document.getElementById('admin-rem-movilizacion')?.value || 0;
+    const colacion = document.getElementById('admin-rem-colacion')?.value || 0;
     const cargasFamiliares = document.getElementById('admin-rem-cargas').value;
+    const tipoTrabajador = document.getElementById('admin-rem-tipo-trabajador')?.value || 'ACTIVO';
     const afp = document.getElementById('admin-rem-afp').value;
     const salud = document.getElementById('admin-rem-salud').value;
     const planIsapre = document.getElementById('admin-rem-plan').value;
+    const banco = document.getElementById('admin-rem-banco')?.value.trim() || '';
+    const tipoCuenta = document.getElementById('admin-rem-tipo-cuenta')?.value || '';
+    const numeroCuenta = document.getElementById('admin-rem-numero-cuenta')?.value.trim() || '';
 
-    if (!rutEmpresa || !rutTrabajador || !nombre) {
-        return alert("Por favor complete RUT Empresa, RUT Trabajador y Nombre.");
+    if (!rutEmpresa || !rutTrabajador || !nombres) {
+        return alert("Por favor complete RUT Empresa, RUT Trabajador y Nombres.");
+    }
+    if (tipoContrato === 'PLAZO_FIJO' && !fechaTermino) {
+        return alert("Para contratos a Plazo Fijo debes indicar la Fecha de Término.");
+    }
+
+    if (window.SVClientDirectory && typeof window.SVClientDirectory.validateRutDv === 'function') {
+        const rutCheck = window.SVClientDirectory.validateRutDv(rutTrabajador);
+        if (!rutCheck.valid) {
+            return alert(rutCheck.expectedDv
+                ? `RUT del trabajador inválido (Módulo 11). Para ese número el dígito verificador correcto es -${rutCheck.expectedDv}.`
+                : `RUT del trabajador inválido: ${rutTrabajador}`);
+        }
     }
 
     if (!confirmWriteAgainstActiveContext(rutEmpresa, '', 'el registro del trabajador')) return;
@@ -4468,17 +4983,37 @@ async function guardarTrabajador() {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
-                clienteId: window.currentClientRut || rutEmpresa, // Send current client context or the entered RUT
+                clienteId: window.currentClientRut || rutEmpresa,
                 rutEmpresa,
                 rutTrabajador,
                 nombre,
-                fechaContrato,
+                nombres,
+                apellidoPaterno,
+                apellidoMaterno,
+                sexo,
+                fechaNacimiento,
+                nacionalidad,
+                direccion,
+                comuna,
+                correo,
+                fechaIngreso: fechaIngreso || fechaContrato,
+                fechaContrato: fechaContrato || fechaIngreso,
+                fechaTermino,
                 tipoContrato,
+                jornada,
+                cargo,
+                tipoGratificacion,
                 sueldoBase,
+                movilizacion,
+                colacion,
                 cargasFamiliares,
+                tipoTrabajador,
                 afp,
                 salud,
-                planIsapre
+                planIsapre,
+                banco,
+                tipoCuenta,
+                numeroCuenta
             })
         });
         
@@ -4486,12 +5021,19 @@ async function guardarTrabajador() {
         
         if (data.success) {
             alert("Trabajador registrado exitosamente.");
-            // Limpiar formulario y cerrar modal
-            document.getElementById('admin-rem-rut').value = '';
-            document.getElementById('admin-rem-nombre').value = '';
-            document.getElementById('admin-rem-sueldo').value = '';
+            [
+                'admin-rem-rut', 'admin-rem-nombre', 'admin-rem-apellido-paterno', 'admin-rem-apellido-materno',
+                'admin-rem-fecha-nacimiento', 'admin-rem-direccion', 'admin-rem-comuna', 'admin-rem-correo',
+                'admin-rem-fecha-ingreso', 'admin-rem-fecha', 'admin-rem-fecha-termino', 'admin-rem-cargo',
+                'admin-rem-sueldo', 'admin-rem-banco', 'admin-rem-numero-cuenta'
+            ].forEach(id => { const el = document.getElementById(id); if (el) el.value = ''; });
+            ['admin-rem-movilizacion', 'admin-rem-colacion', 'admin-rem-cargas', 'admin-rem-plan'].forEach(id => {
+                const el = document.getElementById(id); if (el) el.value = '0';
+            });
+            const statusEl = document.getElementById('admin-rem-ficha-status');
+            if (statusEl) { statusEl.style.display = 'none'; statusEl.textContent = ''; }
+            window.formatAndValidateWorkerRutInput(false);
             window.closeNuevoTrabajadorModal();
-            // Recargar tabla
             if (typeof loadAdminRemuneraciones === 'function') loadAdminRemuneraciones();
         } else {
             alert(safeAdminError(data.error, 'No se pudo guardar el trabajador.', res.status));
@@ -5758,15 +6300,15 @@ function renderF29Workspace(data, preserveParamInputs = false) {
                        </select>`
                     : '<span style="color:#888; font-size:12px;">N/A</span>';
                 tr.innerHTML = `
-                    <td><span class="badge" style="background:rgba(255,255,255,0.08); color:${badgeColor};">${escapeDocHtml(d.tipo)}</span></td>
-                    <td>${escapeDocHtml(d.tipoDoc)}</td>
-                    <td>${escapeDocHtml(d.folio)}</td>
-                    <td>${escapeDocHtml(d.fecha)}</td>
-                    <td>${escapeDocHtml(d.razonSocial)}</td>
-                    <td>${tratCell}</td>
-                    <td style="text-align:right;">${formatF29Money(d.neto)}</td>
-                    <td style="text-align:right;">${formatF29Money(d.iva)}</td>
-                    <td style="text-align:right; font-weight:600;">${formatF29Money(d.total)}</td>
+                    <td style="white-space:nowrap;"><span class="badge" style="background:rgba(255,255,255,0.08); color:${badgeColor};">${escapeDocHtml(d.tipo)}</span></td>
+                    <td class="num-cell" style="white-space:nowrap;">${escapeDocHtml(d.tipoDoc)}</td>
+                    <td class="num-cell" style="white-space:nowrap;">${escapeDocHtml(d.folio)}</td>
+                    <td class="date-cell" style="white-space:nowrap;">${escapeDocHtml(d.fecha)}</td>
+                    <td style="min-width:220px;">${escapeDocHtml(d.razonSocial)}</td>
+                    <td style="white-space:nowrap;">${tratCell}</td>
+                    <td class="num-cell" style="text-align:right; white-space:nowrap;">${formatF29Money(d.neto)}</td>
+                    <td class="num-cell" style="text-align:right; white-space:nowrap;">${formatF29Money(d.iva)}</td>
+                    <td class="num-cell" style="text-align:right; white-space:nowrap; font-weight:600;">${formatF29Money(d.total)}</td>
                 `;
                 tbodyDocs.appendChild(tr);
             });

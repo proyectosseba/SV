@@ -7,14 +7,26 @@ on:
     branches: [ "main" ]
 
 jobs:
-  build:
+  legacy-checks:
+    name: Legacy Backend & Domain Tests
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: legacy
     steps:
-    - uses: actions/checkout@v3
-    - name: Use Node.js
-      uses: actions/setup-node@v3
-      with:
-        node-version: '18.x'
-    - run: npm ci
-    - run: npm run lint
-    - run: npm run test
+      - uses: actions/checkout@v4
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20.x'
+          cache: 'npm'
+          cache-dependency-path: legacy/package-lock.json
+      - name: Install dependencies
+        run: npm ci
+      - name: Syntax check (backend + frontend modules)
+        run: |
+          npm run check
+          node --input-type=module --check < js/cliente.js
+          node --input-type=module --check < js/admin.js
+      - name: Run full Node test suite
+        run: npm test

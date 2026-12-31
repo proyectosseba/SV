@@ -2923,14 +2923,200 @@ window.loadMisTrabajadoresCliente = async function() {
     }
 };
 
+function normalizeClientFichaKey(raw) {
+    return String(raw || '')
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '_')
+        .replace(/^_+|_+$/g, '');
+}
+
+function parseClientFichaDate(rawVal) {
+    if (rawVal == null || rawVal === '') return '';
+    if (typeof rawVal === 'number' && Number.isFinite(rawVal) && rawVal > 20000 && rawVal < 80000) {
+        const dt = new Date(Math.round((rawVal - 25569) * 86400 * 1000));
+        if (!Number.isNaN(dt.getTime())) return dt.toISOString().slice(0, 10);
+    }
+    const str = String(rawVal).trim();
+    const iso = str.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$/);
+    if (iso) return `${iso[1]}-${iso[2].padStart(2, '0')}-${iso[3].padStart(2, '0')}`;
+    const cl = str.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})$/);
+    if (cl) return `${cl[3]}-${cl[2].padStart(2, '0')}-${cl[1].padStart(2, '0')}`;
+    return '';
+}
+
+function matchClientSelectFuzzy(selectId, rawValue, synonyms = {}) {
+    const sel = document.getElementById(selectId);
+    if (!sel || !rawValue) return false;
+    const norm = normalizeClientFichaKey(rawValue);
+    if (synonyms[norm]) {
+        sel.value = synonyms[norm];
+        return sel.value === synonyms[norm];
+    }
+    for (const opt of Array.from(sel.options)) {
+        const vNorm = normalizeClientFichaKey(opt.value);
+        const tNorm = normalizeClientFichaKey(opt.textContent);
+        if (vNorm === norm || tNorm === norm || tNorm.includes(norm) || norm.includes(vNorm)) {
+            sel.value = opt.value;
+            return true;
+        }
+    }
+    return false;
+}
+
+window.descargarFichaTrabajadorCliente = function() {
+    if (!window.XLSX) {
+        return alert('La herramienta de exportación no está disponible en este momento.');
+    }
+    const rows = [
+        ['Campo', 'Valor', 'Formato / Valores sugeridos'],
+        ['RUT Trabajador', '18.642.310-0', 'Con o sin puntos/guión'],
+        ['Nombres', 'Matías Ignacio', 'Solo nombres'],
+        ['Apellido Paterno', 'Fuentes', 'Obligatorio'],
+        ['Apellido Materno', 'Paredes', 'Obligatorio'],
+        ['Sexo', 'M', 'M | F'],
+        ['Fecha Nacimiento', '1994-08-12', 'AAAA-MM-DD o DD-MM-AAAA'],
+        ['Nacionalidad', 'CHILENA', 'CHILENA | EXTRANJERA'],
+        ['Dirección', 'Av. Colón 450', 'Calle y número'],
+        ['Comuna', 'San Bernardo', 'Comuna'],
+        ['Correo', 'matias.fuentes@correo.cl', 'Correo del trabajador'],
+        ['Fecha de Ingreso', '2026-01-02', 'AAAA-MM-DD o DD-MM-AAAA'],
+        ['Fecha de Contrato', '2026-01-02', 'AAAA-MM-DD o DD-MM-AAAA'],
+        ['Tipo Contrato', 'INDEFINIDO', 'INDEFINIDO | PLAZO_FIJO | OBRA_FAENA'],
+        ['Fecha Término', '', 'Solo si es PLAZO_FIJO'],
+        ['Jornada Laboral', 'COMPLETA_44', 'COMPLETA_44 | COMPLETA_42 | COMPLETA_40 | PARCIAL_30 | ART_22'],
+        ['Cargo', 'Operario de Producción', 'Cargo o función'],
+        ['Sueldo Base', 650000, 'Monto mensual CLP sin puntos'],
+        ['Tipo Gratificación', 'ART_50_TOPE', 'ART_50_TOPE | ART_47_ANUAL | SIN_GRATIFICACION'],
+        ['Movilización', 35000, 'Monto mensual no imponible CLP'],
+        ['Colación', 35000, 'Monto mensual no imponible CLP'],
+        ['Cargas Familiares', 0, 'Número entero'],
+        ['AFP', 'MODELO', 'CAPITAL | CUPRUM | HABITAT | MODELO | PLANVITAL | PROVIDA | UNO'],
+        ['Salud', 'FONASA', 'FONASA | BANMEDICA | COLMENA | CONSALUD | CRUZBLANCA | NUEVAMASVIDA'],
+        ['Plan Isapre (UF)', 0, '0 si es FONASA o valor en UF']
+    ];
+    const wb = XLSX.utils.book_new();
+    const ws = XLSX.utils.aoa_to_sheet(rows);
+    ws['!cols'] = [{ wch: 24 }, { wch: 32 }, { wch: 52 }];
+    XLSX.utils.book_append_sheet(wb, ws, 'Ficha Trabajador');
+    XLSX.writeFile(wb, 'Ficha_Ingreso_Trabajador_SV.xlsx');
+};
+
+window.importarFichaTrabajadorCliente = async function(event) {
+    const file = event && event.target && event.target.files ? event.target.files[0] : null;
+    const statusEl = document.getElementById('cli-trab-ficha-status');
+    if (!file || !window.XLSX) return;
+    try {
+        const buffer = await file.arrayBuffer();
+        const wb = XLSX.read(buffer, { type: 'array' });
+        const matrix = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, defval: '' });
+        const kv = {};
+        if (matrix.length >= 2) {
+            const isVertical = normalizeClientFichaKey(matrix[0][0]) === 'campo' || (matrix.length >= 4 && matrix[0].length <= 4);
+            if (isVertical) {
+                matrix.forEach(r => {
+                    const k = normalizeClientFichaKey(r[0]);
+                    if (k && k !== 'campo' && r[1] !== '' && r[1] != null) kv[k] = r[1];
+                });
+            } else {
+                const headers = matrix[0].map(normalizeClientFichaKey);
+                headers.forEach((h, i) => { if (h && matrix[1][i] !== '' && matrix[1][i] != null) kv[h] = matrix[1][i]; });
+            }
+        }
+        const pick = (...keys) => { for (const k of keys) { if (kv[k] !== undefined && kv[k] !== '') return kv[k]; } return ''; };
+        let filled = 0;
+        const setVal = (id, val) => { const el = document.getElementById(id); if (!el || val === '' || val == null) return; el.value = String(val).trim(); filled += 1; };
+
+        setVal('cli-trab-rut', pick('rut_trabajador', 'rut'));
+        const nom = pick('nombres', 'nombre');
+        const apP = pick('apellido_paterno', 'paterno');
+        const apM = pick('apellido_materno', 'materno');
+        const full = pick('nombre_completo', 'trabajador');
+        if (nom) {
+            setVal('cli-trab-nombre', nom);
+            setVal('cli-trab-ap-paterno', apP);
+            setVal('cli-trab-ap-materno', apM);
+        } else if (full) {
+            const p = String(full).trim().split(/\s+/);
+            if (p.length >= 3) {
+                setVal('cli-trab-nombre', p.slice(0, -2).join(' '));
+                setVal('cli-trab-ap-paterno', p[p.length - 2]);
+                setVal('cli-trab-ap-materno', p[p.length - 1]);
+            } else {
+                setVal('cli-trab-nombre', p[0] || '');
+                if (p[1]) setVal('cli-trab-ap-paterno', p.slice(1).join(' '));
+            }
+        }
+        if (matchClientSelectFuzzy('cli-trab-sexo', pick('sexo'), { m: 'M', masculino: 'M', f: 'F', femenino: 'F' })) filled += 1;
+        setVal('cli-trab-fecha-nac', parseClientFichaDate(pick('fecha_nacimiento', 'fecha_de_nacimiento')));
+        if (matchClientSelectFuzzy('cli-trab-nacionalidad', pick('nacionalidad'), { chilena: 'CHILENA', extranjera: 'EXTRANJERA' })) filled += 1;
+        setVal('cli-trab-comuna', pick('comuna'));
+        setVal('cli-trab-direccion', pick('direccion', 'direccion_particular'));
+        setVal('cli-trab-correo', pick('correo', 'email'));
+        const fIng = parseClientFichaDate(pick('fecha_de_ingreso', 'fecha_ingreso'));
+        const fCon = parseClientFichaDate(pick('fecha_de_contrato', 'fecha_contrato'));
+        setVal('cli-trab-fecha-ingreso', fIng);
+        setVal('cli-trab-fecha', fCon || fIng);
+        setVal('cli-trab-fecha-termino', parseClientFichaDate(pick('fecha_termino', 'fecha_de_termino')));
+        if (matchClientSelectFuzzy('cli-trab-tipo', pick('tipo_contrato'), { indefinido: 'INDEFINIDO', plazo_fijo: 'PLAZO_FIJO', obra_faena: 'OBRA_FAENA' })) filled += 1;
+        if (matchClientSelectFuzzy('cli-trab-jornada', pick('jornada_laboral', 'jornada'), { completa_44: 'COMPLETA_44', completa_42: 'COMPLETA_42', completa_40: 'COMPLETA_40', parcial_30: 'PARCIAL_30', art_22: 'ART_22' })) filled += 1;
+        setVal('cli-trab-cargo', pick('cargo'));
+        const sRaw = String(pick('sueldo_base', 'sueldo')).replace(/[^\d]/g, '');
+        if (sRaw) setVal('cli-trab-sueldo', sRaw);
+        if (matchClientSelectFuzzy('cli-trab-gratificacion', pick('tipo_gratificacion', 'gratificacion'), { art_50_tope: 'ART_50_TOPE', art_47_anual: 'ART_47_ANUAL', sin_gratificacion: 'SIN_GRATIFICACION' })) filled += 1;
+        const mRaw = String(pick('movilizacion')).replace(/[^\d]/g, '');
+        if (mRaw !== '') setVal('cli-trab-movilizacion', mRaw);
+        const cRaw = String(pick('colacion')).replace(/[^\d]/g, '');
+        if (cRaw !== '') setVal('cli-trab-colacion', cRaw);
+        if (matchClientSelectFuzzy('cli-trab-afp', pick('afp'))) filled += 1;
+        if (matchClientSelectFuzzy('cli-trab-salud', pick('salud'), { fonasa: 'FONASA', nueva_masvida: 'NUEVAMASVIDA', cruz_blanca: 'CRUZBLANCA' })) filled += 1;
+        const pRaw = String(pick('plan_isapre_uf', 'plan_uf')).replace(',', '.').replace(/[^0-9.]/g, '');
+        if (pRaw !== '') setVal('cli-trab-plan', pRaw);
+        const carRaw = String(pick('cargas_familiares', 'cargas')).replace(/[^\d]/g, '');
+        if (carRaw !== '') setVal('cli-trab-cargas', carRaw);
+
+        if (statusEl) {
+            statusEl.style.display = 'block';
+            statusEl.style.color = filled > 0 ? '#4ade80' : '#fbbf24';
+            statusEl.textContent = filled > 0
+                ? `Ficha cargada (${filled} campos autocompletados). Revisa y envía la solicitud.`
+                : 'No se reconocieron campos en el archivo. Usa la ficha descargable estándar.';
+        }
+    } catch (e) {
+        alert('No se pudo leer el archivo seleccionado.');
+    } finally {
+        if (event && event.target) event.target.value = '';
+    }
+};
+
 window.enviarSolicitudTrabajador = async function() {
     const btn = document.getElementById('btn-cli-enviar-trabajador');
+    const nombres = document.getElementById('cli-trab-nombre')?.value.trim() || '';
+    const apellidoPaterno = document.getElementById('cli-trab-ap-paterno')?.value.trim() || '';
+    const apellidoMaterno = document.getElementById('cli-trab-ap-materno')?.value.trim() || '';
     const payload = {
         rut_trabajador: document.getElementById('cli-trab-rut')?.value.trim(),
-        nombre: document.getElementById('cli-trab-nombre')?.value.trim(),
+        nombre: [nombres, apellidoPaterno, apellidoMaterno].filter(Boolean).join(' '),
+        nombres,
+        apellidoPaterno,
+        apellidoMaterno,
+        sexo: document.getElementById('cli-trab-sexo')?.value || '',
+        fechaNacimiento: document.getElementById('cli-trab-fecha-nac')?.value || '',
+        nacionalidad: document.getElementById('cli-trab-nacionalidad')?.value || 'CHILENA',
+        comuna: document.getElementById('cli-trab-comuna')?.value.trim() || '',
+        direccion: document.getElementById('cli-trab-direccion')?.value.trim() || '',
+        correo: document.getElementById('cli-trab-correo')?.value.trim() || '',
+        fechaIngreso: document.getElementById('cli-trab-fecha-ingreso')?.value || '',
         fecha_contrato: document.getElementById('cli-trab-fecha')?.value,
+        fechaTermino: document.getElementById('cli-trab-fecha-termino')?.value || '',
         tipo_contrato: document.getElementById('cli-trab-tipo')?.value,
+        jornada: document.getElementById('cli-trab-jornada')?.value || 'COMPLETA_44',
+        cargo: document.getElementById('cli-trab-cargo')?.value.trim() || '',
         sueldo_base: Number(document.getElementById('cli-trab-sueldo')?.value) || 0,
+        tipoGratificacion: document.getElementById('cli-trab-gratificacion')?.value || 'ART_50_TOPE',
+        movilizacion: Number(document.getElementById('cli-trab-movilizacion')?.value) || 0,
+        colacion: Number(document.getElementById('cli-trab-colacion')?.value) || 0,
         afp: document.getElementById('cli-trab-afp')?.value,
         salud: document.getElementById('cli-trab-salud')?.value,
         plan_uf: Number(document.getElementById('cli-trab-plan')?.value) || 0,
@@ -2938,7 +3124,7 @@ window.enviarSolicitudTrabajador = async function() {
     };
 
     if (!payload.rut_trabajador || !payload.nombre || payload.sueldo_base <= 0) {
-        alert('Completa al menos RUT, Nombre Completo y Sueldo Base mayor a cero.');
+        alert('Completa al menos RUT, Nombres y Sueldo Base mayor a cero.');
         return;
     }
 
@@ -2952,9 +3138,9 @@ window.enviarSolicitudTrabajador = async function() {
         const result = await res.json();
         if (res.ok && result.success) {
             alert(result.message || 'Solicitud enviada al contador para validación.');
-            document.getElementById('cli-trab-rut').value = '';
-            document.getElementById('cli-trab-nombre').value = '';
-            document.getElementById('cli-trab-sueldo').value = '';
+            ['cli-trab-rut', 'cli-trab-nombre', 'cli-trab-ap-paterno', 'cli-trab-ap-materno', 'cli-trab-sueldo', 'cli-trab-cargo', 'cli-trab-direccion', 'cli-trab-comuna', 'cli-trab-correo'].forEach(id => {
+                const el = document.getElementById(id); if (el) el.value = '';
+            });
             await loadMisTrabajadoresCliente();
         } else {
             alert(safeClientError(result.error, 'No se pudo enviar la solicitud de trabajador.', res.status));

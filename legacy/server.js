@@ -1692,19 +1692,29 @@ app.post('/api/admin/create-client', httpSecurity.requireAdmin, async (req, res)
 // POST /api/remuneraciones/trabajadores/guardar
 app.post('/api/remuneraciones/trabajadores/guardar', httpSecurity.requireAdmin, async (req, res) => {
     try {
-        const { clienteId, rutEmpresa, rutTrabajador, nombre, fechaContrato, tipoContrato, sueldoBase, cargasFamiliares, afp, salud, planIsapre } = req.body;
-        
-        if (!rutTrabajador || !nombre) return res.status(400).json({ error: 'Faltan datos obligatorios del trabajador' });
+        let {
+            clienteId, rutEmpresa, rutTrabajador,
+            nombre, nombres, apellidoPaterno, apellidoMaterno,
+            sexo, fechaNacimiento, nacionalidad, direccion, comuna, correo,
+            fechaIngreso, fechaContrato, fechaTermino, tipoContrato, jornada, cargo,
+            sueldoBase, tipoGratificacion, movilizacion, colacion, cargasFamiliares,
+            tipoTrabajador, afp, salud, planIsapre,
+            banco, tipoCuenta, numeroCuenta
+        } = req.body;
+
+        const rawNombres = String(nombres || '').trim();
+        const rawApPat = String(apellidoPaterno || '').trim();
+        const rawApMat = String(apellidoMaterno || '').trim();
+        const rawNombreFallback = String(nombre || '').trim();
+        if (!rutTrabajador || (!rawNombres && !rawNombreFallback)) {
+            return res.status(400).json({ error: 'Faltan datos obligatorios del trabajador (RUT y Nombres).' });
+        }
         if (!db) return res.status(503).json({ error: 'El servicio de datos no está disponible temporalmente.' });
 
-        // Resolve target client
         let targetClientId = clienteId;
-        
-        // Si el clienteId o rutEmpresa es "RUT Cliente Actual" es inválido.
         if (targetClientId === 'RUT Cliente Actual') targetClientId = null;
         if (rutEmpresa === 'RUT Cliente Actual') return res.status(400).json({ error: 'Debe especificar el ID o RUT del Empleador válido' });
 
-        // Si tenemos un posible RUT en rutEmpresa o en targetClientId, buscamos el documento real
         const rutABuscar = rutEmpresa || targetClientId;
         if (rutABuscar) {
             const clientesSnap = await db.collection('clientes').get();
@@ -1727,18 +1737,67 @@ app.post('/api/remuneraciones/trabajadores/guardar', httpSecurity.requireAdmin, 
         }
 
         assertValidRut(rutTrabajador, 'RUT del trabajador', { required: true });
+        rutTrabajador = clientDirectory.formatRut(rutTrabajador);
+
+        let finalNombres = rawNombres;
+        let finalApPat = rawApPat;
+        let finalApMat = rawApMat;
+        if (!finalNombres) {
+            const parts = rawNombreFallback.split(/\s+/);
+            if (parts.length >= 3) {
+                finalApMat = parts[parts.length - 1];
+                finalApPat = parts[parts.length - 2];
+                finalNombres = parts.slice(0, -2).join(' ');
+            } else {
+                finalNombres = parts[0] || rawNombreFallback;
+                finalApPat = parts.slice(1).join(' ');
+            }
+        }
+
+        const safeTipoContrato = ['INDEFINIDO', 'PLAZO_FIJO', 'OBRA_FAENA'].includes(String(tipoContrato || '').toUpperCase())
+            ? String(tipoContrato).toUpperCase()
+            : 'INDEFINIDO';
+        const allowedJornadas = new Set(['COMPLETA_44', 'COMPLETA_42', 'COMPLETA_40', 'PARCIAL_30', 'ART_22']);
+        const safeJornada = allowedJornadas.has(String(jornada || '').toUpperCase())
+            ? String(jornada).toUpperCase()
+            : 'COMPLETA_44';
+        const safeGrat = ['ART_50_TOPE', 'ART_47_ANUAL', 'SIN_GRATIFICACION'].includes(String(tipoGratificacion || '').toUpperCase())
+            ? String(tipoGratificacion).toUpperCase()
+            : 'ART_50_TOPE';
+        const safeTipoTrab = ['ACTIVO', 'PENSIONADO_COTIZA', 'PENSIONADO_NO_COTIZA'].includes(String(tipoTrabajador || '').toUpperCase())
+            ? String(tipoTrabajador).toUpperCase()
+            : 'ACTIVO';
+        const safeSexo = ['M', 'F'].includes(String(sexo || '').toUpperCase()) ? String(sexo).toUpperCase() : '';
         
         const trabajadorData = {
             RUT_TRABAJADOR: rutTrabajador,
-            NOMBRES: nombre.split(' ')[0] || '',
-            APELLIDO_PATERNO: nombre.split(' ').slice(1).join(' ') || '',
-            FECHA_CONTRATO: fechaContrato || '',
-            TIPO_CONTRATO: tipoContrato || 'INDEFINIDO',
-            SUELDO_BASE: Number(sueldoBase) || 0,
-            CARGAS_FAMILIARES: Number(cargasFamiliares) || 0,
-            AFP: afp || 'CAPITAL',
-            SALUD: salud || 'FONASA',
-            PLAN_ISAPRE_UF: Number(planIsapre) || 0,
+            NOMBRES: finalNombres,
+            APELLIDO_PATERNO: finalApPat,
+            APELLIDO_MATERNO: finalApMat,
+            SEXO: safeSexo,
+            FECHA_NACIMIENTO: String(fechaNacimiento || '').trim(),
+            NACIONALIDAD: String(nacionalidad || 'CHILENA').trim().toUpperCase(),
+            DIRECCION: String(direccion || '').trim(),
+            COMUNA: String(comuna || '').trim(),
+            CORREO: String(correo || '').trim().toLowerCase(),
+            FECHA_INGRESO: String(fechaIngreso || fechaContrato || '').trim(),
+            FECHA_CONTRATO: String(fechaContrato || fechaIngreso || '').trim(),
+            FECHA_TERMINO: String(fechaTermino || '').trim(),
+            TIPO_CONTRATO: safeTipoContrato,
+            JORNADA: safeJornada,
+            CARGO: String(cargo || '').trim(),
+            SUELDO_BASE: Math.max(0, Math.round(Number(sueldoBase) || 0)),
+            TIPO_GRATIFICACION: safeGrat,
+            MOVILIZACION: Math.max(0, Math.round(Number(movilizacion) || 0)),
+            COLACION: Math.max(0, Math.round(Number(colacion) || 0)),
+            CARGAS_FAMILIARES: Math.max(0, parseInt(cargasFamiliares, 10) || 0),
+            TIPO_TRABAJADOR: safeTipoTrab,
+            AFP: String(afp || 'CAPITAL').trim().toUpperCase(),
+            SALUD: String(salud || 'FONASA').trim().toUpperCase(),
+            PLAN_ISAPRE_UF: Math.max(0, Number(planIsapre) || 0),
+            BANCO: String(banco || '').trim(),
+            TIPO_CUENTA: String(tipoCuenta || '').trim(),
+            NUMERO_CUENTA: String(numeroCuenta || '').trim(),
             ACTIVO: true,
             estadoValidacion: 'aprobado',
             fechaActualizacion: FieldValue.serverTimestamp()
@@ -1746,7 +1805,7 @@ app.post('/api/remuneraciones/trabajadores/guardar', httpSecurity.requireAdmin, 
         
         await db.collection(`clientes/${targetClientId}/trabajadores`).doc(rutTrabajador).set(trabajadorData, { merge: true });
         
-        res.json({ success: true, targetClientId });
+        res.json({ success: true, targetClientId, rutTrabajador });
     } catch (error) {
         if (error && error.status === 422) {
             return res.status(422).json({ success: false, code: error.code || 'INVALID_RUT_DV', error: error.message });
@@ -6694,7 +6753,14 @@ app.post('/api/cliente/guardar-trabajador', async (req, res) => {
     }
     
     try {
-        const { rut_trabajador, rutTrabajador, nombre, fecha_contrato, fechaContrato, tipo_contrato, tipoContrato, sueldo_base, sueldoBase, afp, salud, plan_uf, planUf, cargas, observaciones } = req.body;
+        const {
+            rut_trabajador, rutTrabajador, nombre, nombres, apellido_paterno, apellidoPaterno, apellido_materno, apellidoMaterno,
+            sexo, fecha_nacimiento, fechaNacimiento, nacionalidad, direccion, comuna, correo,
+            fecha_ingreso, fechaIngreso, fecha_contrato, fechaContrato, fecha_termino, fechaTermino,
+            tipo_contrato, tipoContrato, jornada, cargo,
+            sueldo_base, sueldoBase, tipo_gratificacion, tipoGratificacion, movilizacion, colacion, tipo_trabajador, tipoTrabajador,
+            afp, salud, plan_uf, planUf, cargas, banco, tipo_cuenta, tipoCuenta, numero_cuenta, numeroCuenta, observaciones
+        } = req.body;
         
         const clientesSnap = await db.collection('clientes').where('authUid', '==', decodedToken.uid).get();
         if (clientesSnap.empty) {
@@ -6708,13 +6774,33 @@ app.post('/api/cliente/guardar-trabajador', async (req, res) => {
         const draftResult = clientActivity.buildWorkerDraft({
             rutTrabajador: rut_trabajador || rutTrabajador,
             nombre,
+            nombres,
+            apellidoPaterno: apellido_paterno || apellidoPaterno,
+            apellidoMaterno: apellido_materno || apellidoMaterno,
+            sexo,
+            fechaNacimiento: fecha_nacimiento || fechaNacimiento,
+            nacionalidad,
+            direccion,
+            comuna,
+            correo,
+            fechaIngreso: fecha_ingreso || fechaIngreso,
             fechaContrato: fecha_contrato || fechaContrato,
+            fechaTermino: fecha_termino || fechaTermino,
             tipoContrato: tipo_contrato || tipoContrato,
+            jornada,
+            cargo,
             sueldoBase: sueldo_base ?? sueldoBase,
+            tipoGratificacion: tipo_gratificacion || tipoGratificacion,
+            movilizacion,
+            colacion,
+            tipoTrabajador: tipo_trabajador || tipoTrabajador,
             afp,
             salud,
             planUf: plan_uf ?? planUf,
             cargas,
+            banco,
+            tipoCuenta: tipo_cuenta || tipoCuenta,
+            numeroCuenta: numero_cuenta || numeroCuenta,
             observaciones
         });
         if (!draftResult.success) {
@@ -6904,7 +6990,9 @@ async function handleClientDocumentUpload(req, res) {
 
         const { fileBase64, filename, mimeType, periodo, modulo, categoria, tipoDocumento, checklistItemId, idempotencyKey: bodyIdemKey } = req.body || {};
 
-        const uploadPolicy = fileSecurity.resolveDocumentUploadPolicy(process.env);
+        const safeSubfolder = driveStorageAdapter.resolveDocumentSubfolder({ categoria, tipoDocumento, modulo });
+        const baseUploadPolicy = fileSecurity.resolveDocumentUploadPolicy(process.env);
+        const uploadPolicy = fileSecurity.applyCategoryUploadPolicy(baseUploadPolicy, safeSubfolder);
         const validated = fileSecurity.validateUploadedFile({
             fileBase64,
             filename,
@@ -6930,8 +7018,6 @@ async function handleClientDocumentUpload(req, res) {
         const clienteDoc = clientesSnap.docs[0];
         const clienteId = clienteDoc.id;
         const clienteNombre = clienteDoc.data().razonSocial || 'Cliente';
-
-        const safeSubfolder = driveStorageAdapter.resolveDocumentSubfolder({ categoria, tipoDocumento, modulo });
         const paths = fileSecurity.buildCanonicalStoragePaths({
             clienteId,
             periodo,
@@ -7122,7 +7208,9 @@ app.post('/api/admin/documentos/upload', async (req, res) => {
             });
         }
 
-        const uploadPolicy = fileSecurity.resolveDocumentUploadPolicy(process.env);
+        const safeSubfolder = driveStorageAdapter.resolveDocumentSubfolder({ categoria, tipoDocumento, modulo });
+        const baseUploadPolicy = fileSecurity.resolveDocumentUploadPolicy(process.env);
+        const uploadPolicy = fileSecurity.applyCategoryUploadPolicy(baseUploadPolicy, safeSubfolder);
         const validated = fileSecurity.validateUploadedFile({
             fileBase64,
             filename,
@@ -7152,7 +7240,6 @@ app.post('/api/admin/documentos/upload', async (req, res) => {
         }
 
         const clienteNombre = clienteDoc.data().razonSocial || clienteDoc.data().nombre || 'Cliente';
-        const safeSubfolder = driveStorageAdapter.resolveDocumentSubfolder({ categoria, tipoDocumento, modulo });
         const paths = fileSecurity.buildCanonicalStoragePaths({
             clienteId,
             periodo,

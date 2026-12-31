@@ -450,10 +450,12 @@
         .btn-secondary:hover { background-color: rgba(255,255,255,0.1); border-color: rgba(255,255,255,0.42); color: #ffffff; }
 
         .table-container { flex: 1; overflow-x: auto; border: 1px solid var(--color-glass-border); background-color: rgba(0,0,0,0.28); border-radius: 10px; }
-        table { width: 100%; border-collapse: collapse; font-size: 13px; }
-        table th, table td { padding: 12px; text-align: left; border-bottom: 1px solid var(--color-glass-border); white-space: normal; word-break: break-word; vertical-align: middle; }
-        table th { background-color: rgba(255,255,255,0.03); color: var(--color-text-muted); font-weight: 600; font-size: 11px; text-transform: uppercase; letter-spacing: 0.5px; white-space: nowrap; }
+        table { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+        table th, table td { padding: 12px; text-align: left; border-bottom: 1px solid var(--color-glass-border); white-space: normal; word-break: normal; overflow-wrap: normal; vertical-align: middle; }
+        table th { background-color: #191822; color: var(--color-text-muted); font-weight: 600; font-size: 11px; text-transform: uppercase; letter-spacing: 0.5px; white-space: nowrap; }
+        table td[style*="text-align: right"], table td[style*="text-align:right"], table td.num-cell, table td.date-cell { white-space: nowrap; font-variant-numeric: tabular-nums; }
         table tbody tr:hover { background: rgba(255,255,255,0.025); }
+        .table-sticky-head thead th { position: sticky; top: 0; z-index: 2; box-shadow: 0 1px 0 rgba(255,255,255,0.08); }
 
         .badge { padding: 4px 10px; border-radius: 999px; font-size: 11px; font-weight: 700; }
         .badge-warning { background: rgba(255,193,7,0.2); color: #ffc107; }
@@ -1479,7 +1481,7 @@
                 <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px; flex-wrap: wrap; gap: 12px;">
                     <div>
                         <h2 style="margin: 0; font-size: 24px;">Contabilidad General</h2>
-                        <p style="margin: 5px 0 0 0; color: var(--color-text-muted); font-size: 14px;">Libro Diario (asientos numerados, manuales, regularización y reversos) y Libro Mayor por cuenta.</p>
+                        <p style="margin: 5px 0 0 0; color: var(--color-text-muted); font-size: 14px;">Libro Diario (asientos numerados, manuales, regularización y reversos), Libro Mayor y Balance de 8 Columnas.</p>
                     </div>
                 </div>
 
@@ -1509,6 +1511,9 @@
                             </button>
                             <button type="button" class="sv-tab-btn" data-conta-tab="mayor" onclick="switchContabilidadTab('mayor')">
                                 <i class="fas fa-layer-group"></i> Libro Mayor (Por Cuenta)
+                            </button>
+                            <button type="button" class="sv-tab-btn" data-conta-tab="balance8" onclick="switchContabilidadTab('balance8')">
+                                <i class="fas fa-balance-scale"></i> Balance 8 Columnas
                             </button>
                         </div>
                         <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
@@ -1594,6 +1599,61 @@
                         </div>
                         <div id="libro-mayor-container" style="display: flex; flex-direction: column; gap: 16px;">
                             <div class="module-card" style="text-align: center; color: #888; padding: 24px;">Selecciona un cliente para generar el Libro Mayor.</div>
+                        </div>
+                    </div>
+
+                    <!-- PESTAÑA 3: BALANCE DE 8 COLUMNAS -->
+                    <div id="conta-tab-balance8" class="sv-tab-panel" style="display: none;">
+                        <div class="module-card" style="margin-bottom: 16px;">
+                            <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px;">
+                                <div>
+                                    <h4 style="margin: 0; font-size: 16px;">Balance Tributario de 8 Columnas</h4>
+                                    <p id="balance8-subtitle" style="margin: 4px 0 0 0; font-size: 12px; color: var(--color-text-muted);">Comprobación de sumas, saldos, inventario y resultados (solo asientos contabilizados).</p>
+                                </div>
+                                <div style="display: flex; gap: 10px; flex-wrap: wrap; align-items: center;">
+                                    <div style="background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.08); border-radius: 10px; padding: 8px 14px;">
+                                        <div style="font-size: 11px; color: #b8c0cc;">Cuentas</div>
+                                        <div id="balance8-kpi-cuentas" style="font-size: 16px; font-weight: 700; color: #fff;">0</div>
+                                    </div>
+                                    <div style="background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.08); border-radius: 10px; padding: 8px 14px;">
+                                        <div id="balance8-kpi-resultado-label" style="font-size: 11px; color: #b8c0cc;">Resultado del Ejercicio</div>
+                                        <div id="balance8-kpi-resultado" style="font-size: 16px; font-weight: 700; color: #4ade80;">$0</div>
+                                    </div>
+                                    <div id="balance8-cuadratura-badges" style="display: flex; gap: 6px; flex-wrap: wrap;"></div>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="module-card">
+                            <div class="table-container">
+                                <table class="editable-table" id="table-balance-8-columnas" style="width: 100%; font-size: 12.5px;">
+                                    <thead>
+                                        <tr style="background: rgba(156, 2, 186, 0.12);">
+                                            <th rowspan="2" style="width: 74px; vertical-align: middle;">Código</th>
+                                            <th rowspan="2" style="min-width: 190px; vertical-align: middle;">Cuenta</th>
+                                            <th colspan="2" style="text-align: center; border-bottom: 1px solid rgba(255,255,255,0.1);">Sumas</th>
+                                            <th colspan="2" style="text-align: center; border-bottom: 1px solid rgba(255,255,255,0.1);">Saldos</th>
+                                            <th colspan="2" style="text-align: center; border-bottom: 1px solid rgba(255,255,255,0.1);">Inventario</th>
+                                            <th colspan="2" style="text-align: center; border-bottom: 1px solid rgba(255,255,255,0.1);">Resultado</th>
+                                        </tr>
+                                        <tr>
+                                            <th style="text-align: right; white-space: nowrap;">Débitos</th>
+                                            <th style="text-align: right; white-space: nowrap;">Créditos</th>
+                                            <th style="text-align: right; white-space: nowrap;">Deudor</th>
+                                            <th style="text-align: right; white-space: nowrap;">Acreedor</th>
+                                            <th style="text-align: right; white-space: nowrap;">Activo</th>
+                                            <th style="text-align: right; white-space: nowrap;">Pasivo</th>
+                                            <th style="text-align: right; white-space: nowrap;">Pérdida</th>
+                                            <th style="text-align: right; white-space: nowrap;">Ganancia</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody id="balance8-tbody">
+                                        <tr>
+                                            <td colspan="10" style="text-align: center; color: #888; font-style: italic; padding: 24px;">Selecciona un cliente para generar el Balance de 8 Columnas.</td>
+                                        </tr>
+                                    </tbody>
+                                    <tfoot id="balance8-tfoot"></tfoot>
+                                </table>
+                            </div>
                         </div>
                     </div>
                 </div>
@@ -1691,6 +1751,25 @@
                         <button type="button" class="close-modal" onclick="closeNuevoTrabajadorModal()" aria-label="Cerrar"><i class="fas fa-times"></i></button>
                     </div>
                     <div class="modal-body" style="padding: 20px; display: flex; flex-direction: column; gap: 16px;">
+                        <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; padding: 12px 14px; border-radius: 10px; background: rgba(156, 2, 186, 0.08); border: 1px solid rgba(156, 2, 186, 0.28);">
+                            <div style="font-size: 12.5px; color: #e2e8f0; flex: 1 1 240px;">
+                                <strong style="color: #f3e8ff;"><i class="fas fa-file-excel" style="color: #d870f0; margin-right: 6px;"></i>Autocompletado por Ficha de Trabajador</strong>
+                                <div style="font-size: 11.5px; color: #b8c0cc; margin-top: 2px;">Descarga la ficha estándar chilena (.xlsx) compatible con Previred/LRE, llénala y súbela para autocompletar todos los campos.</div>
+                            </div>
+                            <div style="display: flex; gap: 8px; flex-wrap: wrap; align-items: center;">
+                                <button type="button" id="btn-descargar-ficha-trabajador" class="btn-secondary" style="padding: 7px 13px; font-size: 12px;" onclick="descargarFichaTrabajadorTemplate()">
+                                    <i class="fas fa-download" style="margin-right: 5px;"></i>Descargar Ficha (.xlsx)
+                                </button>
+                                <input type="file" id="admin-rem-ficha-file" accept=".xlsx,.xls,.csv" style="display: none;" onchange="importarFichaTrabajador(event)">
+                                <button type="button" id="btn-importar-ficha-trabajador" class="btn-primary" style="padding: 7px 14px; font-size: 12px;" onclick="document.getElementById('admin-rem-ficha-file').click()">
+                                    <i class="fas fa-upload" style="margin-right: 5px;"></i>Cargar Ficha
+                                </button>
+                            </div>
+                            <div id="admin-rem-ficha-status" style="display: none; width: 100%; font-size: 12px; padding-top: 4px;"></div>
+                        </div>
+
+                        <!-- 1. IDENTIFICACIÓN Y CONTACTO -->
+                        <div style="font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em; color: #d870f0; font-weight: 700;">1. Identificación y Datos Previred / DT</div>
                         <div class="op-modal-grid">
                             <div class="op-modal-field">
                                 <label for="admin-rem-empresa">ID Empleador (Empresa)</label>
@@ -1700,15 +1779,70 @@
                             </div>
                             <div class="op-modal-field">
                                 <label for="admin-rem-rut">RUT Trabajador</label>
-                                <input type="text" id="admin-rem-rut" class="form-input" placeholder="Ej: 15.123.456-7">
+                                <input type="text" id="admin-rem-rut" class="form-input" placeholder="Ej: 18642310-0 o 18.642.310-0" onblur="formatAndValidateWorkerRutInput()" oninput="formatAndValidateWorkerRutInput(false)">
+                                <div id="admin-rem-rut-feedback" style="font-size: 11px; margin-top: 4px; color: #94a3b8;">Con o sin puntos/guión · Validado Módulo 11.</div>
                             </div>
                             <div class="op-modal-field">
-                                <label for="admin-rem-nombre">Nombre Completo</label>
-                                <input type="text" id="admin-rem-nombre" class="form-input" placeholder="Nombre Apellido">
+                                <label for="admin-rem-correo">Correo Electrónico (Liquidación PDF)</label>
+                                <input type="email" id="admin-rem-correo" class="form-input" placeholder="trabajador@correo.cl">
+                            </div>
+                        </div>
+
+                        <div class="op-modal-grid">
+                            <div class="op-modal-field">
+                                <label for="admin-rem-nombre">Nombres</label>
+                                <input type="text" id="admin-rem-nombre" class="form-input" placeholder="Ej: Matías Ignacio">
+                            </div>
+                            <div class="op-modal-field">
+                                <label for="admin-rem-apellido-paterno">Apellido Paterno</label>
+                                <input type="text" id="admin-rem-apellido-paterno" class="form-input" placeholder="Ej: Fuentes">
+                            </div>
+                            <div class="op-modal-field">
+                                <label for="admin-rem-apellido-materno">Apellido Materno</label>
+                                <input type="text" id="admin-rem-apellido-materno" class="form-input" placeholder="Ej: Paredes">
                             </div>
                         </div>
 
                         <div class="op-modal-grid cols-4">
+                            <div class="op-modal-field">
+                                <label for="admin-rem-sexo">Sexo (Previred)</label>
+                                <select id="admin-rem-sexo" class="form-input">
+                                    <option value="">Seleccionar...</option>
+                                    <option value="M">Masculino (M)</option>
+                                    <option value="F">Femenino (F)</option>
+                                </select>
+                            </div>
+                            <div class="op-modal-field">
+                                <label for="admin-rem-fecha-nacimiento">Fecha Nacimiento</label>
+                                <input type="date" id="admin-rem-fecha-nacimiento" class="form-input">
+                            </div>
+                            <div class="op-modal-field">
+                                <label for="admin-rem-nacionalidad">Nacionalidad</label>
+                                <select id="admin-rem-nacionalidad" class="form-input">
+                                    <option value="CHILENA">Chilena</option>
+                                    <option value="EXTRANJERA">Extranjera</option>
+                                </select>
+                            </div>
+                            <div class="op-modal-field">
+                                <label for="admin-rem-comuna">Comuna</label>
+                                <input type="text" id="admin-rem-comuna" class="form-input" placeholder="Ej: San Bernardo">
+                            </div>
+                        </div>
+
+                        <div class="op-modal-grid">
+                            <div class="op-modal-field" style="grid-column: 1 / -1;">
+                                <label for="admin-rem-direccion">Dirección Particular (Art. 10 CT / LRE)</label>
+                                <input type="text" id="admin-rem-direccion" class="form-input" placeholder="Calle, número, depto/villa">
+                            </div>
+                        </div>
+
+                        <!-- 2. CONTRATO, JORNADA Y HABERES -->
+                        <div style="font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em; color: #d870f0; font-weight: 700; padding-top: 6px; border-top: 1px solid var(--color-glass-border);">2. Contrato, Jornada y Haberes</div>
+                        <div class="op-modal-grid cols-4">
+                            <div class="op-modal-field">
+                                <label for="admin-rem-fecha-ingreso">Fecha de Ingreso</label>
+                                <input type="date" id="admin-rem-fecha-ingreso" class="form-input">
+                            </div>
                             <div class="op-modal-field">
                                 <label for="admin-rem-fecha">Fecha de Contrato</label>
                                 <input type="date" id="admin-rem-fecha" class="form-input">
@@ -1718,19 +1852,70 @@
                                 <select id="admin-rem-tipo" class="form-input">
                                     <option value="INDEFINIDO">Indefinido</option>
                                     <option value="PLAZO_FIJO">Plazo Fijo</option>
+                                    <option value="OBRA_FAENA">Por Obra o Faena</option>
                                 </select>
                             </div>
                             <div class="op-modal-field">
-                                <label for="admin-rem-sueldo">Sueldo Base ($)</label>
-                                <input type="number" id="admin-rem-sueldo" class="form-input" placeholder="Ej: 600000">
-                            </div>
-                            <div class="op-modal-field">
-                                <label for="admin-rem-cargas">Cargas Familiares</label>
-                                <input type="number" id="admin-rem-cargas" class="form-input" value="0">
+                                <label for="admin-rem-fecha-termino">Fecha Término (si Plazo Fijo)</label>
+                                <input type="date" id="admin-rem-fecha-termino" class="form-input">
                             </div>
                         </div>
 
                         <div class="op-modal-grid">
+                            <div class="op-modal-field">
+                                <label for="admin-rem-jornada">Jornada Laboral (Ley 40 hrs)</label>
+                                <select id="admin-rem-jornada" class="form-input">
+                                    <option value="COMPLETA_44">Completa (44 hrs)</option>
+                                    <option value="COMPLETA_42">Completa (42 hrs · Abr 2026)</option>
+                                    <option value="COMPLETA_40">Completa (40 hrs)</option>
+                                    <option value="PARCIAL_30">Parcial (hasta 30 hrs)</option>
+                                    <option value="ART_22">Exento Art. 22 inc. 2° (sin HE)</option>
+                                </select>
+                            </div>
+                            <div class="op-modal-field">
+                                <label for="admin-rem-cargo">Cargo / Función</label>
+                                <input type="text" id="admin-rem-cargo" class="form-input" placeholder="Ej: Operario de Producción">
+                            </div>
+                            <div class="op-modal-field">
+                                <label for="admin-rem-gratificacion">Gratificación Legal</label>
+                                <select id="admin-rem-gratificacion" class="form-input">
+                                    <option value="ART_50_TOPE">Art. 50 (25% mensual · tope 4,75 IMM)</option>
+                                    <option value="ART_47_ANUAL">Art. 47 (30% utilidad líquida anual)</option>
+                                    <option value="SIN_GRATIFICACION">Sin gratificación mensual</option>
+                                </select>
+                            </div>
+                        </div>
+
+                        <div class="op-modal-grid cols-4">
+                            <div class="op-modal-field">
+                                <label for="admin-rem-sueldo">Sueldo Base ($)</label>
+                                <input type="number" id="admin-rem-sueldo" class="form-input" placeholder="Ej: 650000">
+                            </div>
+                            <div class="op-modal-field">
+                                <label for="admin-rem-movilizacion">Movilización ($ No Imp.)</label>
+                                <input type="number" id="admin-rem-movilizacion" class="form-input" value="0" min="0">
+                            </div>
+                            <div class="op-modal-field">
+                                <label for="admin-rem-colacion">Colación ($ No Imp.)</label>
+                                <input type="number" id="admin-rem-colacion" class="form-input" value="0" min="0">
+                            </div>
+                            <div class="op-modal-field">
+                                <label for="admin-rem-cargas">Cargas Familiares</label>
+                                <input type="number" id="admin-rem-cargas" class="form-input" value="0" min="0">
+                            </div>
+                        </div>
+
+                        <!-- 3. PREVISIÓN Y DATOS BANCARIOS -->
+                        <div style="font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em; color: #d870f0; font-weight: 700; padding-top: 6px; border-top: 1px solid var(--color-glass-border);">3. Previsión, Salud y Pago</div>
+                        <div class="op-modal-grid cols-4">
+                            <div class="op-modal-field">
+                                <label for="admin-rem-tipo-trabajador">Tipo Trabajador</label>
+                                <select id="admin-rem-tipo-trabajador" class="form-input">
+                                    <option value="ACTIVO">Activo (cotiza AFP + AFC)</option>
+                                    <option value="PENSIONADO_COTIZA">Pensionado (cotiza AFP · sin AFC)</option>
+                                    <option value="PENSIONADO_NO_COTIZA">Pensionado (exento AFP y AFC)</option>
+                                </select>
+                            </div>
                             <div class="op-modal-field">
                                 <label for="admin-rem-afp">AFP</label>
                                 <select id="admin-rem-afp" class="form-input">
@@ -1756,7 +1941,27 @@
                             </div>
                             <div class="op-modal-field">
                                 <label for="admin-rem-plan">Plan Isapre (UF)</label>
-                                <input type="number" step="0.01" id="admin-rem-plan" class="form-input" value="0">
+                                <input type="number" step="0.01" id="admin-rem-plan" class="form-input" value="0" min="0">
+                            </div>
+                        </div>
+
+                        <div class="op-modal-grid">
+                            <div class="op-modal-field">
+                                <label for="admin-rem-banco">Banco (opcional)</label>
+                                <input type="text" id="admin-rem-banco" class="form-input" placeholder="Ej: BancoEstado / Santander">
+                            </div>
+                            <div class="op-modal-field">
+                                <label for="admin-rem-tipo-cuenta">Tipo de Cuenta</label>
+                                <select id="admin-rem-tipo-cuenta" class="form-input">
+                                    <option value="">Sin especificar</option>
+                                    <option value="CUENTA_RUT">CuentaRUT</option>
+                                    <option value="CUENTA_VISTA">Cuenta Vista</option>
+                                    <option value="CUENTA_CORRIENTE">Cuenta Corriente</option>
+                                </select>
+                            </div>
+                            <div class="op-modal-field">
+                                <label for="admin-rem-numero-cuenta">N° de Cuenta</label>
+                                <input type="text" id="admin-rem-numero-cuenta" class="form-input" placeholder="Ej: 18642310">
                             </div>
                         </div>
 
@@ -2015,16 +2220,16 @@
                     <!-- Detalle de DTEs incluidos en el cálculo -->
                     <div class="module-card" style="margin-bottom: 20px;">
                         <h3 style="margin-top: 0;">Documentos Tributarios Considerados en el Período</h3>
-                        <div class="table-container" style="max-height: 300px; overflow-y: auto;">
-                            <table style="width: 100%;">
+                        <div class="table-container table-sticky-head" style="max-height: 340px; overflow-y: auto;">
+                            <table style="width: 100%; min-width: 900px;">
                                 <thead>
                                     <tr>
                                         <th>Tipo</th>
                                         <th>Doc</th>
                                         <th>Folio</th>
                                         <th>Fecha</th>
-                                        <th>Contraparte</th>
-                                        <th>Tratamiento IVA (RCV)</th>
+                                        <th style="min-width: 220px;">Contraparte</th>
+                                        <th style="min-width: 165px;">Tratamiento IVA (RCV)</th>
                                         <th style="text-align: right;">Neto</th>
                                         <th style="text-align: right;">IVA / Ret.</th>
                                         <th style="text-align: right;">Total</th>

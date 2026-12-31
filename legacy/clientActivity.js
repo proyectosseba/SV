@@ -146,17 +146,42 @@ function buildClientRequest({
 function buildWorkerDraft({
     rutTrabajador,
     nombre,
+    nombres,
+    apellidoPaterno,
+    apellidoMaterno,
+    sexo,
+    fechaNacimiento,
+    nacionalidad,
+    direccion,
+    comuna,
+    correo,
+    fechaIngreso,
     fechaContrato,
+    fechaTermino,
     tipoContrato,
+    jornada,
+    cargo,
     sueldoBase,
+    tipoGratificacion,
+    movilizacion,
+    colacion,
+    tipoTrabajador,
     afp,
     salud,
     planUf,
     cargas,
+    banco,
+    tipoCuenta,
+    numeroCuenta,
     observaciones
 } = {}) {
     const cleanRut = String(rutTrabajador || '').trim().toUpperCase();
-    const cleanNombre = String(nombre || '').trim();
+    const rawNombres = String(nombres || '').trim();
+    const rawApPat = String(apellidoPaterno || '').trim();
+    const rawApMat = String(apellidoMaterno || '').trim();
+    const cleanNombre = rawNombres
+        ? [rawNombres, rawApPat, rawApMat].filter(Boolean).join(' ')
+        : String(nombre || '').trim();
     const sueldoNum = Number(sueldoBase);
 
     if (!cleanRut || cleanRut.length < 7) {
@@ -169,23 +194,52 @@ function buildWorkerDraft({
         return fail('El sueldo base debe ser un monto mayor a cero.');
     }
 
-    const parts = cleanNombre.split(/\s+/);
-    const nombres = parts[0] || cleanNombre;
-    const apellidoPaterno = parts.slice(1).join(' ');
+    let finalNombres = rawNombres;
+    let finalApPat = rawApPat;
+    let finalApMat = rawApMat;
+    if (!finalNombres) {
+        const parts = cleanNombre.split(/\s+/);
+        finalNombres = parts[0] || cleanNombre;
+        finalApPat = parts.slice(1).join(' ');
+    }
+
     const normalizedTipo = String(tipoContrato || 'INDEFINIDO').trim().toUpperCase().replace(/\s+/g, '_');
+    const safeTipoContrato = ['INDEFINIDO', 'PLAZO_FIJO', 'OBRA_FAENA'].includes(normalizedTipo) ? normalizedTipo : 'INDEFINIDO';
+    const normalizedJornada = String(jornada || 'COMPLETA_44').trim().toUpperCase();
+    const safeJornada = ['COMPLETA_45', 'COMPLETA_44', 'COMPLETA_42', 'COMPLETA_40', 'PARCIAL_30', 'ART_22'].includes(normalizedJornada) ? normalizedJornada : 'COMPLETA_44';
+    const normalizedGrat = String(tipoGratificacion || 'ART_50_TOPE').trim().toUpperCase();
+    const safeGrat = ['ART_50_TOPE', 'ART_47_ANUAL', 'SIN_GRATIFICACION'].includes(normalizedGrat) ? normalizedGrat : 'ART_50_TOPE';
+    const normalizedTipoTrab = String(tipoTrabajador || 'ACTIVO').trim().toUpperCase();
+    const safeTipoTrab = ['ACTIVO', 'PENSIONADO_COTIZA', 'PENSIONADO_NO_COTIZA'].includes(normalizedTipoTrab) ? normalizedTipoTrab : 'ACTIVO';
+    const safeSexo = ['M', 'F'].includes(String(sexo || '').trim().toUpperCase()) ? String(sexo).trim().toUpperCase() : '';
 
     return ok({
         rut: cleanRut,
         RUT_TRABAJADOR: cleanRut,
         nombres: cleanNombre,
-        NOMBRES: nombres,
-        APELLIDO_PATERNO: apellidoPaterno,
-        FECHA_CONTRATO: String(fechaContrato || '').trim(),
-        fecha_contrato: String(fechaContrato || '').trim() || null,
-        TIPO_CONTRATO: normalizedTipo === 'PLAZO_FIJO' ? 'PLAZO_FIJO' : 'INDEFINIDO',
-        tipo_contrato: normalizedTipo === 'PLAZO_FIJO' ? 'PLAZO_FIJO' : 'INDEFINIDO',
+        NOMBRES: finalNombres,
+        APELLIDO_PATERNO: finalApPat,
+        APELLIDO_MATERNO: finalApMat,
+        SEXO: safeSexo,
+        FECHA_NACIMIENTO: String(fechaNacimiento || '').trim(),
+        NACIONALIDAD: String(nacionalidad || 'CHILENA').trim().toUpperCase(),
+        DIRECCION: String(direccion || '').trim(),
+        COMUNA: String(comuna || '').trim(),
+        CORREO: String(correo || '').trim().toLowerCase(),
+        FECHA_INGRESO: String(fechaIngreso || fechaContrato || '').trim(),
+        FECHA_CONTRATO: String(fechaContrato || fechaIngreso || '').trim(),
+        fecha_contrato: String(fechaContrato || fechaIngreso || '').trim() || null,
+        FECHA_TERMINO: String(fechaTermino || '').trim(),
+        TIPO_CONTRATO: safeTipoContrato,
+        tipo_contrato: safeTipoContrato,
+        JORNADA: safeJornada,
+        CARGO: String(cargo || '').trim(),
         SUELDO_BASE: Math.round(sueldoNum),
         sueldo_base: Math.round(sueldoNum),
+        TIPO_GRATIFICACION: safeGrat,
+        MOVILIZACION: Math.max(0, Math.round(Number(movilizacion) || 0)),
+        COLACION: Math.max(0, Math.round(Number(colacion) || 0)),
+        TIPO_TRABAJADOR: safeTipoTrab,
         CARGAS_FAMILIARES: Math.max(0, parseInt(cargas, 10) || 0),
         cargas: Math.max(0, parseInt(cargas, 10) || 0),
         AFP: String(afp || 'CAPITAL').trim().toUpperCase(),
@@ -194,6 +248,9 @@ function buildWorkerDraft({
         salud: String(salud || 'FONASA').trim().toUpperCase(),
         PLAN_ISAPRE_UF: Math.max(0, Number(planUf) || 0),
         plan_uf: Math.max(0, Number(planUf) || 0),
+        BANCO: String(banco || '').trim(),
+        TIPO_CUENTA: String(tipoCuenta || '').trim(),
+        NUMERO_CUENTA: String(numeroCuenta || '').trim(),
         observacionesCliente: String(observaciones || '').trim(),
         ACTIVO: false,
         estadoValidacion: 'pendiente_validacion',

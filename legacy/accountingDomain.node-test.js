@@ -407,3 +407,20 @@ test('F29 Código 151 suma BHE RECIBIDAS desde colección honorarios sin duplica
     assert.equal(res.value.retencionHonorarios, 228750); // 152.500 + 76.250 (sin duplicar 105, sin emitida 42, sin anulada 107)
     assert.equal(res.value.codigos[151].monto, 228750);
 });
+
+test('Contrato full-stack Balance de 8 Columnas en server.js, admin.html y js/admin.js', () => {
+    const fs = require('fs');
+    const path = require('path');
+    const serverSrc = fs.readFileSync(path.join(__dirname, 'server.js'), 'utf8');
+    const adminHtml = fs.readFileSync(path.join(__dirname, 'admin.html'), 'utf8');
+    const adminJs = fs.readFileSync(path.join(__dirname, 'js', 'admin.js'), 'utf8');
+
+    assert.match(serverSrc, /app\.get\(['"]\/api\/admin\/balance-8-columnas['"],\s*httpSecurity\.requireAdmin/);
+    assert.match(adminHtml, /data-conta-tab="balance8"/);
+    assert.match(adminHtml, /id="conta-tab-balance8"/);
+    assert.match(adminHtml, /id="balance8-tbody"/);
+    assert.match(adminHtml, /id="balance8-tfoot"/);
+    assert.match(adminJs, /window\.loadBalance8ColumnasData\s*=\s*async function/);
+    assert.match(adminJs, /\/admin\/balance-8-columnas\?rutCliente=/);
+    assert.match(adminJs, /Balance_8_Columnas_/);
+});

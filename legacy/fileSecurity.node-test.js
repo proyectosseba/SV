@@ -113,6 +113,29 @@ test('Política de subida documental: solo PDF por defecto y ampliación explíc
         DOCUMENT_UPLOAD_ALLOW_SPREADSHEETS: 'true'
     });
     assert.deepEqual(flagsPolicy.allowedExtensions, ['.pdf', '.png', '.jpg', '.jpeg', '.csv', '.xlsx']);
+
+    // Categoría 'cartolas' habilita .csv y .xlsx por defecto sin relajar otras categorías
+    const cartolasPolicy = fileSecurity.applyCategoryUploadPolicy(defaultPolicy, 'cartolas');
+    assert.deepEqual(cartolasPolicy.allowedExtensions, ['.pdf', '.csv', '.xlsx']);
+    const otrosPolicy = fileSecurity.applyCategoryUploadPolicy(defaultPolicy, 'compras');
+    assert.deepEqual(otrosPolicy.allowedExtensions, ['.pdf']);
+
+    const csvCartolaOk = fileSecurity.validateUploadedFile({
+        fileBase64: Buffer.from('Fecha;Descripcion;Cargo;Abono\n30/12/2026;Transferencia;0;500000\n', 'utf8').toString('base64'),
+        filename: 'cartola_bancaria_dic2026-v3.csv',
+        mimeType: 'text/csv',
+        allowedExtensions: cartolasPolicy.allowedExtensions
+    });
+    assert.equal(csvCartolaOk.success, true);
+
+    const csvComprasRejected = fileSecurity.validateUploadedFile({
+        fileBase64: Buffer.from('Fecha;Monto\n30/12/2026;1000\n', 'utf8').toString('base64'),
+        filename: 'compras.csv',
+        mimeType: 'text/csv',
+        allowedExtensions: otrosPolicy.allowedExtensions
+    });
+    assert.equal(csvComprasRejected.success, false);
+    assert.equal(csvComprasRejected.code, 'UNSUPPORTED_FILE_TYPE');
 });
 
 test('Rechaza doble extensión sospechosa, path traversal en nombre, PDF corrupto/truncado y Base64 inválido', () => {

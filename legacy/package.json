@@ -4,7 +4,9 @@
   "description": "",
   "main": "index.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "start": "node server.js",
+    "check": "node --check server.js accountingDomain.js f29Engine.js reconciliationEngine.js",
+    "test": "node --test *.node-test.js"
   },
   "keywords": [],
   "author": "",

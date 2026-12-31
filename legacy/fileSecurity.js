@@ -26,6 +26,9 @@ const MAX_FILENAME_LENGTH = 200;
 const DEFAULT_DOCUMENT_UPLOAD_EXTENSIONS = Object.freeze(['.pdf']);
 const IMAGE_EXTENSIONS = Object.freeze(['.png', '.jpg', '.jpeg']);
 const SPREADSHEET_EXTENSIONS = Object.freeze(['.csv', '.xlsx']);
+const CATEGORY_EXTRA_UPLOAD_EXTENSIONS = Object.freeze({
+    cartolas: SPREADSHEET_EXTENSIONS
+});
 
 const DANGEROUS_DOUBLE_EXTENSIONS = new Set([
     'exe', 'bat', 'cmd', 'com', 'pif', 'scr', 'msi', 'dll', 'cpl',
@@ -189,6 +192,42 @@ function resolveDocumentUploadPolicy(env = process.env) {
     return {
         allowedExtensions: Array.from(allowedSet),
         maxBytes
+    };
+}
+
+/**
+ * Amplía la política base de subida según la categoría documental normalizada.
+ * Por defecto, `cartolas` (Cartolas Bancarias) admite además planillas (`.csv`, `.xlsx`),
+ * manteniendo el resto de categorías acotadas a la política base.
+ */
+function applyCategoryUploadPolicy(basePolicy, categoria = '') {
+    const policy = basePolicy && Array.isArray(basePolicy.allowedExtensions)
+        ? basePolicy
+        : resolveDocumentUploadPolicy({});
+    const normalizedCategory = String(categoria || '')
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .trim()
+        .toLowerCase()
+        .replace(/[\s-]+/g, '_');
+
+    const extra = CATEGORY_EXTRA_UPLOAD_EXTENSIONS[normalizedCategory];
+    if (!extra || extra.length === 0) {
+        return {
+            allowedExtensions: [...policy.allowedExtensions],
+            maxBytes: policy.maxBytes
+        };
+    }
+
+    const merged = new Set(policy.allowedExtensions);
+    for (const ext of extra) {
+        if (Object.prototype.hasOwnProperty.call(ALLOWED_FILE_SPECS, ext)) {
+            merged.add(ext);
+        }
+    }
+    return {
+        allowedExtensions: Array.from(merged),
+        maxBytes: policy.maxBytes
     };
 }
 
@@ -489,7 +528,9 @@ module.exports = {
     ALLOWED_FILE_SPECS,
     ALLOWED_MODULES,
     DANGEROUS_DOUBLE_EXTENSIONS,
+    CATEGORY_EXTRA_UPLOAD_EXTENSIONS,
     resolveDocumentUploadPolicy,
+    applyCategoryUploadPolicy,
     validateRawFilename,
     hasSuspiciousDoubleExtension,
     sanitizeFilename,
