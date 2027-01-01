@@ -131,3 +131,25 @@ test('Filtra clientes elegibles por régimen en selectores de módulos sin redir
     assert.equal(tenantContext.filterClientsForSelector('f22-rut-cliente', EPHEMERAL_CLIENTS).length, 2);
     assert.equal(tenantContext.filterClientsForSelector('admin-conciliacion-rut', EPHEMERAL_CLIENTS).length, 2);
 });
+
+test('Preserva PRO_PYME_TRANSPARENTE como 1ª Categoría elegible en RCV/F29/Remuneraciones y excluida de Honorarios', () => {
+    assert.equal(tenantContext.normalizeRegimen('PRO_PYME_TRANSPARENTE'), 'PRO_PYME_TRANSPARENTE');
+    assert.equal(tenantContext.normalizeRegimen('Art. 14 D N° 8 Transparente'), 'PRO_PYME_TRANSPARENTE');
+
+    const clientesMixtos = [
+        ...EPHEMERAL_CLIENTS,
+        { id: 'c3', rut: '33.333.333-3', nombre: 'Transparente SpA', regimenTributario: 'PRO_PYME_TRANSPARENTE' }
+    ];
+    assert.deepEqual(
+        tenantContext.filterClientsForSelector('admin-rem-filter-cliente', clientesMixtos).map(c => c.rut),
+        ['11.111.111-1', '33.333.333-3']
+    );
+    assert.deepEqual(
+        tenantContext.filterClientsForSelector('imp-rut-cliente', clientesMixtos).map(c => c.rut),
+        ['11.111.111-1', '33.333.333-3']
+    );
+    assert.deepEqual(
+        tenantContext.filterClientsForSelector('admin-honorarios-rut', clientesMixtos).map(c => c.rut),
+        ['22.222.222-2']
+    );
+});

@@ -382,6 +382,111 @@ function buildContrasteLineas(lineasF22, propuestaSii = {}) {
 /**
  * Calcula el Formulario 22 anual a partir de los registros contables y tributarios del cliente.
  */
+function isValidChileanRut(rawRut) {
+    const clean = String(rawRut || '').replace(/[^0-9kK]/g, '').toUpperCase();
+    if (!/^\d{7,8}[0-9K]$/.test(clean)) return false;
+    const body = clean.slice(0, -1);
+    const dv = clean.slice(-1);
+    let sum = 0;
+    let factor = 2;
+    for (let i = body.length - 1; i >= 0; i -= 1) {
+        sum += Number(body[i]) * factor;
+        factor = factor === 7 ? 2 : factor + 1;
+    }
+    const rem = 11 - (sum % 11);
+    const expected = rem === 11 ? '0' : (rem === 10 ? 'K' : String(rem));
+    return dv === expected;
+}
+
+function distributeIntegerClpByPercent(totalClp, percentages) {
+    const total = Math.max(0, roundClp(totalClp));
+    if (!Array.isArray(percentages) || percentages.length === 0) return [];
+    const sumPct = percentages.reduce((acc, p) => acc + p, 0);
+    if (total === 0 || sumPct <= 0) return percentages.map(() => 0);
+
+    const exactShares = percentages.map((pct, idx) => {
+        const exact = (total * pct) / sumPct;
+        const floored = Math.floor(exact);
+        return { idx, pct, floored, remainder: exact - floored };
+    });
+    let residual = total - exactShares.reduce((acc, item) => acc + item.floored, 0);
+    const ordered = [...exactShares].sort((a, b) => {
+        if (b.remainder !== a.remainder) return b.remainder - a.remainder;
+        if (b.pct !== a.pct) return b.pct - a.pct;
+        return a.idx - b.idx;
+    });
+    const result = exactShares.map(item => item.floored);
+    for (let i = 0; i < ordered.length && residual > 0; i += 1) {
+        result[ordered[i].idx] += 1;
+        residual -= 1;
+    }
+    return result;
+}
+
+/**
+ * Construye la distribución de Base Imponible y Crédito PPM para DJ 1947 (Art. 14 D N° 8).
+ * Garantiza suma exacta en pesos enteros CLP sin descuadres por redondeo.
+ */
+function buildDj1947Attribution(baseAsignableSocios, totalPpm, propietarios = []) {
+    const baseTotal = Math.max(0, roundClp(baseAsignableSocios));
+    const ppmTotal = Math.max(0, roundClp(totalPpm));
+    const cleaned = (Array.isArray(propietarios) ? propietarios : [])
+        .map(p => {
+            const rut = String((p && (p.rut || p.RUT)) || '').trim();
+            const nombre = String((p && (p.nombre || p.razonSocial || p.NOMBRE)) || '').trim();
+            const pctRaw = Number(p && (p.porcentajeParticipacion ?? p.porcentaje ?? p.participacion));
+            const pct = Number.isFinite(pctRaw) && pctRaw > 0 ? Number(pctRaw.toFixed(4)) : 0;
+            return { rut, nombre, porcentajeParticipacion: pct };
+        })
+        .filter(p => p.rut || p.nombre || p.porcentajeParticipacion > 0);
+
+    if (cleaned.length === 0) {
+        return {
+            aplica: true,
+            pendienteConfigurar: true,
+            cuadradoPorcentaje: true,
+            totalPorcentaje: 100,
+            totalBaseAsignada: baseTotal,
+            totalPpmAsignado: ppmTotal,
+            propietarios: [
+                {
+                    rut: '',
+                    nombre: 'Propietario único (por configurar)',
+                    rutValido: false,
+                    porcentajeParticipacion: 100,
+                    baseImponibleAsignada: baseTotal,
+                    ppmAsignado: ppmTotal
+                }
+            ]
+        };
+    }
+
+    const totalPorcentaje = Number(cleaned.reduce((acc, p) => acc + p.porcentajeParticipacion, 0).toFixed(4));
+    const cuadradoPorcentaje = Math.abs(totalPorcentaje - 100) <= 0.01;
+    const pcts = cleaned.map(p => p.porcentajeParticipacion);
+    const bases = distributeIntegerClpByPercent(baseTotal, pcts);
+    const ppms = distributeIntegerClpByPercent(ppmTotal, pcts);
+
+    const rows = cleaned.map((p, idx) => ({
+        rut: p.rut,
+        nombre: p.nombre || `Propietario ${idx + 1}`,
+        rutValido: p.rut ? isValidChileanRut(p.rut) : false,
+        porcentajeParticipacion: p.porcentajeParticipacion,
+        baseImponibleAsignada: bases[idx] || 0,
+        ppmAsignado: ppms[idx] || 0
+    }));
+
+    return {
+        aplica: true,
+        pendienteConfigurar: false,
+        cuadradoPorcentaje,
+        totalPorcentaje,
+        totalBaseAsignada: rows.reduce((acc, r) => acc + r.baseImponibleAsignada, 0),
+        totalPpmAsignado: rows.reduce((acc, r) => acc + r.ppmAsignado, 0),
+        propietarios: rows
+    };
+}
+
 function calculateF22FromRecords({
     anioComercial,
     regimenTributario,
@@ -392,7 +497,8 @@ function calculateF22FromRecords({
     ejercicio = null,
     parametrosLegales = null,
     ajustes = {},
-    propuestaSii = {}
+    propuestaSii = {},
+    propietarios = null
 } = {}) {
     const year = normalizeAnioComercial(anioComercial);
     const anioTributario = year + 1;
@@ -631,12 +737,32 @@ function calculateF22FromRecords({
         });
     }
 
+    const rawPropietarios = Array.isArray(propietarios)
+        ? propietarios
+        : (Array.isArray(adj.propietarios) ? adj.propietarios : []);
+    const dj1947 = regMeta.codigo === REGIMEN_PRO_PYME_TRANSPARENTE
+        ? buildDj1947Attribution(baseAsignableSocios, totalPpm, rawPropietarios)
+        : { aplica: false, pendienteConfigurar: false, cuadradoPorcentaje: true, totalPorcentaje: 0, totalBaseAsignada: 0, totalPpmAsignado: 0, propietarios: [] };
+
     if (regMeta.codigo === REGIMEN_PRO_PYME_TRANSPARENTE) {
         alertas.push({
             nivel: 'info',
             codigo: 'PRO_PYME_TRANSPARENTE_DJ1947',
-            mensaje: `Régimen Pro Pyme Transparente (Art. 14 D N°8): exento de IDPC. La Base Imponible ($${baseAsignableSocios.toLocaleString('es-CL')}) debe asignarse a los propietarios vía DJ 1947.`
+            mensaje: `Régimen Pro Pyme Transparente (Art. 14 D N°8): exento de IDPC. La Base Imponible ($${baseAsignableSocios.toLocaleString('es-CL')}) y el PPM ($${totalPpm.toLocaleString('es-CL')}) se asignan a los propietarios vía DJ 1947.`
         });
+        if (dj1947.pendienteConfigurar) {
+            alertas.push({
+                nivel: 'info',
+                codigo: 'DJ1947_SIN_PROPIETARIOS',
+                mensaje: 'Aún no hay socios/propietarios registrados para la DJ 1947. Agrégalos en el panel DJ 1947 para emitir la atribución por RUT.'
+            });
+        } else if (!dj1947.cuadradoPorcentaje) {
+            alertas.push({
+                nivel: 'warning',
+                codigo: 'DJ1947_PORCENTAJE_INCOMPLETO',
+                mensaje: `La participación de propietarios en DJ 1947 suma ${dj1947.totalPorcentaje}% (debe sumar exactamente 100%).`
+            });
+        }
     }
 
     const rawLineas = [
@@ -699,6 +825,7 @@ function calculateF22FromRecords({
         lineasF22: contraste.lineasF22,
         contrasteEstado: contraste.contrasteEstado,
         contrasteDiferencias: contraste.contrasteDiferencias,
+        dj1947,
         alertas
     };
 }
@@ -716,6 +843,7 @@ module.exports = {
     normalizeF22Regimen,
     getRegimenMetadata,
     normalizeF22Estado,
+    buildDj1947Attribution,
     summarizeAsientosForYear,
     summarizeDtesForYear,
     summarizeF29ForYear,

@@ -14,6 +14,7 @@
     'use strict';
 
     const REGIMEN_PRO_PYME = 'PRO_PYME_GENERAL';
+    const REGIMEN_PRO_PYME_TRANSPARENTE = 'PRO_PYME_TRANSPARENTE';
     const REGIMEN_HONORARIOS = 'SEGUNDA_CATEGORIA_HONORARIOS';
     const ALLOWED_OPERATIONAL_STATES = new Set(['activo', 'suspendido', 'pendiente_carpeta', 'pendiente_revision']);
 
@@ -141,6 +142,15 @@
             upper.includes('HONORARIO')
         ) {
             return REGIMEN_HONORARIOS;
+        }
+        if (
+            upper === REGIMEN_PRO_PYME_TRANSPARENTE ||
+            upper.includes('TRANSPARENTE') ||
+            upper.includes('14 D8') ||
+            upper.includes('14D8') ||
+            /14\s*D\s*N[°O]?\s*8/.test(upper)
+        ) {
+            return REGIMEN_PRO_PYME_TRANSPARENTE;
         }
         return REGIMEN_PRO_PYME;
     }

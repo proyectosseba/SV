@@ -802,7 +802,9 @@ function renderClientesTable(filter) {
         regBadge.className = 'badge';
         regBadge.style.cssText = health.regimen === 'SEGUNDA_CATEGORIA_HONORARIOS'
             ? 'font-size:10px;background:#f3e8ff;color:#7e22ce;border:1px solid #d8b4fe;font-weight:600;'
-            : 'font-size:10px;background:#dbeafe;color:#1d4ed8;border:1px solid #93c5fd;font-weight:600;';
+            : (health.regimen === 'PRO_PYME_TRANSPARENTE'
+                ? 'font-size:10px;background:#ccfbf1;color:#0f766e;border:1px solid #5eead4;font-weight:600;'
+                : 'font-size:10px;background:#dbeafe;color:#1d4ed8;border:1px solid #93c5fd;font-weight:600;');
         regBadge.textContent = formatRegimenLabel(health.regimen);
         regBadge.title = health.regimen;
         metaBadges.appendChild(regBadge);
@@ -6979,7 +6981,8 @@ window.calcularF22DesdeRegistros = async function(useParamInputs = false) {
             anioComercial,
             regimenOverride: regimenEl?.value || '',
             ajustes,
-            propuestaSii: useParamInputs ? currentF22PropuestaSii : {}
+            propuestaSii: useParamInputs ? currentF22PropuestaSii : {},
+            ...(useParamInputs && Array.isArray(window.currentF22Propietarios) ? { propietarios: window.currentF22Propietarios } : {})
         };
         const res = await fetch(`${API_BASE_URL}/admin/f22/calcular`, {
             method: 'POST',
@@ -6997,6 +7000,10 @@ window.calcularF22DesdeRegistros = async function(useParamInputs = false) {
             currentF22PropuestaSii = (guardado && guardado.propuestaSii && typeof guardado.propuestaSii === 'object')
                 ? { ...guardado.propuestaSii }
                 : {};
+            const dj = result.data && result.data.dj1947;
+            window.currentF22Propietarios = (dj && dj.aplica && !dj.pendienteConfigurar && Array.isArray(dj.propietarios))
+                ? dj.propietarios.map(p => ({ rut: p.rut || '', nombre: p.nombre || '', porcentajeParticipacion: Number(p.porcentajeParticipacion) || 0 }))
+                : [];
         }
 
         renderF22Result(result.data, guardado, useParamInputs);
@@ -7043,10 +7050,15 @@ function renderF22Result(data, guardado, preserveInputs) {
     const p2 = document.getElementById('f22-params-segunda');
     if (p1) p1.style.display = isSegunda ? 'none' : 'grid';
     if (p2) p2.style.display = isSegunda ? 'grid' : 'none';
+    const tasaInput = document.getElementById('f22-param-tasa-idpc');
+    if (tasaInput) {
+        tasaInput.disabled = Boolean(reg.exentoIdpc);
+        if (reg.exentoIdpc) tasaInput.value = '0';
+    }
 
     if (!preserveInputs) {
         const setVal = (id, val) => { const el = document.getElementById(id); if (el) el.value = val; };
-        setVal('f22-param-tasa-idpc', params.tasaIdpc ?? 12.5);
+        setVal('f22-param-tasa-idpc', reg.exentoIdpc ? 0 : (params.tasaIdpc ?? 12.5));
         setVal('f22-param-agregados', calc.agregadosGastosRechazados ?? 0);
         setVal('f22-param-deducciones', calc.deduccionesTributarias ?? 0);
         setVal('f22-param-perdida-arrastre', calc.perdidaTributariaArrastre ?? 0);
@@ -7128,8 +7140,123 @@ function renderF22Result(data, guardado, preserveInputs) {
         if (resVal) resVal.style.color = '#e2e8f0';
     }
 
+    renderF22Dj1947Card(data);
     renderF22ContrasteTable();
 }
+
+function renderF22Dj1947Card(data) {
+    const card = document.getElementById('f22-dj1947-card');
+    const tbody = document.getElementById('f22-dj1947-body');
+    const pctBadge = document.getElementById('f22-dj1947-pct-badge');
+    if (!card || !tbody) return;
+
+    const dj = data && data.dj1947;
+    if (!dj || !dj.aplica) {
+        card.style.display = 'none';
+        tbody.innerHTML = '';
+        return;
+    }
+    card.style.display = 'block';
+
+    const rows = Array.isArray(window.currentF22Propietarios) && window.currentF22Propietarios.length > 0
+        ? window.currentF22Propietarios.map((p, idx) => {
+            const calcRow = (dj.propietarios && dj.propietarios[idx]) || {};
+            return {
+                rut: p.rut || '',
+                nombre: p.nombre || '',
+                porcentajeParticipacion: Number(p.porcentajeParticipacion) || 0,
+                baseImponibleAsignada: calcRow.baseImponibleAsignada ?? 0,
+                ppmAsignado: calcRow.ppmAsignado ?? 0
+            };
+        })
+        : (Array.isArray(dj.propietarios) ? dj.propietarios : []);
+
+    const totalPct = Number(rows.reduce((acc, r) => acc + (Number(r.porcentajeParticipacion) || 0), 0).toFixed(2));
+    const okPct = Math.abs(totalPct - 100) <= 0.01;
+    if (pctBadge) {
+        pctBadge.textContent = `Total: ${totalPct}%${okPct ? ' ✓' : ' (debe sumar 100%)'}`;
+        pctBadge.style.cssText = okPct
+            ? 'background: #ccfbf1; color: #0f766e; border: 1px solid #5eead4; padding: 6px 10px; font-weight: 700;'
+            : 'background: #fef3c7; color: #b45309; border: 1px solid #fcd34d; padding: 6px 10px; font-weight: 700;';
+    }
+
+    const isPlaceholder = dj.pendienteConfigurar && (!Array.isArray(window.currentF22Propietarios) || window.currentF22Propietarios.length === 0);
+    if (isPlaceholder) {
+        const r = rows[0] || { porcentajeParticipacion: 100, baseImponibleAsignada: 0, ppmAsignado: 0 };
+        tbody.innerHTML = `
+            <tr>
+                <td colspan="2" style="color:#64748b; font-style:italic;">Sin propietarios configurados aún — haz clic en "+ Agregar Propietario" para registrar RUT y % de cada socio.</td>
+                <td style="text-align:right; font-weight:700;">${r.porcentajeParticipacion}%</td>
+                <td class="num-cell" style="text-align:right; font-weight:700; color:#0f766e;">${formatF29Money(r.baseImponibleAsignada)}</td>
+                <td class="num-cell" style="text-align:right; font-weight:700;">${formatF29Money(r.ppmAsignado)}</td>
+                <td style="text-align:center;">—</td>
+            </tr>`;
+        return;
+    }
+
+    tbody.innerHTML = rows.map((r, idx) => `
+        <tr>
+            <td><input type="text" class="form-input" value="${escapeDocHtml(r.rut)}" placeholder="12.345.678-9" style="width:100%; height:32px; padding:0 8px;" onchange="actualizarPropietarioDj1947(${idx}, 'rut', this.value)"></td>
+            <td><input type="text" class="form-input" value="${escapeDocHtml(r.nombre)}" placeholder="Nombre completo del socio" style="width:100%; height:32px; padding:0 8px;" onchange="actualizarPropietarioDj1947(${idx}, 'nombre', this.value)"></td>
+            <td><input type="number" step="0.01" min="0" max="100" class="form-input" value="${r.porcentajeParticipacion}" style="width:100%; height:32px; padding:0 8px; text-align:right;" onchange="actualizarPropietarioDj1947(${idx}, 'porcentajeParticipacion', this.value)"></td>
+            <td class="num-cell" style="text-align:right; font-weight:700; color:#0f766e;">${formatF29Money(r.baseImponibleAsignada)}</td>
+            <td class="num-cell" style="text-align:right; font-weight:600;">${formatF29Money(r.ppmAsignado)}</td>
+            <td style="text-align:center;"><button type="button" class="btn-secondary" style="padding:4px 8px; font-size:11px; color:#dc2626; border-color:#fecaca;" onclick="eliminarPropietarioDj1947(${idx})" title="Eliminar propietario"><i class="fas fa-trash"></i></button></td>
+        </tr>
+    `).join('') + `
+        <tr style="background:#f8fafc; font-weight:700; border-top:2px solid #e2e8f0;">
+            <td colspan="2">TOTAL ATRIBUIDO DJ 1947</td>
+            <td style="text-align:right;">${totalPct}%</td>
+            <td class="num-cell" style="text-align:right; color:#0f766e;">${formatF29Money(dj.totalBaseAsignada)}</td>
+            <td class="num-cell" style="text-align:right;">${formatF29Money(dj.totalPpmAsignado)}</td>
+            <td></td>
+        </tr>`;
+}
+
+window.agregarPropietarioDj1947 = function() {
+    if (!Array.isArray(window.currentF22Propietarios)) window.currentF22Propietarios = [];
+    const currentSum = window.currentF22Propietarios.reduce((acc, p) => acc + (Number(p.porcentajeParticipacion) || 0), 0);
+    const remaining = Math.max(0, Number((100 - currentSum).toFixed(2)));
+    window.currentF22Propietarios.push({ rut: '', nombre: '', porcentajeParticipacion: remaining > 0 ? remaining : 0 });
+    if (currentF22Data) renderF22Dj1947Card(currentF22Data);
+};
+
+window.actualizarPropietarioDj1947 = function(idx, field, val) {
+    if (!Array.isArray(window.currentF22Propietarios) || !window.currentF22Propietarios[idx]) return;
+    window.currentF22Propietarios[idx][field] = field === 'porcentajeParticipacion' ? (Number(val) || 0) : String(val || '').trim();
+    if (currentF22Data) renderF22Dj1947Card(currentF22Data);
+};
+
+window.eliminarPropietarioDj1947 = function(idx) {
+    if (!Array.isArray(window.currentF22Propietarios)) return;
+    window.currentF22Propietarios.splice(idx, 1);
+    if (currentF22Data) calcularF22DesdeRegistros(true);
+};
+
+window.exportarDj1947Csv = function() {
+    if (!currentF22Data || !currentF22Data.dj1947 || !currentF22Data.dj1947.aplica) {
+        return alert('No hay datos de DJ 1947 disponibles para exportar.');
+    }
+    const dj = currentF22Data.dj1947;
+    const rut = (document.getElementById('f22-rut-cliente')?.value || 'cliente').replace(/[^0-9kK-]/g, '');
+    const lines = [
+        ['RUT_PROPIETARIO', 'NOMBRE_PROPIETARIO', 'PORCENTAJE_PARTICIPACION', 'BASE_IMPONIBLE_ASIGNADA_CLP', 'CREDITO_PPM_ASIGNADO_CLP'].join(';'),
+        ...(dj.propietarios || []).map(p => [
+            String(p.rut || '').replace(/;/g, ''),
+            String(p.nombre || '').replace(/;/g, ' '),
+            Number(p.porcentajeParticipacion || 0),
+            Math.round(Number(p.baseImponibleAsignada || 0)),
+            Math.round(Number(p.ppmAsignado || 0))
+        ].join(';'))
+    ];
+    const blob = new Blob(['\uFEFF' + lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `DJ1947_${rut}_AT${currentF22Data.anioTributario}.csv`;
+    document.body.appendChild(a); a.click(); a.remove();
+    URL.revokeObjectURL(url);
+};
 
 function renderF22ContrasteTable() {
     const tbody = document.getElementById('f22-contraste-body');
@@ -7238,6 +7365,7 @@ window.guardarF22Admin = async function() {
                 regimenOverride,
                 ajustes,
                 propuestaSii: currentF22PropuestaSii,
+                ...(Array.isArray(window.currentF22Propietarios) ? { propietarios: window.currentF22Propietarios } : {}),
                 estado,
                 folioSii,
                 observaciones,
@@ -8995,6 +9123,10 @@ function renderGlobalTenantHeader(activeClient) {
             badge.textContent = formatRegimenLabel(regimen);
             badge.title = regimen;
             badge.style.cssText = 'background: #f3e8ff; color: #7e22ce; border: 1px solid #d8b4fe; font-size: 10.5px; font-weight: 700; white-space: nowrap;';
+        } else if (regimen === 'PRO_PYME_TRANSPARENTE') {
+            badge.textContent = formatRegimenLabel(regimen);
+            badge.title = regimen;
+            badge.style.cssText = 'background: #ccfbf1; color: #0f766e; border: 1px solid #5eead4; font-size: 10.5px; font-weight: 700; white-space: nowrap;';
         } else {
             badge.textContent = formatRegimenLabel(regimen);
             badge.title = regimen;

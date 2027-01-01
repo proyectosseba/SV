@@ -220,3 +220,22 @@ test('Regresión 4: Cód. 151 usa escala Ley 21.133 por año solo en BH COMPRA, 
     assert.equal(res.value.resumenDocumentos.omitidosAnulados, 2);
     assert.ok(res.value.advertencias.some(a => a.includes('Notas de Crédito de venta superan')));
 });
+
+test('Pro Pyme Transparente (Art. 14 D N° 8): tasa PPM 0.2% (<=50k UF), 0.5% (>50k UF) y aviso DJ 1947', () => {
+    const cli14D8 = { regimenTributario: 'PRO_PYME_TRANSPARENTE', afectoIVA: true };
+    assert.equal(f29.inferDefaultPpmRate(cli14D8), 0.002);
+    assert.equal(f29.inferDefaultPpmRate({ ...cli14D8, ingresosAnioAnteriorUf: 55000 }), 0.005);
+
+    const res = f29.calculateF29FromRecords({
+        periodo: '2026-08',
+        cliente: cli14D8,
+        facturas: [
+            { id: 'v1', TIPO: 'VENTA', TIPO_DTE: '33', FOLIO: '101', FECHA: '2026-08-10', 'MES_AÑO': '2026-08', NETO: 5000000, IVA: 950000, TOTAL: 5950000 }
+        ]
+    });
+    assert.equal(res.success, true);
+    assert.equal(res.value.tasaPPM, 0.002);
+    assert.equal(res.value.ppm, 10000);
+    assert.equal(res.value.ivaAPagar, 950000);
+    assert.ok(res.value.advertencias.some(a => a.includes('Pro Pyme Transparente') && a.includes('DJ 1947')));
+});

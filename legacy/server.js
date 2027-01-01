@@ -4332,7 +4332,8 @@ app.post('/api/admin/f22/calcular', async (req, res) => {
             anioComercial,
             regimenOverride,
             ajustes = {},
-            propuestaSii = {}
+            propuestaSii = {},
+            propietarios
         } = req.body || {};
 
         if (!rutCliente) {
@@ -4375,6 +4376,11 @@ app.post('/api/admin/f22/calcular', async (req, res) => {
         const mergedPropuesta = (propuestaSii && Object.keys(propuestaSii).length > 0)
             ? propuestaSii
             : (guardado && guardado.propuestaSii ? guardado.propuestaSii : {});
+        const mergedPropietarios = Array.isArray(propietarios)
+            ? propietarios
+            : (Array.isArray(guardado && guardado.propietarios) && guardado.propietarios.length > 0
+                ? guardado.propietarios
+                : (Array.isArray(client.data.propietarios) ? client.data.propietarios : []));
 
         const resultado = f22Engine.calculateF22FromRecords({
             anioComercial: year,
@@ -4386,7 +4392,8 @@ app.post('/api/admin/f22/calcular', async (req, res) => {
             ejercicio,
             parametrosLegales,
             ajustes,
-            propuestaSii: mergedPropuesta
+            propuestaSii: mergedPropuesta,
+            propietarios: mergedPropietarios
         });
 
         res.json({
@@ -4418,6 +4425,7 @@ app.post('/api/admin/f22/guardar', async (req, res) => {
             regimenOverride,
             ajustes = {},
             propuestaSii = {},
+            propietarios,
             estado = 'BORRADOR',
             folioSii = '',
             observaciones = '',
@@ -4450,6 +4458,10 @@ app.post('/api/admin/f22/guardar', async (req, res) => {
             db.collection('parametrosLegales').doc(String(year)).get()
         ]);
 
+        const effectivePropietarios = Array.isArray(propietarios)
+            ? propietarios
+            : (Array.isArray(client.data.propietarios) ? client.data.propietarios : []);
+
         const resultado = f22Engine.calculateF22FromRecords({
             anioComercial: year,
             regimenTributario: regimenEfectivo,
@@ -4460,7 +4472,8 @@ app.post('/api/admin/f22/guardar', async (req, res) => {
             ejercicio: ejercicioSnap.exists ? ejercicioSnap.data() : null,
             parametrosLegales: parametrosSnap.exists ? parametrosSnap.data() : null,
             ajustes,
-            propuestaSii
+            propuestaSii,
+            propietarios: effectivePropietarios
         });
 
         const docId = `AT${anioTributario}`;
@@ -4491,6 +4504,8 @@ app.post('/api/admin/f22/guardar', async (req, res) => {
             impuestoAPagar: resultado.calculo.impuestoAPagar,
             devolucionSolicitada: resultado.calculo.devolucionSolicitada,
             baseAsignableSocios: resultado.calculo.baseAsignableSocios,
+            dj1947: resultado.dj1947,
+            propietarios: effectivePropietarios,
             contrasteEstado: resultado.contrasteEstado,
             contrasteDiferencias: resultado.contrasteDiferencias,
             lineasF22: resultado.lineasF22,
@@ -4501,6 +4516,9 @@ app.post('/api/admin/f22/guardar', async (req, res) => {
         };
 
         await db.collection(`clientes/${client.id}/f22`).doc(docId).set(f22Doc, { merge: true });
+        if (Array.isArray(propietarios)) {
+            await db.collection('clientes').doc(client.id).set({ propietarios: effectivePropietarios, actualizadoEn: nowIso }, { merge: true });
+        }
 
         if (notificarCliente) {
             const resumenMonto = f22Doc.impuestoAPagar > 0

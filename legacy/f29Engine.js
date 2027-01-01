@@ -51,6 +51,12 @@ function isSegundaCategoriaHonorarios(cliente = {}) {
     ) === honorariosDomain.REGIMEN_HONORARIOS;
 }
 
+function isProPymeTransparente(cliente = {}) {
+    return honorariosDomain.normalizeRegimenTributario(
+        cliente.regimenTributario || cliente.REGIMEN_TRIBUTARIO
+    ) === honorariosDomain.REGIMEN_PRO_PYME_TRANSPARENTE;
+}
+
 function inferDefaultPpmRate(cliente = {}) {
     if (isSegundaCategoriaHonorarios(cliente)) return 0;
     const explicit = cliente.tasaPPM ?? cliente.TASA_PPM;
@@ -62,7 +68,10 @@ function inferDefaultPpmRate(cliente = {}) {
     }
     const regimen = String(cliente.regimenTributario || cliente.REGIMEN_TRIBUTARIO || '').toUpperCase();
     if (regimen.includes('14 A') || regimen.includes('SEMI')) return 0.01;
-    if (regimen.includes('14 D8') || regimen.includes('TRANSPARENTE')) return 0.002;
+    if (isProPymeTransparente(cliente) || regimen.includes('14 D8') || regimen.includes('TRANSPARENTE')) {
+        const ingresosUf = Number(cliente.ingresosAnioAnteriorUf ?? cliente.ingresosBrutosUf ?? 0);
+        return Number.isFinite(ingresosUf) && ingresosUf > 50000 ? 0.005 : 0.002;
+    }
     if (regimen.includes('14 D') || regimen.includes('PRO PYME') || regimen.includes('PYME')) return 0.0025;
     return 0.0025;
 }
@@ -417,6 +426,9 @@ function calculateF29FromRecords({
     if (esSegundaCategoria) {
         advertencias.push('El contribuyente pertenece al régimen SEGUNDA_CATEGORIA_HONORARIOS: no aplica IVA ni PPM de Primera Categoría en F29.');
     } else {
+        if (isProPymeTransparente(cliente) && ppm > 0) {
+            advertencias.push(`Régimen Pro Pyme Transparente (Art. 14 D N° 8): el PPM pagado ($${ppm.toLocaleString('es-CL')}, tasa ${(ppmRate * 100).toFixed(2)}%) se asignará proporcionalmente a los propietarios en F22 / DJ 1947.`);
+        }
         if (cantidadVentas === 0 && cantidadCompras === 0) {
             advertencias.push(`No existen DTEs registrados en el sistema para el período ${periodoNormalizado}.`);
         }

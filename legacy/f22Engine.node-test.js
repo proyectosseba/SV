@@ -187,4 +187,55 @@ test('Contrato full-stack F22: endpoints en server.js, pestañas en admin.html y
     assert.match(adminJsSrc, /window\.switchImpuestosTab\s*=/);
     assert.match(adminJsSrc, /window\.calcularF22DesdeRegistros\s*=/);
     assert.match(adminJsSrc, /window\.guardarF22Admin\s*=/);
+    assert.match(htmlSrc, /id="f22-dj1947-card"/);
+    assert.match(adminJsSrc, /window\.exportarDj1947Csv\s*=/);
+});
+
+test('F22 Pro Pyme Transparente (14 D8) — DJ 1947 distribuye pesos enteros CLP exactos sin descuadre por redondeo', () => {
+    const res = f22Engine.calculateF22FromRecords({
+        anioComercial: 2026,
+        regimenTributario: 'PRO_PYME_TRANSPARENTE',
+        facturas: [
+            { TIPO: 'VENTA', TIPO_DTE: 33, FECHA: '2026-04-10', NETO: 10000001, IVA: 1900000, TOTAL: 11900001 }
+        ],
+        impuestosF29: [
+            { mesAno: '2026-04', ppm: 100000, estado: 'declarado' }
+        ],
+        propietarios: [
+            { rut: '11.111.111-1', nombre: 'Socio A', porcentajeParticipacion: 33.33 },
+            { rut: '22.222.222-2', nombre: 'Socio B', porcentajeParticipacion: 33.33 },
+            { rut: '33.333.333-3', nombre: 'Socio C', porcentajeParticipacion: 33.34 }
+        ]
+    });
+
+    assert.equal(res.dj1947.aplica, true);
+    assert.equal(res.dj1947.pendienteConfigurar, false);
+    assert.equal(res.dj1947.cuadradoPorcentaje, true);
+    assert.equal(res.dj1947.propietarios.length, 3);
+    assert.equal(res.dj1947.totalBaseAsignada, 10000001);
+    assert.equal(res.dj1947.totalPpmAsignado, 100000);
+    // Verifica que la suma real de filas individuales cuadra al peso exacto
+    const sumBase = res.dj1947.propietarios.reduce((acc, p) => acc + p.baseImponibleAsignada, 0);
+    const sumPpm = res.dj1947.propietarios.reduce((acc, p) => acc + p.ppmAsignado, 0);
+    assert.equal(sumBase, 10000001);
+    assert.equal(sumPpm, 100000);
+});
+
+test('F22 Pro Pyme Transparente (14 D8) — DJ 1947 alerta si porcentajes no suman 100% o faltan socios', () => {
+    const resSinSocios = f22Engine.calculateF22FromRecords({
+        anioComercial: 2026,
+        regimenTributario: 'PRO_PYME_TRANSPARENTE',
+        facturas: [{ TIPO: 'VENTA', TIPO_DTE: 33, FECHA: '2026-06-01', NETO: 4000000, IVA: 760000, TOTAL: 4760000 }]
+    });
+    assert.equal(resSinSocios.dj1947.pendienteConfigurar, true);
+    assert.ok(resSinSocios.alertas.some(a => a.codigo === 'DJ1947_SIN_PROPIETARIOS'));
+
+    const resIncompleto = f22Engine.calculateF22FromRecords({
+        anioComercial: 2026,
+        regimenTributario: 'PRO_PYME_TRANSPARENTE',
+        facturas: [{ TIPO: 'VENTA', TIPO_DTE: 33, FECHA: '2026-06-01', NETO: 4000000, IVA: 760000, TOTAL: 4760000 }],
+        propietarios: [{ rut: '11.111.111-1', nombre: 'Socio Único Incompleto', porcentajeParticipacion: 60 }]
+    });
+    assert.equal(resIncompleto.dj1947.cuadradoPorcentaje, false);
+    assert.ok(resIncompleto.alertas.some(a => a.codigo === 'DJ1947_PORCENTAJE_INCOMPLETO'));
 });

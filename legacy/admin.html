@@ -767,8 +767,9 @@
                         <label for="dir-filter-regimen" style="display: block; font-size: 12px; color: #94a3b8; margin-bottom: 6px;">Régimen Tributario</label>
                         <select id="dir-filter-regimen" class="form-input" onchange="applyDirectoryFilters()" style="padding: 9px 10px;">
                             <option value="todos">Todos los regímenes</option>
-                            <option value="PRO_PYME_GENERAL">PRO_PYME_GENERAL</option>
-                            <option value="SEGUNDA_CATEGORIA_HONORARIOS">SEGUNDA_CATEGORIA_HONORARIOS</option>
+                            <option value="PRO_PYME_GENERAL">Pro Pyme General (14 D3)</option>
+                            <option value="PRO_PYME_TRANSPARENTE">Pro Pyme Transparente (14 D8)</option>
+                            <option value="SEGUNDA_CATEGORIA_HONORARIOS">2ª Categoría (Honorarios)</option>
                         </select>
                     </div>
                     <div>
@@ -855,8 +856,9 @@
                                 <div>
                                     <label for="edit-cli-regimen" style="display: block; font-size: 12px; color: #94a3b8; margin-bottom: 5px;">Régimen Tributario</label>
                                     <select id="edit-cli-regimen" class="form-input" style="width: 100%; padding: 9px 10px;">
-                                        <option value="PRO_PYME_GENERAL">PRO_PYME_GENERAL</option>
-                                        <option value="SEGUNDA_CATEGORIA_HONORARIOS">SEGUNDA_CATEGORIA_HONORARIOS</option>
+                                        <option value="PRO_PYME_GENERAL">Pro Pyme General (Art. 14 D N° 3)</option>
+                                        <option value="PRO_PYME_TRANSPARENTE">Pro Pyme Transparente (Art. 14 D N° 8)</option>
+                                        <option value="SEGUNDA_CATEGORIA_HONORARIOS">2ª Categoría (Honorarios)</option>
                                     </select>
                                 </div>
                                 <div>
@@ -1014,8 +1016,9 @@
                             <div id="detail-regimen" class="client-detail-card-value" style="font-size: 15px;">No informado</div>
                             <div class="client-detail-regimen-controls">
                                 <select id="detail-regimen-select" class="form-input">
-                                    <option value="PRO_PYME_GENERAL">PRO_PYME_GENERAL</option>
-                                    <option value="SEGUNDA_CATEGORIA_HONORARIOS">SEGUNDA_CATEGORIA_HONORARIOS</option>
+                                    <option value="PRO_PYME_GENERAL">Pro Pyme General (14 D3)</option>
+                                    <option value="PRO_PYME_TRANSPARENTE">Pro Pyme Transparente (14 D8)</option>
+                                    <option value="SEGUNDA_CATEGORIA_HONORARIOS">2ª Categoría (Honorarios)</option>
                                 </select>
                                 <button type="button" class="btn-secondary" onclick="guardarRegimenDesdeDetalle()">Guardar</button>
                             </div>
@@ -2489,6 +2492,43 @@
                             </div>
                         </div>
 
+                        <!-- Panel DJ 1947: Atribución a Propietarios (solo Pro Pyme Transparente 14 D N° 8) -->
+                        <div id="f22-dj1947-card" class="module-card" style="display: none; margin-bottom: 18px; border-left: 4px solid #0f766e;">
+                            <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 12px;">
+                                <div style="min-width: 0;">
+                                    <h3 style="margin: 0; color: #0f766e;"><i class="fas fa-users" style="margin-right: 6px;"></i>DJ 1947 — Atribución a Propietarios (Art. 14 D N° 8)</h3>
+                                    <p style="margin: 4px 0 0 0; font-size: 12px; color: #64748b;">La empresa está exenta de IDPC (0%). La Base Imponible y el crédito PPM se asignan proporcionalmente a los socios/propietarios.</p>
+                                </div>
+                                <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
+                                    <span id="f22-dj1947-pct-badge" class="badge" style="background: #ccfbf1; color: #0f766e; border: 1px solid #5eead4; padding: 6px 10px; font-weight: 700;">Total: 100%</span>
+                                    <button type="button" class="btn-secondary" style="padding: 6px 12px; font-size: 12px;" onclick="agregarPropietarioDj1947()">
+                                        <i class="fas fa-user-plus"></i> Agregar Propietario
+                                    </button>
+                                    <button type="button" class="btn-secondary" style="padding: 6px 12px; font-size: 12px;" onclick="calcularF22DesdeRegistros(true)">
+                                        <i class="fas fa-sync-alt"></i> Recalcular Atribución
+                                    </button>
+                                    <button type="button" class="btn-secondary" style="padding: 6px 12px; font-size: 12px; border-color: #0f766e; color: #0f766e;" onclick="exportarDj1947Csv()">
+                                        <i class="fas fa-file-csv"></i> Exportar DJ 1947 CSV
+                                    </button>
+                                </div>
+                            </div>
+                            <div class="table-container" style="overflow-x: auto;">
+                                <table style="width: 100%; border-collapse: collapse;">
+                                    <thead>
+                                        <tr>
+                                            <th style="width: 155px;">RUT Propietario</th>
+                                            <th>Nombre / Razón Social</th>
+                                            <th style="width: 120px; text-align: right;">% Part.</th>
+                                            <th style="text-align: right;">Base Imponible Asignada ($)</th>
+                                            <th style="text-align: right;">Crédito PPM Asignado ($)</th>
+                                            <th style="width: 60px; text-align: center;">Acción</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody id="f22-dj1947-body"></tbody>
+                                </table>
+                            </div>
+                        </div>
+
                         <!-- Tabla Contraste F22 SV vs Propuesta SII -->
                         <div class="module-card" style="margin-bottom: 18px;">
                             <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 10px;">
@@ -3712,9 +3752,10 @@
                 <div style="padding: 25px; display: none;" id="client-step-2">
                     <div style="margin-bottom: 20px;">
                         <label style="font-size: 13px; color: #ccc; margin-bottom: 8px; display: block;">Régimen Tributario</label>
-                        <select id="add-client-regimen" class="form-input" style="width: 100%; padding: 12px; background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.1); border-radius: 8px; color: white;" onchange="const isHon = this.value === 'SEGUNDA_CATEGORIA_HONORARIOS'; document.getElementById('add-client-afecto-iva').checked = !isHon; if (isHon) document.getElementById('add-client-trabajadores').checked = false;">
-                            <option value="PRO_PYME_GENERAL" selected style="background:#14141c;">PRO_PYME_GENERAL — Pro Pyme General (Art. 14 D N° 3)</option>
-                            <option value="SEGUNDA_CATEGORIA_HONORARIOS" style="background:#14141c;">SEGUNDA_CATEGORIA_HONORARIOS — Segunda Categoría (Honorarios)</option>
+                        <select id="add-client-regimen" class="form-input" style="width: 100%; padding: 12px; border-radius: 8px;" onchange="const isHon = this.value === 'SEGUNDA_CATEGORIA_HONORARIOS'; document.getElementById('add-client-afecto-iva').checked = !isHon; if (isHon) document.getElementById('add-client-trabajadores').checked = false;">
+                            <option value="PRO_PYME_GENERAL" selected>Pro Pyme General (Art. 14 D N° 3)</option>
+                            <option value="PRO_PYME_TRANSPARENTE">Pro Pyme Transparente (Art. 14 D N° 8)</option>
+                            <option value="SEGUNDA_CATEGORIA_HONORARIOS">2ª Categoría (Honorarios)</option>
                         </select>
                     </div>
                     <div style="margin-bottom: 20px;">
@@ -3851,7 +3892,7 @@
     <script src="./js/errorSanitizer.js"></script>
     <script src="./honorariosDomain.js"></script>
     <script src="./taxParametersDomain.js"></script>
-    <script src="./js/tenantContext.js?v=20270101h"></script>
+    <script src="./js/tenantContext.js?v=20270101j"></script>
     <script src="./js/clientDirectory.js"></script>
     <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-app-compat.js"></script>
     <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-auth-compat.js"></script>
@@ -3924,7 +3965,7 @@
     <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.5.28/jspdf.plugin.autotable.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/xlsx/dist/xlsx.full.min.js"></script>
-    <script src="./js/admin.js?v=20270101i"></script>
+    <script src="./js/admin.js?v=20270101j"></script>
     <script>
         firebase.auth().onAuthStateChanged(async (user) => {
             const loginTarget = `login.html${window.useFirebaseEmulator ? '?firebaseEmulator=1' : ''}`;
