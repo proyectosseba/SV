@@ -27,6 +27,17 @@ body {
     color: var(--color-text-main) !important;
 }
 
+/* Selección de texto con mouse en color de énfasis corporativo */
+::selection {
+    background-color: var(--color-primary) !important;
+    color: #ffffff !important;
+}
+
+::-moz-selection {
+    background-color: var(--color-primary) !important;
+    color: #ffffff !important;
+}
+
 .bg-glow {
     background: radial-gradient(circle, rgba(156, 2, 186, 0.06) 0%, rgba(255, 255, 255, 0) 68%) !important;
 }
@@ -607,4 +618,104 @@ details.sv-collapsible summary {
     .sv-notif-actions {
         justify-content: flex-start;
     }
+}
+
+/* ========================================= */
+/* REFUERZO GLOBAL DE CONTRASTE WCAG AA      */
+/* (Topbar, badges de régimen, pastels y IA) */
+/* ========================================= */
+#global-active-client-regime-badge {
+    background: rgba(156, 2, 186, 0.1) !important;
+    color: #7e22ce !important;
+    border: 1px solid rgba(156, 2, 186, 0.3) !important;
+    font-weight: 700 !important;
+}
+
+#global-tenant-context-label {
+    color: #475569 !important;
+}
+
+/* Normalización de colores pastel heredados en topbar, badges y contenido */
+.topbar [style*="color: #bfdbfe"],
+.topbar [style*="color:#bfdbfe"],
+.topbar [style*="color: #93c5fd"],
+.topbar [style*="color:#93c5fd"],
+.topbar [style*="color: #60a5fa"],
+.topbar [style*="color:#60a5fa"],
+.content-area [style*="color: #bfdbfe"],
+.content-area [style*="color:#bfdbfe"],
+.content-area [style*="color: #a5b4fc"],
+.content-area [style*="color:#a5b4fc"],
+.content-area [style*="color: #38bdf8"],
+.content-area [style*="color:#38bdf8"],
+.modal-content [style*="color: #bfdbfe"],
+.modal-content [style*="color: #93c5fd"] {
+    color: #1d4ed8 !important;
+}
+
+.topbar [style*="color: #cbd5e1"],
+.topbar [style*="color:#cbd5e1"],
+.topbar [style*="color: #94a3b8"],
+.topbar [style*="color:#94a3b8"] {
+    color: #475569 !important;
+}
+
+.topbar [style*="color: #e9d5ff"],
+.topbar [style*="color:#e9d5ff"],
+.topbar [style*="color: #d8b4fe"],
+.topbar [style*="color:#d8b4fe"],
+.content-area [style*="color: #f3e8ff"],
+.content-area [style*="color:#f3e8ff"] {
+    color: #7e22ce !important;
+}
+
+.content-area [style*="color: #6ee7b7"],
+.content-area [style*="color:#6ee7b7"],
+.content-area [style*="color: #34d399"],
+.content-area [style*="color:#34d399"],
+.modal-content [style*="color: #4ade80"],
+.modal-content [style*="color: #86efac"] {
+    color: #15803d !important;
+}
+
+.content-area [style*="color: #fca5a5"],
+.content-area [style*="color:#fca5a5"],
+.content-area [style*="color: #fecaca"],
+.content-area [style*="color:#fecaca"],
+.modal-content [style*="color: #f87171"],
+.modal-content [style*="color: #ff6b6b"] {
+    color: #dc2626 !important;
+}
+
+.content-area [style*="color: #fdba74"],
+.content-area [style*="color:#fdba74"],
+.modal-content [style*="color: #fbbf24"],
+.modal-content [style*="color: #fde047"] {
+    color: #b45309 !important;
+}
+
+.content-area [style*="color: #9ca3af"],
+.content-area [style*="color:#9ca3af"],
+.content-area [style*="color: #bbb"],
+.content-area [style*="color:#bbb"] {
+    color: #475569 !important;
+}
+
+/* Badges estándar en tema claro */
+.badge-warning {
+    background: #fef3c7 !important;
+    color: #92400e !important;
+    border: 1px solid #fcd34d;
+}
+
+.badge-success {
+    background: #dcfce7 !important;
+    color: #166534 !important;
+    border: 1px solid #86efac;
+}
+
+/* Placeholder legible en todos los inputs */
+::placeholder {
+    color: #64748b !important;
+    opacity: 1;
 }
