@@ -487,6 +487,127 @@ function buildDj1947Attribution(baseAsignableSocios, totalPpm, propietarios = []
     };
 }
 
+/**
+ * Construye los registros tributarios del Régimen General Semi-Integrado (Art. 14 A LIR):
+ * - Corrección Monetaria (Art. 41 LIR) y reajuste por IPC anual
+ * - Capital Propio Tributario (CPT)
+ * - Registros de Rentas Empresariales (RRE): RAI, DDAN, REX y SAC (crédito IDPC 27% con restitución 35%)
+ * - Atribución de Retiros / Dividendos para DJ 1948 en pesos enteros CLP exactos
+ */
+function buildRegimen14ARegistros({
+    baseImponibleRli = 0,
+    perdidaTributariaEjercicio = 0,
+    impuestoDeterminado = 0,
+    tasaIdpc = 27,
+    datos14A = null
+} = {}) {
+    const src = datos14A && typeof datos14A === 'object' ? datos14A : {};
+    const factorIpcRaw = Number(src.factorIpc ?? src.ipcAnual ?? 0);
+    const factorIpc = Number.isFinite(factorIpcRaw) && factorIpcRaw >= -20 && factorIpcRaw <= 100
+        ? Number(factorIpcRaw.toFixed(2))
+        : 0;
+    const correccionMonetariaNeta = roundClp(src.correccionMonetariaNeta ?? 0);
+
+    const cptInicial = nonNegativeClp(src.cptInicial ?? 0);
+    const capitalPagadoInicial = nonNegativeClp(src.capitalPagadoInicial ?? cptInicial);
+    const aumentosCapital = nonNegativeClp(src.aumentosCapital ?? 0);
+    const ddanInicial = nonNegativeClp(src.ddanInicial ?? 0);
+    const ddanEjercicio = nonNegativeClp(src.ddanEjercicio ?? 0);
+    const rexInicial = nonNegativeClp(src.rexInicial ?? 0);
+    const rexEjercicio = nonNegativeClp(src.rexEjercicio ?? 0);
+    const sacInicial = nonNegativeClp(src.sacInicial ?? 0);
+
+    const reajusteFactor = factorIpc / 100;
+    const reajusteCpt = roundClp(cptInicial * reajusteFactor);
+    const capitalPagadoReajustado = roundClp(capitalPagadoInicial * (1 + reajusteFactor) + aumentosCapital);
+    const ddanReajustado = roundClp(ddanInicial * (1 + reajusteFactor) + ddanEjercicio);
+    const rexReajustado = roundClp(rexInicial * (1 + reajusteFactor) + rexEjercicio);
+    const sacReajustado = roundClp(sacInicial * (1 + reajusteFactor));
+    const sacDisponibleAntesRetiros = roundClp(sacReajustado + nonNegativeClp(impuestoDeterminado));
+
+    const rawRetiros = Array.isArray(src.retiros14A) ? src.retiros14A : [];
+    const cleanedRetiros = rawRetiros
+        .map(r => ({
+            rut: String((r && (r.rut || r.RUT)) || '').trim(),
+            nombre: String((r && (r.nombre || r.razonSocial || r.NOMBRE)) || '').trim(),
+            montoRetiro: nonNegativeClp(r && (r.montoRetiro ?? r.monto ?? 0))
+        }))
+        .filter(r => r.rut || r.nombre || r.montoRetiro > 0);
+
+    const totalRetiros = cleanedRetiros.reduce((acc, r) => acc + r.montoRetiro, 0);
+
+    // Factor legal de crédito IDPC 14 A: tasa / (100 - tasa) -> para 27% = 27 / 73 ≈ 0.369863
+    const tasaEff = Number.isFinite(Number(tasaIdpc)) && Number(tasaIdpc) > 0 && Number(tasaIdpc) < 100
+        ? Number(tasaIdpc)
+        : 27;
+    const factorCreditoIdpc = tasaEff / (100 - tasaEff);
+    const creditoMaximoTeorico = roundClp(totalRetiros * factorCreditoIdpc);
+    const totalCreditoAsignable = Math.min(sacDisponibleAntesRetiros, creditoMaximoTeorico);
+
+    const creditosPorRetiro = totalRetiros > 0
+        ? distributeIntegerClpByPercent(totalCreditoAsignable, cleanedRetiros.map(r => r.montoRetiro))
+        : cleanedRetiros.map(() => 0);
+
+    const retirosRows = cleanedRetiros.map((r, idx) => {
+        const creditoIdpcConRestitucion = creditosPorRetiro[idx] || 0;
+        const debitoRestitucion35 = roundClp(creditoIdpcConRestitucion * 0.35);
+        const creditoNetoEfectivo65 = Math.max(0, creditoIdpcConRestitucion - debitoRestitucion35);
+        return {
+            rut: r.rut,
+            nombre: r.nombre || `Propietario ${idx + 1}`,
+            rutValido: r.rut ? isValidChileanRut(r.rut) : false,
+            montoRetiro: r.montoRetiro,
+            creditoIdpcConRestitucion,
+            debitoRestitucion35,
+            creditoNetoEfectivo65
+        };
+    });
+
+    const totalCreditoIdpc = retirosRows.reduce((acc, r) => acc + r.creditoIdpcConRestitucion, 0);
+    const totalRestitucion35 = retirosRows.reduce((acc, r) => acc + r.debitoRestitucion35, 0);
+    const totalCreditoNeto65 = retirosRows.reduce((acc, r) => acc + r.creditoNetoEfectivo65, 0);
+
+    const cptFinal = Math.max(0, roundClp(
+        cptInicial + reajusteCpt + aumentosCapital + nonNegativeClp(baseImponibleRli)
+        - nonNegativeClp(perdidaTributariaEjercicio) - nonNegativeClp(impuestoDeterminado) - totalRetiros
+    ));
+
+    const raiFinal = Math.max(0, roundClp(cptFinal - capitalPagadoReajustado - rexReajustado));
+    const sacFinal = Math.max(0, roundClp(sacDisponibleAntesRetiros - totalCreditoIdpc));
+
+    return {
+        aplica: true,
+        factorIpc,
+        correccionMonetariaNeta,
+        factorCreditoIdpc: Number(factorCreditoIdpc.toFixed(6)),
+        cpt: {
+            cptInicial,
+            reajusteCpt,
+            capitalPagadoInicial,
+            capitalPagadoReajustado,
+            aumentosCapital,
+            retirosDividendos: totalRetiros,
+            cptFinal
+        },
+        rre: {
+            rai: raiFinal,
+            ddan: ddanReajustado,
+            rex: rexReajustado,
+            sacInicial,
+            sacReajustado,
+            sacDisponibleAntesRetiros,
+            sacFinal
+        },
+        dj1948: {
+            totalRetiros,
+            totalCreditoIdpc,
+            totalRestitucion35,
+            totalCreditoNeto65,
+            retiros: retirosRows
+        }
+    };
+}
+
 function calculateF22FromRecords({
     anioComercial,
     regimenTributario,
@@ -498,7 +619,8 @@ function calculateF22FromRecords({
     parametrosLegales = null,
     ajustes = {},
     propuestaSii = {},
-    propietarios = null
+    propietarios = null,
+    datos14A = null
 } = {}) {
     const year = normalizeAnioComercial(anioComercial);
     const anioTributario = year + 1;
@@ -676,9 +798,15 @@ function calculateF22FromRecords({
 
     const agregadosGastosRechazados = nonNegativeClp(adj.agregadosGastosRechazados || 0);
     const deduccionesTributarias = nonNegativeClp(adj.deduccionesTributarias || 0);
+    const rawDatos14A = (datos14A && typeof datos14A === 'object')
+        ? datos14A
+        : ((adj.datos14A && typeof adj.datos14A === 'object') ? adj.datos14A : {});
+    const correccionMonetariaNeta = regMeta.codigo === REGIMEN_GENERAL_14A
+        ? roundClp(rawDatos14A.correccionMonetariaNeta ?? adj.correccionMonetariaNeta ?? 0)
+        : 0;
 
     const baseImponibleBruta = roundClp(
-        resultadoFinanciero + agregadosGastosRechazados - deduccionesTributarias - perdidaTributariaArrastre
+        resultadoFinanciero + correccionMonetariaNeta + agregadosGastosRechazados - deduccionesTributarias - perdidaTributariaArrastre
     );
     const baseImponibleRli = Math.max(0, baseImponibleBruta);
     const perdidaTributariaEjercicio = baseImponibleBruta < 0 ? Math.abs(baseImponibleBruta) : 0;
@@ -765,9 +893,37 @@ function calculateF22FromRecords({
         }
     }
 
+    const regimen14A = regMeta.codigo === REGIMEN_GENERAL_14A
+        ? buildRegimen14ARegistros({
+            baseImponibleRli,
+            perdidaTributariaEjercicio,
+            impuestoDeterminado,
+            tasaIdpc,
+            datos14A: rawDatos14A
+        })
+        : { aplica: false, factorIpc: 0, correccionMonetariaNeta: 0, factorCreditoIdpc: 0, cpt: null, rre: null, dj1948: null };
+
+    if (regMeta.codigo === REGIMEN_GENERAL_14A) {
+        alertas.push({
+            nivel: 'info',
+            codigo: 'REGIMEN_14A_RRE_DJ1948',
+            mensaje: `Régimen General Semi-Integrado (Art. 14 A): IDPC ${tasaIdpc}% con crédito sujeto a restitución 35% (crédito neto 65%). CPT Final: $${regimen14A.cpt.cptFinal.toLocaleString('es-CL')} · RAI: $${regimen14A.rre.rai.toLocaleString('es-CL')} · SAC: $${regimen14A.rre.sacFinal.toLocaleString('es-CL')}.`
+        });
+        if (regimen14A.factorIpc === 0 && regimen14A.cpt.cptInicial > 0) {
+            alertas.push({
+                nivel: 'warning',
+                codigo: 'REGIMEN_14A_IPC_CERO',
+                mensaje: 'Tienes Capital Propio Tributario inicial ingresado con variación IPC = 0%. Verifica el porcentaje IPC anual oficial (Art. 41 LIR) para reajustar CPT y RRE.'
+            });
+        }
+    }
+
     const rawLineas = [
         { codigo: '1400', concepto: 'Ingresos del Giro Percibidos / Contabilizados', montoSv: ingresosTributarios, grupo: 'BASE' },
         { codigo: '1402', concepto: 'Egresos, Costos y Gastos Deducibles', montoSv: egresosTributarios, grupo: 'BASE' },
+        ...(regMeta.codigo === REGIMEN_GENERAL_14A
+            ? [{ codigo: '1668', concepto: '(+/-) Corrección Monetaria Neta (Art. 41 LIR)', montoSv: correccionMonetariaNeta, grupo: 'AJUSTE' }]
+            : []),
         { codigo: '1410', concepto: '(+) Agregados / Gastos Rechazados (Art. 21)', montoSv: agregadosGastosRechazados, grupo: 'AJUSTE' },
         { codigo: '1412', concepto: '(-) Deducciones / Rentas Exentas', montoSv: deduccionesTributarias, grupo: 'AJUSTE' },
         { codigo: '1420', concepto: '(-) Pérdida Tributaria de Arrastre', montoSv: perdidaTributariaArrastre, grupo: 'AJUSTE' },
@@ -826,6 +982,7 @@ function calculateF22FromRecords({
         contrasteEstado: contraste.contrasteEstado,
         contrasteDiferencias: contraste.contrasteDiferencias,
         dj1947,
+        regimen14A,
         alertas
     };
 }
@@ -844,6 +1001,7 @@ module.exports = {
     getRegimenMetadata,
     normalizeF22Estado,
     buildDj1947Attribution,
+    buildRegimen14ARegistros,
     summarizeAsientosForYear,
     summarizeDtesForYear,
     summarizeF29ForYear,

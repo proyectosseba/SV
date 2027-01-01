@@ -24,6 +24,7 @@
     const STORAGE_KEY = 'sv_admin_active_tenant_id';
     const REGIMEN_PRO_PYME = 'PRO_PYME_GENERAL';
     const REGIMEN_PRO_PYME_TRANSPARENTE = 'PRO_PYME_TRANSPARENTE';
+    const REGIMEN_GENERAL = 'REGIMEN_GENERAL';
     const REGIMEN_HONORARIOS = 'SEGUNDA_CATEGORIA_HONORARIOS';
 
     const CONSOLIDATED_VIEWS = new Set([
@@ -67,6 +68,15 @@
             /14\s*D\s*N[°O]?\s*8/.test(upper)
         ) {
             return REGIMEN_PRO_PYME_TRANSPARENTE;
+        }
+        if (
+            upper === REGIMEN_GENERAL ||
+            upper.includes('14 A') ||
+            upper.includes('14A') ||
+            upper.includes('SEMI') ||
+            (upper.includes('GENERAL') && !upper.includes('PYME'))
+        ) {
+            return REGIMEN_GENERAL;
         }
         return REGIMEN_PRO_PYME;
     }

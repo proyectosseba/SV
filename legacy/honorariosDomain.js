@@ -29,6 +29,7 @@
 
     const REGIMEN_PRO_PYME = 'PRO_PYME_GENERAL';
     const REGIMEN_PRO_PYME_TRANSPARENTE = 'PRO_PYME_TRANSPARENTE';
+    const REGIMEN_GENERAL = 'REGIMEN_GENERAL';
     const REGIMEN_HONORARIOS = 'SEGUNDA_CATEGORIA_HONORARIOS';
 
     // Tasas legales de retención de Boletas de Honorarios en Chile (Ley 21.133)
@@ -80,6 +81,15 @@
         ) {
             return REGIMEN_PRO_PYME_TRANSPARENTE;
         }
+        if (
+            upper === REGIMEN_GENERAL ||
+            upper.includes('14 A') ||
+            upper.includes('14A') ||
+            upper.includes('SEMI') ||
+            (upper.includes('GENERAL') && !upper.includes('PYME'))
+        ) {
+            return REGIMEN_GENERAL;
+        }
         return REGIMEN_PRO_PYME;
     }
 
@@ -87,6 +97,7 @@
         const norm = normalizeRegimenTributario(regimen);
         if (norm === REGIMEN_HONORARIOS) return REGIMEN_HONORARIOS;
         if (norm === REGIMEN_PRO_PYME_TRANSPARENTE) return REGIMEN_PRO_PYME_TRANSPARENTE;
+        if (norm === REGIMEN_GENERAL) return REGIMEN_GENERAL;
         return REGIMEN_PRO_PYME;
     }
 
@@ -501,6 +512,7 @@
     return {
         REGIMEN_PRO_PYME,
         REGIMEN_PRO_PYME_TRANSPARENTE,
+        REGIMEN_GENERAL,
         REGIMEN_HONORARIOS,
         STATUTORY_RETENTION_RATES,
         VALID_BOLETA_STATES,

@@ -239,3 +239,57 @@ test('F22 Pro Pyme Transparente (14 D8) — DJ 1947 alerta si porcentajes no sum
     assert.equal(resIncompleto.dj1947.cuadradoPorcentaje, false);
     assert.ok(resIncompleto.alertas.some(a => a.codigo === 'DJ1947_PORCENTAJE_INCOMPLETO'));
 });
+
+test('F22 Régimen General Semi-Integrado (Art. 14 A) — Corrección Monetaria Art. 41, CPT, RRE (RAI/SAC) y DJ 1948 con restitución 35%', () => {
+    const res = f22Engine.calculateF22FromRecords({
+        anioComercial: 2026,
+        regimenTributario: 'REGIMEN_GENERAL',
+        facturas: [
+            { TIPO: 'VENTA', TIPO_DTE: 33, FECHA: '2026-05-10', NETO: 20000000, IVA: 3800000, TOTAL: 23800000 },
+            { TIPO: 'COMPRA', TIPO_DTE: 33, FECHA: '2026-06-15', NETO: 8000000, IVA: 1520000, TOTAL: 9520000 }
+        ],
+        impuestosF29: [
+            { mesAno: '2026-05', ppm: 200000, estado: 'declarado' }
+        ],
+        datos14A: {
+            factorIpc: 4.0,
+            correccionMonetariaNeta: -500000,
+            cptInicial: 10000000,
+            capitalPagadoInicial: 10000000,
+            aumentosCapital: 0,
+            sacInicial: 1000000,
+            retiros14A: [
+                { rut: '11.111.111-1', nombre: 'Socio Uno', montoRetiro: 3000000 },
+                { rut: '22.222.222-2', nombre: 'Socio Dos', montoRetiro: 2000000 }
+            ]
+        }
+    });
+
+    assert.equal(res.regimen.codigo, 'REGIMEN_GENERAL');
+    assert.equal(res.calculo.tasaIdpc, 27);
+    // RLI = 20M - 8M - 500k (CM Art. 41) = 11.500.000
+    assert.equal(res.calculo.baseImponibleRli, 11500000);
+    assert.equal(res.calculo.impuestoDeterminado, Math.round(11500000 * 0.27));
+    assert.ok(res.lineasF22.some(l => l.codigo === '1668' && l.montoSv === -500000));
+
+    assert.ok(res.regimen14A && res.regimen14A.aplica === true);
+    assert.equal(res.regimen14A.factorIpc, 4);
+    assert.equal(res.regimen14A.correccionMonetariaNeta, -500000);
+    assert.equal(res.regimen14A.cpt.reajusteCpt, 400000);
+    assert.equal(res.regimen14A.dj1948.totalRetiros, 5000000);
+    assert.equal(res.regimen14A.dj1948.retiros.length, 2);
+
+    // Verifica cuadratura exacta al peso CLP en retiros DJ 1948
+    const sumCred = res.regimen14A.dj1948.retiros.reduce((acc, r) => acc + r.creditoIdpcConRestitucion, 0);
+    const sumRest = res.regimen14A.dj1948.retiros.reduce((acc, r) => acc + r.debitoRestitucion35, 0);
+    const sumNeto = res.regimen14A.dj1948.retiros.reduce((acc, r) => acc + r.creditoNetoEfectivo65, 0);
+    assert.equal(sumCred, res.regimen14A.dj1948.totalCreditoIdpc);
+    assert.equal(sumRest, res.regimen14A.dj1948.totalRestitucion35);
+    assert.equal(sumNeto, res.regimen14A.dj1948.totalCreditoNeto65);
+    assert.equal(sumRest + sumNeto, sumCred);
+
+    const htmlSrc = fs.readFileSync(path.join(__dirname, 'admin.html'), 'utf8');
+    const adminJsSrc = fs.readFileSync(path.join(__dirname, 'js', 'admin.js'), 'utf8');
+    assert.match(htmlSrc, /id="f22-14a-card"/);
+    assert.match(adminJsSrc, /window\.exportarDj1948Csv\s*=/);
+});

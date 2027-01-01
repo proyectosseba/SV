@@ -804,7 +804,9 @@ function renderClientesTable(filter) {
             ? 'font-size:10px;background:#f3e8ff;color:#7e22ce;border:1px solid #d8b4fe;font-weight:600;'
             : (health.regimen === 'PRO_PYME_TRANSPARENTE'
                 ? 'font-size:10px;background:#ccfbf1;color:#0f766e;border:1px solid #5eead4;font-weight:600;'
-                : 'font-size:10px;background:#dbeafe;color:#1d4ed8;border:1px solid #93c5fd;font-weight:600;');
+                : (health.regimen === 'REGIMEN_GENERAL'
+                    ? 'font-size:10px;background:#fef3c7;color:#b45309;border:1px solid #fcd34d;font-weight:600;'
+                    : 'font-size:10px;background:#dbeafe;color:#1d4ed8;border:1px solid #93c5fd;font-weight:600;'));
         regBadge.textContent = formatRegimenLabel(health.regimen);
         regBadge.title = health.regimen;
         metaBadges.appendChild(regBadge);
@@ -6980,13 +6982,15 @@ window.calcularF22DesdeRegistros = async function(useParamInputs = false) {
 
     try {
         const ajustes = readF22AjustesFromUi(useParamInputs);
+        const datos14A = useParamInputs ? readF22Datos14AFromUi() : null;
         const payload = {
             rutCliente: rut,
             anioComercial,
             regimenOverride: regimenEl?.value || '',
             ajustes,
             propuestaSii: useParamInputs ? currentF22PropuestaSii : {},
-            ...(useParamInputs && Array.isArray(window.currentF22Propietarios) ? { propietarios: window.currentF22Propietarios } : {})
+            ...(useParamInputs && Array.isArray(window.currentF22Propietarios) ? { propietarios: window.currentF22Propietarios } : {}),
+            ...(datos14A ? { datos14A } : {})
         };
         const res = await fetch(`${API_BASE_URL}/admin/f22/calcular`, {
             method: 'POST',
@@ -7007,6 +7011,10 @@ window.calcularF22DesdeRegistros = async function(useParamInputs = false) {
             const dj = result.data && result.data.dj1947;
             window.currentF22Propietarios = (dj && dj.aplica && !dj.pendienteConfigurar && Array.isArray(dj.propietarios))
                 ? dj.propietarios.map(p => ({ rut: p.rut || '', nombre: p.nombre || '', porcentajeParticipacion: Number(p.porcentajeParticipacion) || 0 }))
+                : [];
+            const r14a = result.data && result.data.regimen14A;
+            window.currentF22Retiros14A = (r14a && r14a.aplica && r14a.dj1948 && Array.isArray(r14a.dj1948.retiros))
+                ? r14a.dj1948.retiros.map(r => ({ rut: r.rut || '', nombre: r.nombre || '', montoRetiro: Number(r.montoRetiro) || 0 }))
                 : [];
         }
 
@@ -7145,6 +7153,7 @@ function renderF22Result(data, guardado, preserveInputs) {
     }
 
     renderF22Dj1947Card(data);
+    renderF22Regimen14ACard(data, guardado, preserveInputs);
     renderF22ContrasteTable();
 }
 
@@ -7262,6 +7271,150 @@ window.exportarDj1947Csv = function() {
     URL.revokeObjectURL(url);
 };
 
+function readF22Datos14AFromUi() {
+    const card = document.getElementById('f22-14a-card');
+    if (!card || card.style.display === 'none') return null;
+    const num = (id) => Number(document.getElementById(id)?.value) || 0;
+    return {
+        factorIpc: num('f22-14a-ipc'),
+        correccionMonetariaNeta: num('f22-14a-cm'),
+        cptInicial: num('f22-14a-cpt-inicial'),
+        capitalPagadoInicial: num('f22-14a-cap-pagado'),
+        aumentosCapital: num('f22-14a-aumentos-cap'),
+        ddanInicial: num('f22-14a-ddan-inicial'),
+        ddanEjercicio: num('f22-14a-ddan-ej'),
+        rexInicial: num('f22-14a-rex-inicial'),
+        rexEjercicio: num('f22-14a-rex-ej'),
+        sacInicial: num('f22-14a-sac-inicial'),
+        retiros14A: Array.isArray(window.currentF22Retiros14A) ? window.currentF22Retiros14A : []
+    };
+}
+
+function renderF22Regimen14ACard(data, guardado, preserveInputs) {
+    const card = document.getElementById('f22-14a-card');
+    const tbody = document.getElementById('f22-dj1948-body');
+    if (!card || !tbody) return;
+
+    const r14 = data && data.regimen14A;
+    if (!r14 || !r14.aplica) {
+        card.style.display = 'none';
+        tbody.innerHTML = '';
+        return;
+    }
+    card.style.display = 'block';
+
+    if (!preserveInputs) {
+        const saved14A = (guardado && guardado.datos14A && typeof guardado.datos14A === 'object') ? guardado.datos14A : {};
+        const setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = String(Number(v) || 0); };
+        setVal('f22-14a-ipc', saved14A.factorIpc ?? r14.factorIpc ?? 0);
+        setVal('f22-14a-cm', saved14A.correccionMonetariaNeta ?? r14.correccionMonetariaNeta ?? 0);
+        setVal('f22-14a-cpt-inicial', saved14A.cptInicial ?? r14.cpt?.cptInicial ?? 0);
+        setVal('f22-14a-cap-pagado', saved14A.capitalPagadoInicial ?? r14.cpt?.capitalPagadoInicial ?? 0);
+        setVal('f22-14a-aumentos-cap', saved14A.aumentosCapital ?? r14.cpt?.aumentosCapital ?? 0);
+        setVal('f22-14a-ddan-inicial', saved14A.ddanInicial ?? 0);
+        setVal('f22-14a-ddan-ej', saved14A.ddanEjercicio ?? 0);
+        setVal('f22-14a-rex-inicial', saved14A.rexInicial ?? 0);
+        setVal('f22-14a-rex-ej', saved14A.rexEjercicio ?? 0);
+        setVal('f22-14a-sac-inicial', saved14A.sacInicial ?? r14.rre?.sacInicial ?? 0);
+    }
+
+    const setText = (id, txt) => { const el = document.getElementById(id); if (el) el.textContent = txt; };
+    setText('f22-14a-out-cpt', formatF29Money(r14.cpt?.cptFinal || 0));
+    setText('f22-14a-out-rai', formatF29Money(r14.rre?.rai || 0));
+    setText('f22-14a-out-ddan', formatF29Money(r14.rre?.ddan || 0));
+    setText('f22-14a-out-rex', formatF29Money(r14.rre?.rex || 0));
+    setText('f22-14a-out-sac', formatF29Money(r14.rre?.sacFinal || 0));
+
+    const dj = r14.dj1948 || { retiros: [], totalRetiros: 0, totalCreditoIdpc: 0, totalRestitucion35: 0, totalCreditoNeto65: 0 };
+    const rows = Array.isArray(window.currentF22Retiros14A) && window.currentF22Retiros14A.length > 0
+        ? window.currentF22Retiros14A.map((r, idx) => {
+            const calcRow = (dj.retiros && dj.retiros[idx]) || {};
+            return {
+                rut: r.rut || '',
+                nombre: r.nombre || '',
+                montoRetiro: Number(r.montoRetiro) || 0,
+                creditoIdpcConRestitucion: calcRow.creditoIdpcConRestitucion ?? 0,
+                debitoRestitucion35: calcRow.debitoRestitucion35 ?? 0,
+                creditoNetoEfectivo65: calcRow.creditoNetoEfectivo65 ?? 0
+            };
+        })
+        : [];
+
+    if (rows.length === 0) {
+        tbody.innerHTML = `
+            <tr>
+                <td colspan="7" style="color:#64748b; font-style:italic; text-align:center; padding:14px;">
+                    Sin retiros ni dividendos registrados en el ejercicio. Usa "+ Agregar Retiro / Dividendo" si hubo distribuciones para DJ 1948.
+                </td>
+            </tr>`;
+        return;
+    }
+
+    tbody.innerHTML = rows.map((r, idx) => `
+        <tr>
+            <td><input type="text" class="form-input" value="${escapeDocHtml(r.rut)}" placeholder="12.345.678-9" style="width:100%; height:32px; padding:0 8px;" onchange="actualizarRetiroDj1948(${idx}, 'rut', this.value)"></td>
+            <td><input type="text" class="form-input" value="${escapeDocHtml(r.nombre)}" placeholder="Nombre del socio / accionista" style="width:100%; height:32px; padding:0 8px;" onchange="actualizarRetiroDj1948(${idx}, 'nombre', this.value)"></td>
+            <td><input type="number" step="1" min="0" class="form-input" value="${r.montoRetiro}" style="width:100%; height:32px; padding:0 8px; text-align:right;" onchange="actualizarRetiroDj1948(${idx}, 'montoRetiro', this.value)"></td>
+            <td class="num-cell" style="text-align:right; font-weight:600;">${formatF29Money(r.creditoIdpcConRestitucion)}</td>
+            <td class="num-cell" style="text-align:right; color:#b45309;">${formatF29Money(r.debitoRestitucion35)}</td>
+            <td class="num-cell" style="text-align:right; font-weight:700; color:#047857;">${formatF29Money(r.creditoNetoEfectivo65)}</td>
+            <td style="text-align:center;"><button type="button" class="btn-secondary" style="padding:4px 8px; font-size:11px; color:#dc2626; border-color:#fecaca;" onclick="eliminarRetiroDj1948(${idx})" title="Eliminar retiro"><i class="fas fa-trash"></i></button></td>
+        </tr>
+    `).join('') + `
+        <tr style="background:#fffbeb; font-weight:700; border-top:2px solid #fcd34d;">
+            <td colspan="2">TOTAL DISTRIBUIDO DJ 1948</td>
+            <td class="num-cell" style="text-align:right;">${formatF29Money(dj.totalRetiros)}</td>
+            <td class="num-cell" style="text-align:right;">${formatF29Money(dj.totalCreditoIdpc)}</td>
+            <td class="num-cell" style="text-align:right; color:#b45309;">${formatF29Money(dj.totalRestitucion35)}</td>
+            <td class="num-cell" style="text-align:right; color:#047857;">${formatF29Money(dj.totalCreditoNeto65)}</td>
+            <td></td>
+        </tr>`;
+}
+
+window.agregarRetiroDj1948 = function() {
+    if (!Array.isArray(window.currentF22Retiros14A)) window.currentF22Retiros14A = [];
+    window.currentF22Retiros14A.push({ rut: '', nombre: '', montoRetiro: 0 });
+    if (currentF22Data) renderF22Regimen14ACard(currentF22Data, null, true);
+};
+
+window.actualizarRetiroDj1948 = function(idx, field, val) {
+    if (!Array.isArray(window.currentF22Retiros14A) || !window.currentF22Retiros14A[idx]) return;
+    window.currentF22Retiros14A[idx][field] = field === 'montoRetiro' ? (Math.max(0, Math.round(Number(val) || 0))) : String(val || '').trim();
+    if (currentF22Data) renderF22Regimen14ACard(currentF22Data, null, true);
+};
+
+window.eliminarRetiroDj1948 = function(idx) {
+    if (!Array.isArray(window.currentF22Retiros14A)) return;
+    window.currentF22Retiros14A.splice(idx, 1);
+    if (currentF22Data) calcularF22DesdeRegistros(true);
+};
+
+window.exportarDj1948Csv = function() {
+    if (!currentF22Data || !currentF22Data.regimen14A || !currentF22Data.regimen14A.aplica) {
+        return alert('No hay datos de Régimen 14 A / DJ 1948 disponibles para exportar.');
+    }
+    const dj = currentF22Data.regimen14A.dj1948 || {};
+    const rut = (document.getElementById('f22-rut-cliente')?.value || 'cliente').replace(/[^0-9kK-]/g, '');
+    const lines = [
+        ['RUT_SOCIO', 'NOMBRE_SOCIO', 'MONTO_RETIRO_CLP', 'CREDITO_IDPC_27_73_CLP', 'DEBITO_RESTITUCION_35_CLP', 'CREDITO_NETO_65_CLP'].join(';'),
+        ...(dj.retiros || []).map(r => [
+            String(r.rut || '').replace(/;/g, ''),
+            String(r.nombre || '').replace(/;/g, ' '),
+            Math.round(Number(r.montoRetiro || 0)),
+            Math.round(Number(r.creditoIdpcConRestitucion || 0)),
+            Math.round(Number(r.debitoRestitucion35 || 0)),
+            Math.round(Number(r.creditoNetoEfectivo65 || 0))
+        ].join(';'))
+    ];
+    const blob = new Blob(['\uFEFF' + lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `DJ1948_${rut}_AT${currentF22Data.anioTributario}.csv`;
+    document.body.appendChild(a); a.click(); a.remove();
+    URL.revokeObjectURL(url);
+};
+
 function renderF22ContrasteTable() {
     const tbody = document.getElementById('f22-contraste-body');
     if (!tbody || !currentF22Data) return;
@@ -7370,6 +7523,7 @@ window.guardarF22Admin = async function() {
                 ajustes,
                 propuestaSii: currentF22PropuestaSii,
                 ...(Array.isArray(window.currentF22Propietarios) ? { propietarios: window.currentF22Propietarios } : {}),
+                ...(readF22Datos14AFromUi() ? { datos14A: readF22Datos14AFromUi() } : {}),
                 estado,
                 folioSii,
                 observaciones,
@@ -9131,6 +9285,10 @@ function renderGlobalTenantHeader(activeClient) {
             badge.textContent = formatRegimenLabel(regimen);
             badge.title = regimen;
             badge.style.cssText = 'background: #ccfbf1; color: #0f766e; border: 1px solid #5eead4; font-size: 10.5px; font-weight: 700; white-space: nowrap;';
+        } else if (regimen === 'REGIMEN_GENERAL') {
+            badge.textContent = formatRegimenLabel(regimen);
+            badge.title = regimen;
+            badge.style.cssText = 'background: #fef3c7; color: #b45309; border: 1px solid #fcd34d; font-size: 10.5px; font-weight: 700; white-space: nowrap;';
         } else {
             badge.textContent = formatRegimenLabel(regimen);
             badge.title = regimen;

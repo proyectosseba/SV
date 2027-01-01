@@ -239,3 +239,20 @@ test('Pro Pyme Transparente (Art. 14 D N° 8): tasa PPM 0.2% (<=50k UF), 0.5% (>
     assert.equal(res.value.ivaAPagar, 950000);
     assert.ok(res.value.advertencias.some(a => a.includes('Pro Pyme Transparente') && a.includes('DJ 1947')));
 });
+
+test('Régimen General Semi-Integrado (Art. 14 A): tasa PPM por defecto 1.0% y nota Art. 84 letra a)', () => {
+    const cli14A = { regimenTributario: 'REGIMEN_GENERAL', afectoIVA: true };
+    assert.equal(f29.inferDefaultPpmRate(cli14A), 0.01);
+
+    const res = f29.calculateF29FromRecords({
+        periodo: '2026-09',
+        cliente: cli14A,
+        facturas: [
+            { id: 'v1', TIPO: 'VENTA', TIPO_DTE: '33', FOLIO: '201', FECHA: '2026-09-10', 'MES_AÑO': '2026-09', NETO: 10000000, IVA: 1900000, TOTAL: 11900000 }
+        ]
+    });
+    assert.equal(res.success, true);
+    assert.equal(res.value.tasaPPM, 0.01);
+    assert.equal(res.value.ppm, 100000);
+    assert.ok(res.value.advertencias.some(a => a.includes('14 A') && a.includes('Art. 84')));
+});

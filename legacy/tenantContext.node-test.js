@@ -153,3 +153,25 @@ test('Preserva PRO_PYME_TRANSPARENTE como 1ª Categoría elegible en RCV/F29/Rem
         ['22.222.222-2']
     );
 });
+
+test('Preserva REGIMEN_GENERAL (Art. 14 A) como 1ª Categoría elegible en RCV/F29/Remuneraciones y excluida de Honorarios', () => {
+    assert.equal(tenantContext.normalizeRegimen('REGIMEN_GENERAL'), 'REGIMEN_GENERAL');
+    assert.equal(tenantContext.normalizeRegimen('Régimen General Semi-Integrado (Art. 14 A)'), 'REGIMEN_GENERAL');
+
+    const clientesCon14A = [
+        ...EPHEMERAL_CLIENTS,
+        { id: 'c4', rut: '44.444.444-4', nombre: 'Inversiones 14A S.A.', regimenTributario: 'REGIMEN_GENERAL' }
+    ];
+    assert.deepEqual(
+        tenantContext.filterClientsForSelector('admin-rem-filter-cliente', clientesCon14A).map(c => c.rut),
+        ['11.111.111-1', '44.444.444-4']
+    );
+    assert.deepEqual(
+        tenantContext.filterClientsForSelector('imp-rut-cliente', clientesCon14A).map(c => c.rut),
+        ['11.111.111-1', '44.444.444-4']
+    );
+    assert.deepEqual(
+        tenantContext.filterClientsForSelector('admin-honorarios-rut', clientesCon14A).map(c => c.rut),
+        ['22.222.222-2']
+    );
+});

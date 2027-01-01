@@ -97,8 +97,8 @@ function initDiagnosticoRegimen() {
         } else if (ventas === 'sobre_75k' || socios === 'juridicas') {
             titulo = 'Régimen General Semi-Integrado (Art. 14 A)';
             badge = 'Empresas medianas o con socios jurídicos';
-            detalle = 'Al superar 75.000 UF anuales o tener personas jurídicas como socias, corresponde Régimen General (tasa IDPC 27%, contabilidad completa y registros empresariales).';
-            ventajaSv = 'Te acompañamos con evaluación tributaria personalizada para estructurar tu contabilidad y cumplimiento SII.';
+            detalle = 'Al superar 75.000 UF anuales o tener personas jurídicas como socias, corresponde Régimen General (tasa IDPC 27%, Corrección Monetaria Art. 41, RRE RAI/DDAN/REX/SAC y DJ 1948).';
+            ventajaSv = 'SV Contabilidades opera Régimen General 14 A en su plataforma propia: F29, F22, Corrección Monetaria, CPT, RRE y exportación DJ 1948.';
         } else if (socios === 'naturales' && tipo === 'empresa') {
             if (iva === 'no') {
                 titulo = 'Pro Pyme Transparente (Art. 14 D N° 8)';

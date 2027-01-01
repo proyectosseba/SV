@@ -57,6 +57,12 @@ function isProPymeTransparente(cliente = {}) {
     ) === honorariosDomain.REGIMEN_PRO_PYME_TRANSPARENTE;
 }
 
+function isRegimenGeneral14A(cliente = {}) {
+    return honorariosDomain.normalizeRegimenTributario(
+        cliente.regimenTributario || cliente.REGIMEN_TRIBUTARIO
+    ) === honorariosDomain.REGIMEN_GENERAL;
+}
+
 function inferDefaultPpmRate(cliente = {}) {
     if (isSegundaCategoriaHonorarios(cliente)) return 0;
     const explicit = cliente.tasaPPM ?? cliente.TASA_PPM;
@@ -67,7 +73,7 @@ function inferDefaultPpmRate(cliente = {}) {
         }
     }
     const regimen = String(cliente.regimenTributario || cliente.REGIMEN_TRIBUTARIO || '').toUpperCase();
-    if (regimen.includes('14 A') || regimen.includes('SEMI')) return 0.01;
+    if (isRegimenGeneral14A(cliente) || regimen.includes('14 A') || regimen.includes('SEMI')) return 0.01;
     if (isProPymeTransparente(cliente) || regimen.includes('14 D8') || regimen.includes('TRANSPARENTE')) {
         const ingresosUf = Number(cliente.ingresosAnioAnteriorUf ?? cliente.ingresosBrutosUf ?? 0);
         return Number.isFinite(ingresosUf) && ingresosUf > 50000 ? 0.005 : 0.002;
@@ -428,6 +434,9 @@ function calculateF29FromRecords({
     } else {
         if (isProPymeTransparente(cliente) && ppm > 0) {
             advertencias.push(`Régimen Pro Pyme Transparente (Art. 14 D N° 8): el PPM pagado ($${ppm.toLocaleString('es-CL')}, tasa ${(ppmRate * 100).toFixed(2)}%) se asignará proporcionalmente a los propietarios en F22 / DJ 1947.`);
+        }
+        if (isRegimenGeneral14A(cliente) && ppm > 0) {
+            advertencias.push(`Régimen General Semi-Integrado (Art. 14 A): PPM calculado al ${(ppmRate * 100).toFixed(2)}% ($${ppm.toLocaleString('es-CL')}). Verifica la tasa variable anual según Art. 84 letra a) LIR.`);
         }
         if (cantidadVentas === 0 && cantidadCompras === 0) {
             advertencias.push(`No existen DTEs registrados en el sistema para el período ${periodoNormalizado}.`);
