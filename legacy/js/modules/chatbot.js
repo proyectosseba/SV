@@ -1,4 +1,5 @@
-export function initChatbot() {
+export function initChatbot(options = {}) {
+    const isClientMode = Boolean(options && options.mode === 'client');
     const triggerBtn = document.getElementById('copilot-trigger-btn');
     const closeBtn = document.getElementById('copilot-close-btn');
     const container = document.getElementById('sv-copilot-container');
@@ -6,6 +7,7 @@ export function initChatbot() {
     const quickOptions = document.getElementById('copilot-quick-options');
     const inputField = document.getElementById('copilot-input');
     const sendBtn = document.getElementById('copilot-send-btn');
+    if (!triggerBtn || !closeBtn || !container || !messagesArea || !quickOptions || !inputField || !sendBtn) return;
 
     let isOpen = false;
     let hasBeenOpened = false;
@@ -91,18 +93,20 @@ export function initChatbot() {
         });
     }
 
-    // --- Lógica de envío al servidor Gemini (General) --- //
-    async function handleSend() {
-        const text = inputField.value.trim();
+    // --- Lógica de envío al servidor Gemini (Público o Portal Cliente) --- //
+    async function handleSend(overrideText = null) {
+        const text = typeof overrideText === 'string' ? overrideText.trim() : inputField.value.trim();
         if (!text) return;
 
-        inputField.value = '';
+        if (typeof overrideText !== 'string') {
+            inputField.value = '';
+            addMessage(text, false);
+        }
         quickOptions.innerHTML = '';
-        addMessage(text, false);
         const typingId = showTyping();
 
         // Check if we are waiting for a text input in Onboarding (Otro Giro)
-        if (window.onboardingWaitingForText === 'giro') {
+        if (!isClientMode && window.onboardingWaitingForText === 'giro') {
             onboardingProfile.giro = text;
             window.onboardingWaitingForText = null;
             setTimeout(() => {
@@ -113,7 +117,8 @@ export function initChatbot() {
         }
 
         try {
-            const response = await fetch('/api/chat', {
+            const endpoint = isClientMode ? '/api/cliente/chat' : '/api/chat';
+            const response = await fetch(endpoint, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ message: text })
@@ -123,8 +128,12 @@ export function initChatbot() {
             removeTyping(typingId);
 
             if (data.reply) {
-                let formattedReply = data.reply.replace(/\*\*(.*?)\*\*/g, '<b>$1</b>');
-                formattedReply = formattedReply.replace(/\n/g, '<br>');
+                let formattedReply = String(data.reply)
+                    .replace(/&/g, '&amp;')
+                    .replace(/</g, '&lt;')
+                    .replace(/>/g, '&gt;')
+                    .replace(/\*\*(.*?)\*\*/g, '<b>$1</b>')
+                    .replace(/\n/g, '<br>');
                 addMessage(formattedReply, true);
             } else if (data.error) {
                 addMessage(`❌ Error: ${data.error}`, true);
@@ -135,13 +144,25 @@ export function initChatbot() {
         }
     }
 
-    sendBtn.addEventListener('click', handleSend);
+    sendBtn.addEventListener('click', () => handleSend());
     inputField.addEventListener('keypress', (e) => {
         if (e.key === 'Enter') handleSend();
     });
 
     // --- Menú Principal --- //
     function sendWelcomeMessage() {
+        if (isClientMode) {
+            addMessage("¡Hola! 👋 Soy <b>SV Assistant</b>, del equipo de SV Contabilidades.");
+            setTimeout(() => {
+                addMessage("Puedo revisar los registros actuales de tu portal (documentos, DTE, F29, liquidaciones y solicitudes). ¿Qué deseas consultar?");
+                setQuickOptions([
+                    { label: '¿Qué registros tengo en mi portal?', action: () => handleSend('¿Qué registros tengo actualmente en mi portal?') },
+                    { label: '¿Tengo solicitudes pendientes?', action: () => handleSend('¿Tengo solicitudes abiertas o pendientes?') },
+                    { label: 'Resumen de mis impuestos y banco', action: () => handleSend('Dame un resumen de mi F29, DTE y movimientos bancarios') }
+                ]);
+            }, 700);
+            return;
+        }
         addMessage("¡Hola! 👋 Soy <b>SV Assistant</b>, el asistente inteligente de SV Contabilidades.");
         setTimeout(() => {
             addMessage("Estoy aquí para ayudarte. ¿Qué necesitas hoy?");

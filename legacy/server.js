@@ -856,12 +856,13 @@ function isAllowedClientApiRequest(req) {
         '/api/mobile/devices/register',
         '/api/mobile/devices/unregister',
         '/api/documentos/upload',
-        '/api/mis-documentos'
+        '/api/mis-documentos',
+        '/api/cliente/chat'
     ].includes(apiPath)) {
         return true;
     }
 
-    if (apiPath.startsWith('/api/documentos/ver/') || apiPath.startsWith('/api/cliente/notificaciones/')) {
+    if (apiPath.startsWith('/api/documentos/ver/') || apiPath.startsWith('/api/cliente/notificaciones/') || apiPath.startsWith('/api/cliente/liquidaciones/')) {
         return true;
     }
 
@@ -1448,27 +1449,19 @@ function getFriendlyGeminiError(error) {
     return text;
 }
 
-// Configurar el modelo con instrucciones de sistema (Personalidad del Asistente)
-const model = genAI.getGenerativeModel({ 
+// Configurar el modelo con instrucciones de sistema (Personalidad del Asistente Público)
+const model = genAI.getGenerativeModel({
     model: "gemini-2.5-flash",
-    systemInstruction: `Eres SV Assistant, el asistente inteligente y amigable de la firma 'SV Contabilidades' (una firma contable moderna en Chile dirigida por Sebastián).
-El ao actual es 2026.
-Tu objetivo es ayudar a los usuarios que visitan la página web.
-Debes responder de manera profesional, cercana, concisa y usando espaol de Chile.
+    systemInstruction: `Eres SV Assistant, el asistente inteligente y amigable de 'SV Contabilidades', una firma contable y tributaria moderna en Chile.
+El año actual es 2027.
+Tu objetivo es ayudar a los usuarios que visitan la página web pública.
+Debes responder de manera profesional, cercana, concisa y usando español de Chile.
 
 Directrices:
-1. Si te preguntan por servicios, explica brevemente que ofrecen Gestión Contable, Operación Renta y Asesorías.
-2. Si un cliente quiere contratar o cotizar, pídele amablemente su correo y su RUT.
-3. INSTRUCCIÓN CRÍTICA (SEGUNDO AL MANDO): Si te piden "anotar", "registrar", "comprar" o "guardar" algo para el inventario o gastos (ej: "compré 5 teclados a 20000"), extrae los datos y OBLIGATORIAMENTE incluye AL FINAL de tu respuesta un bloque de código JSON con esta estructura exacta:
-\`\`\`json
-{
-  "producto": "nombre",
-  "cantidad": 5,
-  "precio_unitario": 20000,
-  "total": 100000
-}
-\`\`\`
-En tu respuesta de texto (fuera del JSON), dile al usuario que el registro fue un éxito y que Sebastián ya lo tiene en su sistema.`
+1. Habla siempre en nombre de "el equipo de SV Contabilidades". Nunca menciones nombres personales de ejecutivos o fundadores.
+2. Si te preguntan por servicios, explica brevemente que el equipo de SV Contabilidades ofrece Gestión Contable, Remuneraciones, F29, Operación Renta (Pro Pyme General 14 D N°3, Pro Pyme Transparente 14 D N°8, Régimen General 14 A y Segunda Categoría) y Asesoría Tributaria.
+3. Si un visitante quiere contratar o cotizar, pídele amablemente su correo y su RUT para que el equipo de SV Contabilidades lo contacte.
+4. No inventes cifras ni confirmes trámites ya ingresados al SII.`
 });
 
 // Endpoint de Chat público endurecido: rate limit por IP, longitud acotada, sin historial global compartido ni webhook automático
@@ -1500,6 +1493,154 @@ app.post('/api/chat', chatRateLimiter.middleware, async (req, res) => {
         console.error('Error en /api/chat:', errorSanitizer.sanitizeForLog(error));
         const friendlyMessage = getFriendlyGeminiError(error);
         res.status(500).json({ success: false, error: friendlyMessage });
+    }
+});
+
+// Endpoint de Chat autenticado del Portal Cliente: inyecta contexto real y aislado por req.clientId
+app.post('/api/cliente/chat', chatRateLimiter.middleware, async (req, res) => {
+    try {
+        if (!req.clientId || !req.clientData) {
+            return res.status(403).json({ success: false, error: 'Sesión de cliente no autorizada.' });
+        }
+        const validation = httpSecurity.validateChatMessage(req.body);
+        if (!validation.valid) {
+            return res.status(validation.status).json({ success: false, error: validation.error });
+        }
+        const userMessage = validation.message;
+
+        const clientPath = `clientes/${req.clientId}`;
+        const [facturasSnap, impuestosSnap, movimientosSnap, liquidacionesSnap, solicitudesSnap, documentosSnap, notificacionesSnap] = db
+            ? await Promise.all([
+                db.collection(`${clientPath}/facturas`).limit(100).get().catch(() => ({ docs: [] })),
+                db.collection(`${clientPath}/impuestos`).limit(24).get().catch(() => ({ docs: [] })),
+                db.collection(`${clientPath}/movimientos`).limit(100).get().catch(() => ({ docs: [] })),
+                db.collection(`${clientPath}/liquidaciones`).limit(50).get().catch(() => ({ docs: [] })),
+                db.collection(`${clientPath}/solicitudes`).limit(50).get().catch(() => ({ docs: [] })),
+                db.collection(`${clientPath}/documentos`).limit(100).get().catch(() => ({ docs: [] })),
+                db.collection(`${clientPath}/notificaciones`).limit(30).get().catch(() => ({ docs: [] }))
+            ])
+            : Array.from({ length: 7 }, () => ({ docs: [] }));
+
+        const facturas = facturasSnap.docs.map(d => d.data() || {});
+        const ventasCount = facturas.filter(f => String(f.TIPO || f.tipo || '').toUpperCase().includes('VENTA')).length;
+        const comprasCount = facturas.filter(f => String(f.TIPO || f.tipo || '').toUpperCase().includes('COMPRA')).length;
+
+        const impuestos = impuestosSnap.docs.map(d => ({ periodo: d.id, ...(d.data() || {}) }))
+            .sort((a, b) => String(b.periodo).localeCompare(String(a.periodo)));
+        const ultimoF29 = impuestos[0] || null;
+
+        const movimientos = movimientosSnap.docs.map(d => d.data() || {});
+        const movConciliados = movimientos.filter(m => m.conciliado).length;
+        const movPendientes = movimientos.length - movConciliados;
+
+        const excludedStates = new Set(['anulado', 'anulada', 'borrador', 'rechazado', 'rechazada']);
+        const liquidaciones = liquidacionesSnap.docs
+            .map(d => ({ id: d.id, ...(d.data() || {}) }))
+            .filter(l => !excludedStates.has(String(l.estado || '').trim().toLowerCase()));
+
+        const solicitudes = solicitudesSnap.docs.map(d => ({ id: d.id, ...(d.data() || {}) }));
+        const solicitudesAbiertas = solicitudes.filter(s => {
+            const st = String(s.estado || '').toLowerCase();
+            return !['cerrada', 'cerrado', 'resuelta', 'resuelto', 'completada', 'completado'].includes(st);
+        });
+
+        const documentos = documentosSnap.docs.map(d => ({ id: d.id, ...(d.data() || {}) }));
+        const notificaciones = notificacionesSnap.docs.map(d => d.data() || {});
+        const notifNoLeidas = notificaciones.filter(n => !n.leida).length;
+
+        const clientProfile = {
+            razonSocial: req.clientData.razonSocial || 'Tu empresa',
+            rut: req.clientData.rut || req.clientId,
+            regimen: req.clientData.regimenTributario || req.clientData.REGIMEN_TRIBUTARIO || (req.clientData.perfilTributario && req.clientData.perfilTributario.regimenInferido) || 'No configurado',
+            afectoIVA: req.clientData.afectoIVA ?? req.clientData.AFECTO_IVA ?? 'No informado',
+            tasaPPM: req.clientData.tasaPPM ?? req.clientData.TASA_PPM ?? 'No informado',
+            estadoCuenta: req.clientData.estadoOperativo || req.clientData.estado || 'activo'
+        };
+
+        const portalSnapshot = {
+            perfil: clientProfile,
+            resumenRegistros: {
+                dteTotales: facturas.length,
+                ventasRegistradas: ventasCount,
+                comprasRegistradas: comprasCount,
+                f29Registrados: impuestos.length,
+                ultimoF29: ultimoF29 ? {
+                    periodo: ultimoF29.periodo,
+                    totalPagarF29: Number(ultimoF29.totalPagarF29) || 0,
+                    ivaAPagar: Number(ultimoF29.ivaAPagar) || 0,
+                    ppm: Number(ultimoF29.ppm) || 0,
+                    estado: ultimoF29.estado || 'registrado'
+                } : null,
+                movimientosBancarios: movimientos.length,
+                movimientosConciliados: movConciliados,
+                movimientosPorRevisar: movPendientes,
+                liquidacionesGeneradas: liquidaciones.length,
+                ultimasLiquidaciones: liquidaciones.slice(0, 5).map(l => ({
+                    trabajador: l.trabajadorNombre || l.NOMBRE_TRABAJADOR || l.trabajadorId || 'Trabajador',
+                    periodo: l.periodo || l.MES_AO || '-',
+                    liquido: Number((l.liquidacion && l.liquidacion.liquido_pago) || l.LIQUIDO_A_PAGAR || 0)
+                })),
+                solicitudesTotales: solicitudes.length,
+                solicitudesAbiertas: solicitudesAbiertas.length,
+                detalleSolicitudesAbiertas: solicitudesAbiertas.slice(0, 5).map(s => ({
+                    asunto: s.asunto || s.titulo || s.categoria || 'Solicitud',
+                    estado: s.estado || 'abierta',
+                    categoria: s.categoria || 'general'
+                })),
+                documentosTotales: documentos.length,
+                notificacionesSinLeer: notifNoLeidas
+            }
+        };
+
+        const buildFallbackReply = () => {
+            const r = portalSnapshot.resumenRegistros;
+            const lines = [
+                `Hola, revisé los registros actuales de **${clientProfile.razonSocial}** (RUT ${clientProfile.rut}):`,
+                `- **Documentos tributarios (DTE):** ${r.dteTotales} en total (${r.ventasRegistradas} ventas y ${r.comprasRegistradas} compras).`,
+                `- **Impuestos F29:** ${r.f29Registrados} declaración(es) registrada(s)${r.ultimoF29 ? ` (último período: ${r.ultimoF29.periodo})` : ''}.`,
+                `- **Tesorería / Banco:** ${r.movimientosBancarios} movimientos (${r.movimientosConciliados} conciliados, ${r.movimientosPorRevisar} por revisar).`,
+                `- **Remuneraciones:** ${r.liquidacionesGeneradas} liquidación(es) disponible(s).`,
+                `- **Solicitudes:** ${r.solicitudesTotales} en total (${r.solicitudesAbiertas} abierta(s)).`,
+                `- **Documentos subidos:** ${r.documentosTotales} archivo(s) · **Notificaciones sin leer:** ${r.notificacionesSinLeer}.`,
+                `Si necesitas revisar o corregir algún registro, puedes enviar una solicitud desde el menú **Solicitudes** para que **el equipo de SV Contabilidades** lo atienda.`
+            ];
+            return lines.join('\n');
+        };
+
+        if (!process.env.GEMINI_API_KEY || process.env.GEMINI_API_KEY === 'ACA_VA_TU_API_KEY_DE_GEMINI') {
+            return res.json({ reply: buildFallbackReply(), contextUsed: true });
+        }
+
+        const clientModel = genAI.getGenerativeModel({
+            model: "gemini-2.5-flash",
+            systemInstruction: `Eres SV Assistant, el asistente inteligente del Portal Cliente de SV Contabilidades en Chile (año 2027).
+Estás atendiendo a un cliente YA AUTENTICADO dentro de su portal privado.
+
+REGLAS ESTRICTAS:
+1. NUNCA pidas su correo electrónico, RUT ni datos de contacto para identificarlo: ya conoces su perfil y sus registros reales del portal (abajo).
+2. Habla siempre en nombre de "el equipo de SV Contabilidades". NUNCA menciones nombres personales (jamás digas "Sebastián").
+3. Responde de forma clara, concisa y cercana en español de Chile, basándote ÚNICAMENTE en los datos reales del cliente entregados en el bloque JSON.
+4. Si pregunta qué registros tiene, si tiene solicitudes, liquidaciones, documentos, F29 o movimientos pendientes, responde con las cifras y detalles exactos del JSON.
+5. Si requiere una acción contable o corrección ante el SII, indícale que puede crear una solicitud en la sección **Solicitudes** para que el equipo de SV Contabilidades lo gestione.
+6. No inventes montos ni confirmes presentaciones ante el SII que no figuren en los datos.
+
+DATOS REALES DEL PORTAL DEL CLIENTE:
+${JSON.stringify(portalSnapshot, null, 2)}`
+        });
+
+        try {
+            const chat = clientModel.startChat({ history: [] });
+            const result = await chat.sendMessage(userMessage);
+            let responseText = String(result.response.text() || '').replace(/```json\s*[\s\S]*?\s*```/gi, '').trim();
+            if (!responseText) responseText = buildFallbackReply();
+            return res.json({ reply: responseText, contextUsed: true });
+        } catch (geminiErr) {
+            console.error('Fallback en /api/cliente/chat por error de Gemini:', errorSanitizer.sanitizeForLog(geminiErr));
+            return res.json({ reply: buildFallbackReply(), contextUsed: true });
+        }
+    } catch (error) {
+        console.error('Error en /api/cliente/chat:', errorSanitizer.sanitizeForLog(error));
+        return res.status(500).json({ success: false, error: 'No se pudo procesar tu consulta en este momento.' });
     }
 });
 
@@ -2816,15 +2957,172 @@ app.post('/api/remuneraciones/lista-liquidaciones', async (req, res) => {
                 const estadoNorm = String(raw.estado || '').trim().toLowerCase();
                 if (excludedClientStates.has(estadoNorm)) return;
                 const { pdfBase64, ...safeMeta } = raw;
-                data.push({ id: doc.id, ...safeMeta });
+                data.push({ id: doc.id, ...safeMeta, pdfDisponible: true });
             } else {
-                data.push({ id: doc.id, ...raw });
+                data.push({ id: doc.id, ...raw, pdfDisponible: true });
             }
         });
         res.json({ success: true, data });
     } catch (e) {
         console.error('Error obteniendo liquidaciones:', errorSanitizer.sanitizeForLog(e));
         res.status(500).json({ error: 'No se pudieron obtener las liquidaciones.' });
+    }
+});
+
+// GET /api/cliente/liquidaciones/:liquidacionId/pdf — entrega o genera al vuelo la liquidación de sueldo en PDF del cliente autenticado
+app.get('/api/cliente/liquidaciones/:liquidacionId/pdf', async (req, res) => {
+    try {
+        if (!db) return res.status(503).json({ success: false, error: 'Firestore no está disponible.' });
+        if (!req.clientId || !req.clientData) {
+            return res.status(403).json({ success: false, error: 'No autorizado.' });
+        }
+        const liquidacionId = String(req.params.liquidacionId || '').trim();
+        if (!liquidacionId || liquidacionId.includes('/')) {
+            return res.status(400).json({ success: false, error: 'Identificador de liquidación inválido.' });
+        }
+
+        const docSnap = await db.collection(`clientes/${req.clientId}/liquidaciones`).doc(liquidacionId).get();
+        if (!docSnap.exists) {
+            return res.status(404).json({ success: false, error: 'Liquidación no encontrada.' });
+        }
+
+        const raw = docSnap.data() || {};
+        const excludedClientStates = new Set(['anulado', 'anulada', 'borrador', 'rechazado', 'rechazada']);
+        if (!req.isAdmin && excludedClientStates.has(String(raw.estado || '').trim().toLowerCase())) {
+            return res.status(404).json({ success: false, error: 'Liquidación no disponible.' });
+        }
+
+        const periodo = String(raw.periodo || raw.MES_AO || 'periodo').replace(/[^0-9A-Za-z_-]/g, '');
+        const safeWorker = String(raw.trabajadorId || raw.trabajadorNombre || 'trabajador').replace(/[^0-9A-Za-z_-]/g, '_').slice(0, 40);
+        const filename = `liquidacion_${periodo}_${safeWorker}.pdf`;
+        const disposition = String(req.query.download || '') === '1' ? 'attachment' : 'inline';
+
+        if (raw.pdfBase64 && typeof raw.pdfBase64 === 'string') {
+            const cleanBase64 = raw.pdfBase64.replace(/^data:application\/pdf;base64,/, '');
+            const pdfBuffer = Buffer.from(cleanBase64, 'base64');
+            res.setHeader('Content-Type', 'application/pdf');
+            res.setHeader('Content-Disposition', `${disposition}; filename="${filename}"`);
+            return res.send(pdfBuffer);
+        }
+
+        const liq = raw.liquidacion || raw;
+        const fmt = monto => `$${Math.round(Number(monto) || 0).toLocaleString('es-CL')}`;
+        const sueldoBase = Number(liq.sueldo_base ?? liq.sueldoBase ?? raw.sueldoBase ?? 0);
+        const gratificacion = Number(liq.gratificacion ?? 0);
+        const horasExtras = Number(liq.horas_extras ?? liq.horasExtras ?? 0);
+        const bonosImponibles = Number(liq.bonos_imponibles ?? liq.bonos ?? 0);
+        const totalImponible = Number(liq.total_imponible ?? liq.imponible ?? (sueldoBase + gratificacion + horasExtras + bonosImponibles));
+        const colacion = Number(liq.colacion ?? 0);
+        const movilizacion = Number(liq.movilizacion ?? 0);
+        const totalNoImponible = Number(liq.total_no_imponible ?? (colacion + movilizacion));
+        const totalHaberes = Number(liq.total_haberes ?? (totalImponible + totalNoImponible));
+
+        const afpMonto = Number(liq.descuento_afp ?? liq.afp_monto ?? liq.afp ?? 0);
+        const saludMonto = Number(liq.descuento_salud ?? liq.salud_monto ?? liq.salud ?? 0);
+        const afcMonto = Number(liq.descuento_afc ?? liq.cesantia ?? liq.afc ?? 0);
+        const impuestoUnico = Number(liq.impuesto_unico ?? liq.impuestoUnico ?? 0);
+        const otrosDescuentos = Number(liq.otros_descuentos ?? liq.anticipos ?? 0);
+        const totalDescuentos = Number(liq.total_descuentos ?? (afpMonto + saludMonto + afcMonto + impuestoUnico + otrosDescuentos));
+        const liquidoPago = Number(liq.liquido_pago ?? raw.LIQUIDO_A_PAGAR ?? Math.max(0, totalHaberes - totalDescuentos));
+
+        const pdfDoc = new PDFDocument({
+            size: 'A4',
+            margin: 44,
+            info: { Title: `Liquidación de Remuneraciones ${periodo}`, Author: 'SV Contabilidades' }
+        });
+        const pdfBuffer = await new Promise((resolve, reject) => {
+            const chunks = [];
+            pdfDoc.on('data', c => chunks.push(c));
+            pdfDoc.on('error', reject);
+            pdfDoc.on('end', () => resolve(Buffer.concat(chunks)));
+
+            pdfDoc.rect(0, 0, pdfDoc.page.width, 72).fill('#4c1d95');
+            pdfDoc.fillColor('#ffffff').font('Helvetica-Bold').fontSize(17)
+                .text('LIQUIDACIÓN DE REMUNERACIONES', 44, 20);
+            pdfDoc.font('Helvetica').fontSize(10).fillColor('#e9d5ff')
+                .text(`SV Contabilidades · Período ${raw.periodo || raw.MES_AO || '-'}`, 44, 44);
+
+            let y = 90;
+            pdfDoc.rect(44, y, pdfDoc.page.width - 88, 76).fillAndStroke('#f8fafc', '#cbd5e1');
+            pdfDoc.fillColor('#0f172a').font('Helvetica-Bold').fontSize(10)
+                .text('EMPLEADOR', 56, y + 10)
+                .text('TRABAJADOR', 310, y + 10);
+            pdfDoc.font('Helvetica').fontSize(9.5).fillColor('#334155')
+                .text(`Razón Social: ${req.clientData.razonSocial || 'Empresa'}`, 56, y + 26, { width: 240 })
+                .text(`RUT: ${req.clientData.rut || req.clientId}`, 56, y + 42)
+                .text(`Estado: ${raw.estado || 'Generada'}`, 56, y + 56)
+                .text(`Nombre: ${raw.trabajadorNombre || raw.NOMBRE_TRABAJADOR || '-'}`, 310, y + 26, { width: 230 })
+                .text(`RUT: ${raw.trabajadorRut || raw.trabajadorId || '-'}`, 310, y + 42)
+                .text(`Previsión: ${raw.afp || liq.afp_nombre || '-'} / ${raw.salud || liq.salud_nombre || 'FONASA'}`, 310, y + 56, { width: 230 });
+
+            y += 96;
+            const colWidth = (pdfDoc.page.width - 104) / 2;
+            const leftX = 44;
+            const rightX = 44 + colWidth + 16;
+
+            pdfDoc.rect(leftX, y, colWidth, 24).fill('#ede9fe');
+            pdfDoc.rect(rightX, y, colWidth, 24).fill('#fee2e2');
+            pdfDoc.fillColor('#4c1d95').font('Helvetica-Bold').fontSize(10).text('HABERES', leftX + 10, y + 7);
+            pdfDoc.fillColor('#991b1b').font('Helvetica-Bold').fontSize(10).text('DESCUENTOS LEGALES Y OTROS', rightX + 10, y + 7);
+
+            const haberesRows = [
+                ['Sueldo Base', fmt(sueldoBase)],
+                ['Gratificación Legal', fmt(gratificacion)],
+                ['Horas Extras', fmt(horasExtras)],
+                ['Bonos / Otros Imponibles', fmt(bonosImponibles)],
+                ['Total Imponible', fmt(totalImponible), true],
+                ['Colación', fmt(colacion)],
+                ['Movilización', fmt(movilizacion)],
+                ['Total Haberes', fmt(totalHaberes), true]
+            ];
+            const descRows = [
+                ['Cotización AFP', fmt(afpMonto)],
+                ['Cotización Salud (7% / Plan)', fmt(saludMonto)],
+                ['Seguro de Cesantía (AFC)', fmt(afcMonto)],
+                ['Impuesto Único 2ª Cat.', fmt(impuestoUnico)],
+                ['Anticipos / Otros Descuentos', fmt(otrosDescuentos)],
+                ['Total Descuentos', fmt(totalDescuentos), true]
+            ];
+
+            const drawRows = (rows, startX, startY) => {
+                let rowY = startY;
+                rows.forEach(([label, val, bold]) => {
+                    pdfDoc.font(bold ? 'Helvetica-Bold' : 'Helvetica').fontSize(9.5).fillColor(bold ? '#0f172a' : '#334155');
+                    pdfDoc.text(label, startX + 8, rowY, { width: colWidth - 90 });
+                    pdfDoc.text(val, startX + colWidth - 82, rowY, { width: 74, align: 'right' });
+                    rowY += 20;
+                });
+                return rowY;
+            };
+
+            const endLeftY = drawRows(haberesRows, leftX, y + 32);
+            const endRightY = drawRows(descRows, rightX, y + 32);
+            const summaryY = Math.max(endLeftY, endRightY) + 18;
+
+            pdfDoc.rect(44, summaryY, pdfDoc.page.width - 88, 44).fillAndStroke('#f3e8ff', '#a855f7');
+            pdfDoc.fillColor('#4c1d95').font('Helvetica-Bold').fontSize(12)
+                .text('ALCANCE LÍQUIDO A PAGAR', 58, summaryY + 15);
+            pdfDoc.fillColor('#0f172a').font('Helvetica-Bold').fontSize(15)
+                .text(fmt(liquidoPago), 44, summaryY + 13, { width: pdfDoc.page.width - 102, align: 'right' });
+
+            const signY = summaryY + 86;
+            pdfDoc.moveTo(74, signY).lineTo(244, signY).strokeColor('#94a3b8').stroke();
+            pdfDoc.moveTo(340, signY).lineTo(510, signY).strokeColor('#94a3b8').stroke();
+            pdfDoc.fillColor('#475569').font('Helvetica').fontSize(9)
+                .text('Firma Empleador', 74, signY + 6, { width: 170, align: 'center' })
+                .text('Firma Trabajador (Recibí conforme)', 340, signY + 6, { width: 170, align: 'center' });
+
+            pdfDoc.fillColor('#64748b').font('Helvetica').fontSize(8)
+                .text(`Documento generado desde el Portal Cliente por el equipo de SV Contabilidades · ${new Date().toLocaleDateString('es-CL')}`, 44, pdfDoc.page.height - 52, { width: pdfDoc.page.width - 88, align: 'center' });
+            pdfDoc.end();
+        });
+
+        res.setHeader('Content-Type', 'application/pdf');
+        res.setHeader('Content-Disposition', `${disposition}; filename="${filename}"`);
+        res.send(pdfBuffer);
+    } catch (e) {
+        console.error('Error generando PDF de liquidación:', errorSanitizer.sanitizeForLog(e));
+        res.status(500).json({ success: false, error: 'No se pudo generar el PDF de la liquidación.' });
     }
 });
 
@@ -5340,10 +5638,23 @@ app.get('/api/cliente/reporte-pdf', async (req, res) => {
         }, 0);
         const formatoDinero = monto => `$${Math.round(Number(monto) || 0).toLocaleString('es-CL')}`;
 
+        const regimenLabel = req.clientData.regimenTributario || req.clientData.REGIMEN_TRIBUTARIO || (req.clientData.perfilTributario && req.clientData.perfilTributario.regimenInferido) || 'No configurado';
+        const tasaPpmRaw = req.clientData.tasaPPM ?? req.clientData.TASA_PPM;
+        const tasaPpmLabel = Number.isFinite(Number(tasaPpmRaw)) && tasaPpmRaw !== '' && tasaPpmRaw !== null
+            ? `${(Number(tasaPpmRaw) * 100).toLocaleString('es-CL')}%`
+            : 'No informado';
+        const afectoIvaRaw = req.clientData.afectoIVA ?? req.clientData.AFECTO_IVA;
+        const afectoIvaLabel = afectoIvaRaw === true || String(afectoIvaRaw).toLowerCase() === 'sí' || String(afectoIvaRaw).toLowerCase() === 'si'
+            ? 'Sí' : (afectoIvaRaw === false || String(afectoIvaRaw).toLowerCase() === 'no' ? 'No' : 'No informado');
+        const totalDebe = asientos.reduce((total, asiento) => total + (Number(asiento.totalDebe) || 0), 0);
+        const totalHaber = asientos.reduce((total, asiento) => total + (Number(asiento.totalHaber) || 0), 0);
+        const conciliadosCount = movimientos.filter(movimiento => movimiento.conciliado).length;
+        const fechaEmision = new Date().toLocaleDateString('es-CL');
+
         const document = new PDFDocument({
             size: 'A4',
-            margin: 48,
-            info: { Title: `Reporte contable ${periodo}`, Author: 'SV Contabilidades' }
+            margin: 44,
+            info: { Title: `Reporte Contable y Tributario ${periodo}`, Author: 'SV Contabilidades' }
         });
         const pdfBuffer = await new Promise((resolve, reject) => {
             const chunks = [];
@@ -5351,50 +5662,104 @@ app.get('/api/cliente/reporte-pdf', async (req, res) => {
             document.on('error', reject);
             document.on('end', () => resolve(Buffer.concat(chunks)));
 
-            document.font('Helvetica-Bold').fontSize(18).text('Resumen contable del período');
-            document.moveDown(0.4);
-            document.font('Helvetica').fontSize(10)
-                .text(`${req.clientData.razonSocial || 'Empresa'} · RUT ${req.clientData.rut || req.clientId}`)
-                .text(`Período: ${periodo}`)
-                .text('Reporte informativo generado desde los registros disponibles; no es una declaración al SII ni un estado financiero auditado.');
-            document.moveDown();
+            const pageW = document.page.width;
+            const contentW = pageW - 88;
 
-            const line = (label, value) => {
-                document.font('Helvetica').fontSize(10).text(label, { continued: true });
-                document.font('Helvetica-Bold').text(value, { align: 'right' });
+            // Banda superior corporativa
+            document.rect(0, 0, pageW, 74).fill('#4c1d95');
+            document.fillColor('#ffffff').font('Helvetica-Bold').fontSize(17)
+                .text('REPORTE CONTABLE Y TRIBUTARIO MENSUAL', 44, 18);
+            document.fillColor('#e9d5ff').font('Helvetica').fontSize(10)
+                .text(`SV Contabilidades · Período Tributario ${periodo} · Emitido el ${fechaEmision}`, 44, 43);
+
+            // Bloque de identificación del contribuyente
+            let y = 90;
+            document.rect(44, y, contentW, 64).fillAndStroke('#f8fafc', '#cbd5e1');
+            document.fillColor('#0f172a').font('Helvetica-Bold').fontSize(11)
+                .text(req.clientData.razonSocial || 'Empresa', 56, y + 10, { width: 320 });
+            document.fillColor('#475569').font('Helvetica').fontSize(9.5)
+                .text(`RUT: ${req.clientData.rut || req.clientId}`, 56, y + 28)
+                .text(`Régimen Tributario: ${regimenLabel}`, 56, y + 43, { width: 300 })
+                .text(`Tasa PPM: ${tasaPpmLabel}`, 370, y + 12)
+                .text(`Afecto IVA: ${afectoIvaLabel}`, 370, y + 28)
+                .text(`Estado F29: ${impuesto.estado || (impuestosDoc.exists ? 'Registrado' : 'Sin declaración')}`, 370, y + 43);
+
+            // 4 Tarjetas KPI ejecutivas
+            y += 78;
+            const cardGap = 10;
+            const cardW = (contentW - cardGap * 3) / 4;
+            const kpis = [
+                { label: 'VENTAS NETAS', value: formatoDinero(ventasNetas), accent: '#7c3aed' },
+                { label: 'COMPRAS NETAS', value: formatoDinero(comprasNetas), accent: '#0284c7' },
+                { label: 'TOTAL F29', value: formatoDinero(impuesto.totalPagarF29), accent: '#d97706' },
+                { label: 'FLUJO NETO BANCO', value: formatoDinero(entradas - salidas), accent: '#059669' }
+            ];
+            kpis.forEach((kpi, idx) => {
+                const cx = 44 + idx * (cardW + cardGap);
+                document.rect(cx, y, cardW, 50).fillAndStroke('#ffffff', '#e2e8f0');
+                document.rect(cx, y, cardW, 4).fill(kpi.accent);
+                document.fillColor('#64748b').font('Helvetica-Bold').fontSize(7.5)
+                    .text(kpi.label, cx + 8, y + 12, { width: cardW - 16 });
+                document.fillColor('#0f172a').font('Helvetica-Bold').fontSize(12)
+                    .text(kpi.value, cx + 8, y + 26, { width: cardW - 16 });
+            });
+
+            y += 66;
+            const drawSection = (title, rows) => {
+                document.rect(44, y, contentW, 22).fill('#ede9fe');
+                document.fillColor('#4c1d95').font('Helvetica-Bold').fontSize(10.5)
+                    .text(title, 54, y + 6);
+                y += 28;
+                rows.forEach(([label, value, highlight]) => {
+                    if (highlight) {
+                        document.rect(44, y - 3, contentW, 19).fill('#f8fafc');
+                    }
+                    document.fillColor(highlight ? '#0f172a' : '#334155')
+                        .font(highlight ? 'Helvetica-Bold' : 'Helvetica').fontSize(9.5)
+                        .text(label, 54, y, { width: contentW - 160 });
+                    document.fillColor('#0f172a').font('Helvetica-Bold').fontSize(9.5)
+                        .text(String(value), 44 + contentW - 150, y, { width: 140, align: 'right' });
+                    y += 18;
+                });
+                y += 10;
             };
-            document.font('Helvetica-Bold').fontSize(12).text('Documentos tributarios');
-            line('Ventas netas', formatoDinero(ventasNetas));
-            line('Compras netas', formatoDinero(comprasNetas));
-            line('IVA débito', formatoDinero(ivaDebito));
-            line('IVA crédito', formatoDinero(ivaCredito));
-            line('Cantidad de ventas / compras', `${ventas.length} / ${compras.length}`);
-            document.moveDown(0.7);
 
-            document.font('Helvetica-Bold').fontSize(12).text('F29 registrado');
-            line('IVA estimado a pagar', formatoDinero(impuesto.ivaAPagar));
-            line('PPM', formatoDinero(impuesto.ppm));
-            line('Total registrado', formatoDinero(impuesto.totalPagarF29));
-            document.moveDown(0.7);
+            drawSection('1. Registro de Compras y Ventas (RCV / DTE)', [
+                ['Ventas netas del período', formatoDinero(ventasNetas)],
+                ['Compras netas del período', formatoDinero(comprasNetas)],
+                ['IVA Débito Fiscal', formatoDinero(ivaDebito)],
+                ['IVA Crédito Fiscal', formatoDinero(ivaCredito)],
+                ['Cantidad de documentos (Ventas / Compras)', `${ventas.length} / ${compras.length}`, true]
+            ]);
 
-            document.font('Helvetica-Bold').fontSize(12).text('Flujo bancario registrado');
-            line('Abonos', formatoDinero(entradas));
-            line('Cargos', formatoDinero(salidas));
-            line('Variación neta (sin saldo inicial)', formatoDinero(entradas - salidas));
-            line('Movimientos conciliados', `${movimientos.filter(movimiento => movimiento.conciliado).length} / ${movimientos.length}`);
-            document.moveDown(0.7);
+            drawSection('2. Situación Tributaria Mensual (Formulario 29)', [
+                ['IVA determinado a pagar', formatoDinero(impuesto.ivaAPagar)],
+                ['PPM determinado', formatoDinero(impuesto.ppm)],
+                ['Remanente / Retenciones informadas', formatoDinero(impuesto.retenciones ?? impuesto.remanente ?? 0)],
+                ['Total F29 registrado', formatoDinero(impuesto.totalPagarF29), true]
+            ]);
 
-            document.font('Helvetica-Bold').fontSize(12).text('Remuneraciones y contabilidad');
-            line('Liquidaciones registradas', String(liquidaciones.length));
-            line('Líquido total informado', formatoDinero(totalLiquido));
-            line('Asientos contables del período', String(asientos.length));
-            const totalDebe = asientos.reduce((total, asiento) => total + (Number(asiento.totalDebe) || 0), 0);
-            const totalHaber = asientos.reduce((total, asiento) => total + (Number(asiento.totalHaber) || 0), 0);
-            line('Debe / Haber', `${formatoDinero(totalDebe)} / ${formatoDinero(totalHaber)}`);
+            drawSection('3. Tesorería y Conciliación Bancaria', [
+                ['Total Abonos / Ingresos bancarios', formatoDinero(entradas)],
+                ['Total Cargos / Egresos bancarios', formatoDinero(salidas)],
+                ['Variación neta del período (sin saldo inicial)', formatoDinero(entradas - salidas)],
+                ['Movimientos conciliados / totales', `${conciliadosCount} / ${movimientos.length}`, true]
+            ]);
 
-            document.moveDown();
-            document.font('Helvetica').fontSize(9).fillColor('#555555')
-                .text('Los datos reflejan únicamente documentos, conciliaciones y liquidaciones guardados en el sistema para el período indicado. Verifique su clasificación, saldos de apertura, parámetros tributarios y obligaciones antes de tomar decisiones.');
+            drawSection('4. Remuneraciones y Contabilidad (Libro Diario)', [
+                ['Liquidaciones de sueldo registradas', String(liquidaciones.length)],
+                ['Total líquido a pagar informado', formatoDinero(totalLiquido)],
+                ['Asientos contables contabilizados', String(asientos.length)],
+                ['Cuadratura Libro Diario (Debe / Haber)', `${formatoDinero(totalDebe)} / ${formatoDinero(totalHaber)}`, true]
+            ]);
+
+            document.fillColor('#64748b').font('Helvetica').fontSize(8.2)
+                .text(
+                    'Informe ejecutivo de respaldo emitido por el equipo de SV Contabilidades con base en los registros disponibles para el período indicado. No sustituye la declaración oficial ante el SII ni constituye un estado financiero auditado.',
+                    44,
+                    Math.min(y + 6, document.page.height - 62),
+                    { width: contentW, align: 'justify' }
+                );
             document.end();
         });
 

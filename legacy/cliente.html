@@ -519,10 +519,6 @@
                 <i class="far fa-bell menu-icon"></i>
                 <span class="menu-text">Notificaciones</span>
             </a>
-            <a class="menu-item nav-link" data-view="view-cuenta" data-title="Mi Cuenta, Plan y Pagos" title="Mi Cuenta">
-                <i class="fas fa-user-cog menu-icon"></i>
-                <span class="menu-text">Mi Cuenta</span>
-            </a>
 
             <div class="menu-title">CONTABILIDAD Y TRIBUTARIO</div>
             <a class="menu-item nav-link" data-view="view-ventas" data-title="Ventas y DTE Emitidos" title="Ventas y DTE">
@@ -591,7 +587,7 @@
                 <div id="client-connection-status" class="connection-status d-none d-md-flex">
                     Sesión de cliente
                 </div>
-                <div class="avatar" aria-label="Perfil de cliente"><i class="fas fa-user" aria-hidden="true"></i></div>
+                <button type="button" id="topbar-account-btn" class="avatar nav-link" data-view="view-cuenta" data-title="Mi Cuenta, Plan y Pagos" title="Mi Cuenta, Plan y Pagos" aria-label="Abrir Mi Cuenta, Plan y Pagos" style="border: none; cursor: pointer;"><i class="fas fa-user" aria-hidden="true"></i></button>
                 <button onclick="logout()" style="background: transparent; border: none; color: #ff6b6b; cursor: pointer; font-size: 18px; padding: 5px; transition: color 0.2s;" title="Cerrar sesión" onmouseover="this.style.color='#dc3545'" onmouseout="this.style.color='#ff6b6b'">
                     <i class="fas fa-sign-out-alt"></i>
                 </button>
@@ -652,13 +648,24 @@
                 </div>
 
                 <div class="module-card" id="card-perfil-tributario" style="margin-bottom: 20px; background: rgba(156,2,186,0.06); border-color: rgba(156,2,186,0.24);">
-                    <h3 style="margin: 0 0 10px 0; color: #d870f0; font-size: 15px; font-weight: 700;">Mi Perfil Tributario</h3>
-                    <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 20px;">
-                        <div style="flex: 1; font-size: 13px;">
+                    <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; padding-bottom: 12px; margin-bottom: 12px; border-bottom: 1px solid var(--color-glass-border);">
+                        <div>
+                            <div style="font-size: 11px; text-transform: uppercase; letter-spacing: 0.6px; color: #d870f0; font-weight: 700;">Perfil del Contribuyente</div>
+                            <div style="display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-top: 4px;">
+                                <strong id="dash-razon-social" style="font-size: 17px; color: #ffffff;">Cargando empresa...</strong>
+                                <span id="dash-rut" style="font-size: 12.5px; font-weight: 600; padding: 3px 10px; border-radius: 999px; background: rgba(156,2,186,0.16); color: #e9d5ff; border: 1px solid rgba(156,2,186,0.32);">RUT: -</span>
+                            </div>
+                        </div>
+                        <button type="button" class="btn-secondary" style="padding: 7px 14px; font-size: 12.5px;" onclick="document.getElementById('topbar-account-btn')?.click()">
+                            <i class="fas fa-user-cog" style="margin-right: 6px;"></i>Mi Cuenta
+                        </button>
+                    </div>
+                    <div style="display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 20px;">
+                        <div style="flex: 1; min-width: 220px; font-size: 13px;">
                             <p style="margin: 0 0 6px 0;"><span style="color: var(--color-text-muted);">Régimen:</span> <strong id="dash-regimen">Cargando...</strong></p>
                             <p style="margin: 0;"><span style="color: var(--color-text-muted);">Tasa PPM:</span> <strong id="dash-ppm">-</strong> <span style="color: var(--color-glass-border); margin: 0 6px;">|</span> <span style="color: var(--color-text-muted);">Afecto IVA:</span> <strong id="dash-iva">-</strong></p>
                         </div>
-                        <div style="flex: 2; font-size: 13px; border-left: 1px solid var(--color-glass-border); padding-left: 20px;">
+                        <div style="flex: 2; min-width: 240px; font-size: 13px; border-left: 1px solid var(--color-glass-border); padding-left: 20px;">
                             <span style="color: var(--color-text-muted); display: block; margin-bottom: 5px;">Calendario de Obligaciones:</span>
                             <ul id="dash-calendario" style="margin: 0; padding-left: 20px; color: #e2e8f0;">
                                 <li>Cargando calendario...</li>
@@ -857,16 +864,30 @@
             <div id="view-reportes" class="module-view" style="display: none;">
                 <div class="header-banner" style="background: rgba(156,2,186,0.08); border: 1px solid rgba(156,2,186,0.25); border-radius: 12px; padding: 20px; margin-bottom: 20px;">
                     <h2 style="margin: 0;">Reportes Contables</h2>
-                    <p style="margin: 6px 0 0; color: #bbb;">Resumen PDF de DTE, F29, movimientos bancarios, conciliaciones, remuneraciones y asientos del período.</p>
+                    <p style="margin: 6px 0 0; color: #bbb;">Descarga tu informe mensual ejecutivo en PDF con el resumen tributario, bancario, laboral y contable del período.</p>
                 </div>
-                <div class="module-card" style="display: flex; align-items: flex-end; gap: 12px; flex-wrap: wrap;">
-                    <div>
-                        <label for="reporte-contable-periodo" style="display: block; margin-bottom: 6px;">Período</label>
-                        <input id="reporte-contable-periodo" type="month" style="padding: 9px; border-radius: 6px;">
+                <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 20px; align-items: stretch;">
+                    <div class="module-card" style="margin-bottom: 0; display: flex; flex-direction: column; justify-content: space-between; gap: 16px;">
+                        <div>
+                            <h3 style="margin: 0 0 6px 0; font-size: 16px;">Generar Informe Mensual</h3>
+                            <p style="margin: 0 0 16px 0; font-size: 13px; color: var(--color-text-muted);">Selecciona el mes tributario que deseas descargar en formato PDF.</p>
+                            <label for="reporte-contable-periodo" style="display: block; margin-bottom: 6px; font-size: 13px; font-weight: 600;">Período Tributario</label>
+                            <input id="reporte-contable-periodo" type="month" style="width: 100%; padding: 10px 12px; border-radius: 8px; margin-bottom: 14px;">
+                            <button class="btn-primary" style="width: 100%;" onclick="downloadClientReportPdf()"><i class="fas fa-file-pdf" style="margin-right: 7px;"></i>Descargar reporte PDF</button>
+                        </div>
+                        <p id="reporte-contable-estado" role="status" style="color: var(--color-text-muted); margin: 0; font-size: 12.5px; line-height: 1.45;">El reporte es informativo y no sustituye declaraciones oficiales ante el SII.</p>
                     </div>
-                    <button class="btn-primary" onclick="downloadClientReportPdf()">Descargar reporte PDF</button>
+                    <div class="module-card" style="margin-bottom: 0;">
+                        <h3 style="margin: 0 0 10px 0; font-size: 16px; color: #d870f0;"><i class="fas fa-list-check" style="margin-right: 7px;"></i>Estructura del Reporte PDF</h3>
+                        <ul style="margin: 0; padding-left: 18px; font-size: 13px; line-height: 1.75; color: var(--color-text-muted);">
+                            <li><strong style="color: inherit;">Identificación y KPIs:</strong> Razón social, RUT, régimen, tasa PPM y 4 indicadores clave del mes.</li>
+                            <li><strong style="color: inherit;">1. Registro de Compras y Ventas (RCV):</strong> Ventas y compras netas, IVA débito/crédito y conteo de DTE.</li>
+                            <li><strong style="color: inherit;">2. Situación F29:</strong> IVA determinado, PPM, retenciones y total registrado.</li>
+                            <li><strong style="color: inherit;">3. Tesorería y Conciliación:</strong> Abonos, cargos, variación neta y avance de conciliación bancaria.</li>
+                            <li><strong style="color: inherit;">4. Remuneraciones y Contabilidad:</strong> Liquidaciones emitidas, líquido total y cuadratura Debe / Haber.</li>
+                        </ul>
+                    </div>
                 </div>
-                <p id="reporte-contable-estado" role="status" style="color:#aaa; margin-top:15px;">El reporte es informativo y no presenta declaraciones al SII.</p>
             </div>
 
             <!-- VISTA: MI CUENTA (PLAN INTELIGENTE, PAGOS Y CONFIGURACIÓN DE PERFIL) -->
@@ -1390,21 +1411,26 @@
                 </div>
 
                 <div class="module-card">
-                    <h3 style="margin-top: 0;">Historial de Documentos</h3>
+                    <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 14px;">
+                        <h3 style="margin: 0;">Historial de Documentos</h3>
+                        <input type="search" id="client-docs-search" placeholder="Buscar por nombre o glosa..." style="padding: 8px 12px; border-radius: 8px; min-width: 220px; font-size: 13px;" oninput="filterClientDocuments()">
+                    </div>
+                    <div id="client-docs-category-tabs" style="display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px;"></div>
                     <div class="table-container">
-                        <table style="width: 100%; min-width: 720px;">
+                        <table style="width: 100%; min-width: 760px;">
                             <thead>
                                 <tr>
                                     <th>Documento</th>
+                                    <th>Categoría</th>
                                     <th>Subido por</th>
                                     <th>Fecha</th>
                                     <th>Estado</th>
                                     <th>Observación</th>
-                                    <th style="text-align: right;">Acción</th>
+                                    <th style="text-align: right;">Acciones</th>
                                 </tr>
                             </thead>
                             <tbody id="mis-documentos-body">
-                                <tr><td colspan="6" style="text-align:center; padding: 20px; color: var(--color-text-muted);">Cargando tus documentos...</td></tr>
+                                <tr><td colspan="7" style="text-align:center; padding: 20px; color: var(--color-text-muted);">Cargando tus documentos...</td></tr>
                             </tbody>
                         </table>
                     </div>
@@ -1670,7 +1696,7 @@
     <script src="./js/errorSanitizer.js"></script>
     <script src="./js/tenantContext.js"></script>
     <script src="./js/clientDirectory.js"></script>
-    <script type="module" src="./js/cliente.js?v=20270101e"></script>
+    <script type="module" src="./js/cliente.js?v=20270101f"></script>
     
     <!-- Cargar módulos JS -->
     <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-app-compat.js"></script>

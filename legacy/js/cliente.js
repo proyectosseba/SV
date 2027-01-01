@@ -132,8 +132,8 @@ if (typeof window !== 'undefined' && window.SVErrorSanitizer) {
 }
 
 document.addEventListener('DOMContentLoaded', () => {
-    // Inicializar Chatbot
-    initChatbot();
+    // Inicializar Chatbot en modo Portal Cliente
+    initChatbot({ mode: 'client' });
 
     // Navegación SPA (Intercambio de Módulos)
     const navLinks = document.querySelectorAll('.nav-link');
@@ -1307,6 +1307,15 @@ document.addEventListener('DOMContentLoaded', () => {
                     motivoBaja: client.motivoBaja || ''
                 });
             }
+            const razonSocial = client.razonSocial || client.RAZON_SOCIAL || 'Mi Empresa';
+            const rutClienteDisplay = client.rut || client.RUT || getLoggedRut() || '-';
+            setText('dash-razon-social', razonSocial);
+            setText('dash-rut', `RUT: ${rutClienteDisplay}`);
+            const topbarAccountBtn = document.getElementById('topbar-account-btn');
+            if (topbarAccountBtn) {
+                topbarAccountBtn.title = `${razonSocial} · RUT ${rutClienteDisplay} (Mi Cuenta)`;
+            }
+
             const taxProfile = client.perfilTributario || {};
             const registeredRegime = client.regimenTributario || client.REGIMEN_TRIBUTARIO;
             const onboardingRegime = taxProfile.regimenInferido;
@@ -2021,19 +2030,43 @@ async function loadLiquidaciones() {
                 statusCell.appendChild(status);
 
                 const actionCell = document.createElement('td');
-                if (row.urlPDF || row.pdfBase64) {
-                    const button = document.createElement('button');
-                    button.className = 'btn-primary';
-                    button.style.cssText = 'padding: 5px 10px; font-size: 12px; background: transparent; border: 1px solid #02ba9c; color: #02ba9c;';
-                    button.innerHTML = '<i class="fas fa-download"></i> Descargar';
-                    button.addEventListener('click', () => {
-                        if (row.urlPDF) {
+                const pdfFilename = `liquidacion_${row.periodo || row.MES_AO || 'periodo'}_${row.trabajadorId || 'trabajador'}.pdf`;
+                if (row.id || row.urlPDF || row.pdfBase64) {
+                    const btnGroup = document.createElement('div');
+                    btnGroup.style.cssText = 'display: inline-flex; gap: 6px; flex-wrap: wrap;';
+
+                    const btnVer = document.createElement('button');
+                    btnVer.type = 'button';
+                    btnVer.className = 'btn-primary';
+                    btnVer.style.cssText = 'padding: 5px 10px; font-size: 12px;';
+                    btnVer.innerHTML = '<i class="fas fa-eye"></i> Ver';
+                    btnVer.addEventListener('click', () => {
+                        if (row.id) {
+                            window.openClientPayslipPdf(row.id, false, pdfFilename);
+                        } else if (row.urlPDF) {
                             window.descargarPDF(row.urlPDF);
                         } else {
-                            downloadPayrollPdfBase64(row.pdfBase64, `liquidacion_${row.periodo || 'periodo'}_${row.trabajadorId || 'trabajador'}.pdf`);
+                            downloadPayrollPdfBase64(row.pdfBase64, pdfFilename);
                         }
                     });
-                    actionCell.appendChild(button);
+
+                    const btnDesc = document.createElement('button');
+                    btnDesc.type = 'button';
+                    btnDesc.className = 'btn-secondary';
+                    btnDesc.style.cssText = 'padding: 5px 10px; font-size: 12px; border: 1px solid #02ba9c; color: #02ba9c;';
+                    btnDesc.innerHTML = '<i class="fas fa-download"></i> PDF';
+                    btnDesc.addEventListener('click', () => {
+                        if (row.id) {
+                            window.openClientPayslipPdf(row.id, true, pdfFilename);
+                        } else if (row.urlPDF) {
+                            window.descargarPDF(row.urlPDF);
+                        } else {
+                            downloadPayrollPdfBase64(row.pdfBase64, pdfFilename);
+                        }
+                    });
+
+                    btnGroup.append(btnVer, btnDesc);
+                    actionCell.appendChild(btnGroup);
                 } else {
                     actionCell.textContent = 'PDF no disponible';
                 }
@@ -2050,6 +2083,42 @@ async function loadLiquidaciones() {
     }
 }
 
+
+window.openClientPayslipPdf = async function(liquidacionId, download = false, filename = 'liquidacion.pdf') {
+    if (!liquidacionId) {
+        alert('Liquidación inválida.');
+        return;
+    }
+    try {
+        const token = await getClientAuthToken();
+        const url = `/api/cliente/liquidaciones/${encodeURIComponent(liquidacionId)}/pdf${download ? '?download=1' : ''}`;
+        const response = await fetch(url, {
+            method: 'GET',
+            headers: { 'Authorization': `Bearer ${token}` }
+        });
+        if (!response.ok) {
+            const errData = await response.json().catch(() => ({}));
+            alert(safeClientError(errData.error, 'No se pudo obtener el PDF de la liquidación.', response.status));
+            return;
+        }
+        const blob = await response.blob();
+        const blobUrl = URL.createObjectURL(blob);
+        if (download) {
+            const a = document.createElement('a');
+            a.href = blobUrl;
+            a.download = filename;
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            setTimeout(() => URL.revokeObjectURL(blobUrl), 5000);
+        } else {
+            window.open(blobUrl, '_blank');
+        }
+    } catch (e) {
+        console.error('Error al abrir PDF de liquidación:', e);
+        alert('Error de conexión al intentar abrir la liquidación.');
+    }
+};
 
 window.descargarPDF = async function(filePath) {
     if (!filePath || filePath === 'undefined') {
@@ -2690,6 +2759,181 @@ window.uploadClientDocument = async function() {
     }
 };
 
+const CLIENT_DOC_CATEGORIES = {
+    todos: 'Todos',
+    ventas: 'Ventas',
+    compras: 'Compras',
+    f29: 'F29 / Impuestos',
+    remuneraciones: 'Remuneraciones',
+    carpeta_tributaria: 'Carpeta Tributaria',
+    cartolas: 'Cartolas Bancarias',
+    contratos: 'Contratos',
+    honorarios: 'Honorarios',
+    comprobantes: 'Comprobantes',
+    documentos: 'Generales'
+};
+
+let clientDocsCache = [];
+let activeClientDocCategory = 'todos';
+
+function resolveClientDocCategory(doc) {
+    const raw = String(doc.categoria || doc.clasificacion || '').toLowerCase().trim();
+    if (raw.includes('venta')) return 'ventas';
+    if (raw.includes('compra')) return 'compras';
+    if (raw.includes('f29') || raw.includes('impuesto')) return 'f29';
+    if (raw.includes('remuner') || raw.includes('liquidac')) return 'remuneraciones';
+    if (raw.includes('carpeta') || raw.includes('rut') || raw.includes('estatuto')) return 'carpeta_tributaria';
+    if (raw.includes('cartola') || raw.includes('banco')) return 'cartolas';
+    if (raw.includes('contrat')) return 'contratos';
+    if (raw.includes('honorario') || raw.includes('bhe')) return 'honorarios';
+    if (raw.includes('comprobante') || raw.includes('pago')) return 'comprobantes';
+    return 'documentos';
+}
+
+function formatClientDocObservation(obs) {
+    const text = String(obs || '').trim();
+    if (!text) return 'Sin observaciones';
+    return text
+        .replace(/en el asiento\s+dte-[a-f0-9-]+/gi, 'en el Libro Diario')
+        .replace(/dte-[a-f0-9]{12,}/gi, 'asiento contable');
+}
+
+function renderClientDocCategoryTabs() {
+    const tabsEl = document.getElementById('client-docs-category-tabs');
+    if (!tabsEl) return;
+    const counts = { todos: clientDocsCache.length };
+    clientDocsCache.forEach(doc => {
+        const cat = resolveClientDocCategory(doc);
+        counts[cat] = (counts[cat] || 0) + 1;
+    });
+    tabsEl.replaceChildren();
+    Object.entries(CLIENT_DOC_CATEGORIES).forEach(([key, label]) => {
+        const count = counts[key] || 0;
+        if (key !== 'todos' && count === 0) return;
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        const isActive = activeClientDocCategory === key;
+        btn.style.cssText = isActive
+            ? 'background: var(--color-primary); color: #fff; border: 1px solid var(--color-primary); padding: 6px 12px; border-radius: 999px; font-size: 12.5px; font-weight: 600; cursor: pointer;'
+            : 'background: transparent; color: inherit; border: 1px solid var(--color-glass-border); padding: 6px 12px; border-radius: 999px; font-size: 12.5px; font-weight: 500; cursor: pointer;';
+        btn.textContent = `${label} (${count})`;
+        btn.addEventListener('click', () => {
+            activeClientDocCategory = key;
+            renderClientDocCategoryTabs();
+            window.filterClientDocuments();
+        });
+        tabsEl.appendChild(btn);
+    });
+}
+
+window.filterClientDocuments = function() {
+    const tbody = document.getElementById('mis-documentos-body');
+    if (!tbody) return;
+    const searchInput = document.getElementById('client-docs-search');
+    const query = String(searchInput ? searchInput.value : '').trim().toLowerCase();
+
+    const filtered = clientDocsCache.filter(doc => {
+        const cat = resolveClientDocCategory(doc);
+        if (activeClientDocCategory !== 'todos' && cat !== activeClientDocCategory) return false;
+        if (!query) return true;
+        const hay = `${doc.nombreArchivo || doc.nombre || ''} ${CLIENT_DOC_CATEGORIES[cat] || ''} ${formatClientDocObservation(doc.observacion)}`.toLowerCase();
+        return hay.includes(query);
+    });
+
+    tbody.replaceChildren();
+    if (filtered.length === 0) {
+        tbody.innerHTML = '<tr><td colspan="7" style="text-align:center; padding: 20px; color: var(--color-text-muted);">No hay documentos en esta categoría.</td></tr>';
+        return;
+    }
+
+    const statusMap = {
+        sin_clasificar: { bg: 'rgba(255,193,7,0.18)', color: '#d97706', label: 'Pendiente de revisión' },
+        registrado: { bg: 'rgba(74,222,128,0.18)', color: '#16a34a', label: 'Registrado' },
+        clasificado: { bg: 'rgba(96,165,250,0.18)', color: '#2563eb', label: 'Clasificado' },
+        duplicado: { bg: 'rgba(245,158,11,0.22)', color: '#d97706', label: 'Duplicado' },
+        observado: { bg: 'rgba(248,113,113,0.22)', color: '#dc2626', label: 'Con observación' }
+    };
+
+    filtered.forEach(doc => {
+        const tr = document.createElement('tr');
+        tr.style.borderBottom = '1px solid rgba(255,255,255,0.05)';
+
+        const f = doc.fechaSubida ? new Date(doc.fechaSubida).toLocaleDateString('es-CL') : '-';
+        const fileName = doc.nombreArchivo || doc.nombre || 'Documento';
+        const catKey = resolveClientDocCategory(doc);
+        const catLabel = CLIENT_DOC_CATEGORIES[catKey] || 'Generales';
+        const estadoKey = String(doc.estado || 'sin_clasificar').toLowerCase();
+        const statusInfo = statusMap[estadoKey] || { bg: 'rgba(148,163,184,0.18)', color: '#64748b', label: doc.estado || 'Recibido' };
+        const statusLabel = estadoKey === 'registrado' && doc.duplicado
+            ? 'Registrado (sin duplicar)'
+            : statusInfo.label;
+
+        const tdDoc = document.createElement('td');
+        tdDoc.style.cssText = 'padding: 14px; min-width: 210px; max-width: 290px;';
+        const docWrap = document.createElement('div');
+        docWrap.style.cssText = 'display:flex; align-items:center; gap:10px; min-width: 0;';
+        const icon = document.createElement('i');
+        icon.className = fileName.toLowerCase().match(/\.(jpg|jpeg|png)$/) ? 'fas fa-image' : 'fas fa-file-pdf';
+        icon.style.cssText = `color: ${fileName.toLowerCase().match(/\.(jpg|jpeg|png)$/) ? '#d870f0' : '#f43f5e'}; font-size: 18px; flex-shrink: 0;`;
+        const docTitle = document.createElement('div');
+        docTitle.style.cssText = 'font-weight: 600; word-break: break-word; line-height: 1.35;';
+        docTitle.textContent = fileName;
+        docWrap.append(icon, docTitle);
+        tdDoc.appendChild(docWrap);
+
+        const tdCat = document.createElement('td');
+        tdCat.style.cssText = 'padding: 14px; white-space: nowrap;';
+        const catBadge = document.createElement('span');
+        catBadge.style.cssText = 'background: rgba(156,2,186,0.12); color: #b804d9; padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; display: inline-block;';
+        catBadge.textContent = catLabel;
+        tdCat.appendChild(catBadge);
+
+        const tdUploader = document.createElement('td');
+        tdUploader.style.cssText = 'padding: 14px; white-space: nowrap;';
+        tdUploader.innerHTML = doc.subidoPor === 'contador'
+            ? '<span style="color:#b804d9; font-weight:600;"><i class="fas fa-user-tie" style="margin-right:5px;"></i>Equipo SV</span>'
+            : '<span><i class="fas fa-user" style="margin-right:5px;"></i>Tú</span>';
+
+        const tdFecha = document.createElement('td');
+        tdFecha.style.cssText = 'padding: 14px; white-space: nowrap;';
+        tdFecha.textContent = f;
+
+        const tdEstado = document.createElement('td');
+        tdEstado.style.cssText = 'padding: 14px; white-space: nowrap;';
+        const badge = document.createElement('span');
+        badge.style.cssText = `background: ${statusInfo.bg}; color: ${statusInfo.color}; padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; display: inline-block;`;
+        badge.textContent = statusLabel;
+        tdEstado.appendChild(badge);
+
+        const tdObs = document.createElement('td');
+        tdObs.style.cssText = 'padding: 14px; font-size: 13px; max-width: 280px; min-width: 160px; white-space: normal; line-height: 1.45; word-break: break-word;';
+        tdObs.textContent = formatClientDocObservation(doc.observacion);
+
+        const tdAccion = document.createElement('td');
+        tdAccion.style.cssText = 'padding: 14px; white-space: nowrap; text-align: right;';
+        const actionsWrap = document.createElement('div');
+        actionsWrap.style.cssText = 'display: inline-flex; gap: 6px; align-items: center; justify-content: flex-end;';
+
+        const btnVer = document.createElement('button');
+        btnVer.type = 'button';
+        btnVer.style.cssText = 'background: var(--color-primary); color: white; border: none; padding: 6px 12px; border-radius: 999px; cursor: pointer; font-size: 12px; font-weight: 600; display: inline-flex; align-items: center; gap: 5px; white-space: nowrap;';
+        btnVer.innerHTML = '<i class="fas fa-eye"></i> Ver';
+        btnVer.addEventListener('click', () => viewClientDocument(doc.id));
+
+        const btnDescargar = document.createElement('button');
+        btnDescargar.type = 'button';
+        btnDescargar.style.cssText = 'background: transparent; color: #02ba9c; border: 1px solid #02ba9c; padding: 5px 11px; border-radius: 999px; cursor: pointer; font-size: 12px; font-weight: 600; display: inline-flex; align-items: center; gap: 5px; white-space: nowrap;';
+        btnDescargar.innerHTML = '<i class="fas fa-download"></i> Descargar';
+        btnDescargar.addEventListener('click', () => downloadClientDocument(doc.id, fileName));
+
+        actionsWrap.append(btnVer, btnDescargar);
+        tdAccion.appendChild(actionsWrap);
+
+        tr.append(tdDoc, tdCat, tdUploader, tdFecha, tdEstado, tdObs, tdAccion);
+        tbody.appendChild(tr);
+    });
+};
+
 window.loadMisDocumentos = async function() {
     if (typeof window.loadClientCarpetaChecklist === 'function') {
         window.loadClientCarpetaChecklist();
@@ -2697,7 +2941,7 @@ window.loadMisDocumentos = async function() {
     const tbody = document.getElementById('mis-documentos-body');
     if (!tbody) return;
     
-    tbody.innerHTML = '<tr><td colspan="6" style="text-align:center; padding: 20px;">Cargando tus documentos...</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="7" style="text-align:center; padding: 20px;">Cargando tus documentos...</td></tr>';
     
     try {
         const token = await getClientAuthToken();
@@ -2707,92 +2951,20 @@ window.loadMisDocumentos = async function() {
         const result = await response.json();
         
         if (result.success) {
-            tbody.innerHTML = '';
-            if (result.data.length === 0) {
-                tbody.innerHTML = '<tr><td colspan="6" style="text-align:center; padding: 20px;">No hay documentos subidos aún.</td></tr>';
+            clientDocsCache = Array.isArray(result.data) ? result.data : [];
+            if (clientDocsCache.length === 0) {
+                renderClientDocCategoryTabs();
+                tbody.innerHTML = '<tr><td colspan="7" style="text-align:center; padding: 20px;">No hay documentos subidos aún.</td></tr>';
                 return;
             }
-            
-            const statusMap = {
-                sin_clasificar: { bg: 'rgba(255,193,7,0.18)', color: '#ffc107', label: 'Pendiente de revisión' },
-                registrado: { bg: 'rgba(74,222,128,0.18)', color: '#4ade80', label: 'Registrado' },
-                clasificado: { bg: 'rgba(96,165,250,0.18)', color: '#60a5fa', label: 'Clasificado' },
-                duplicado: { bg: 'rgba(245,158,11,0.22)', color: '#fbbf24', label: 'Duplicado' },
-                observado: { bg: 'rgba(248,113,113,0.22)', color: '#f87171', label: 'Con observación' }
-            };
-
-            result.data.forEach(doc => {
-                const tr = document.createElement('tr');
-                tr.style.borderBottom = '1px solid rgba(255,255,255,0.05)';
-                
-                const f = doc.fechaSubida ? new Date(doc.fechaSubida).toLocaleDateString() : '-';
-                const fileName = doc.nombreArchivo || doc.nombre || 'Documento';
-                const estadoKey = String(doc.estado || 'sin_clasificar').toLowerCase();
-                const statusInfo = statusMap[estadoKey] || { bg: 'rgba(255,255,255,0.1)', color: '#fff', label: doc.estado || 'Recibido' };
-                const statusLabel = estadoKey === 'registrado' && doc.duplicado
-                    ? 'Registrado (sin duplicar)'
-                    : statusInfo.label;
-
-                const tdDoc = document.createElement('td');
-                tdDoc.style.cssText = 'padding: 14px; min-width: 220px; max-width: 300px;';
-                const docWrap = document.createElement('div');
-                docWrap.style.cssText = 'display:flex; align-items:center; gap:10px; min-width: 0;';
-                const icon = document.createElement('i');
-                icon.className = fileName.toLowerCase().match(/\.(jpg|jpeg|png)$/) ? 'fas fa-image' : 'fas fa-file-pdf';
-                icon.style.cssText = `color: ${fileName.toLowerCase().match(/\.(jpg|jpeg|png)$/) ? '#d870f0' : '#f43f5e'}; font-size: 18px; flex-shrink: 0;`;
-                const docInfo = document.createElement('div');
-                docInfo.style.cssText = 'min-width: 0;';
-                const docTitle = document.createElement('div');
-                docTitle.style.cssText = 'font-weight: 600; color: #f8fafc; word-break: break-word; line-height: 1.35;';
-                docTitle.textContent = fileName;
-                const docSub = document.createElement('div');
-                docSub.style.cssText = 'font-size: 11px; color: #94a3b8; margin-top: 2px;';
-                docSub.textContent = doc.clasificacion
-                    ? `${String(doc.clasificacion).replace(/_/g, ' ')} · ID: ${String(doc.id || '').substring(0, 6)}`
-                    : `ID: ${String(doc.id || '').substring(0, 6)}`;
-                docInfo.append(docTitle, docSub);
-                docWrap.append(icon, docInfo);
-                tdDoc.appendChild(docWrap);
-
-                const tdUploader = document.createElement('td');
-                tdUploader.style.cssText = 'padding: 14px; white-space: nowrap;';
-                tdUploader.innerHTML = doc.subidoPor === 'contador'
-                    ? '<span style="color:#d870f0; font-weight:600;"><i class="fas fa-user-tie" style="margin-right:5px;"></i>Contador</span>'
-                    : '<span style="color:#cbd5e1;"><i class="fas fa-user" style="margin-right:5px;"></i>Tú</span>';
-
-                const tdFecha = document.createElement('td');
-                tdFecha.style.cssText = 'padding: 14px; color: #cbd5e1; white-space: nowrap;';
-                tdFecha.textContent = f;
-
-                const tdEstado = document.createElement('td');
-                tdEstado.style.cssText = 'padding: 14px; white-space: nowrap;';
-                const badge = document.createElement('span');
-                badge.style.cssText = `background: ${statusInfo.bg}; color: ${statusInfo.color}; padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; display: inline-block;`;
-                badge.textContent = statusLabel;
-                tdEstado.appendChild(badge);
-
-                const tdObs = document.createElement('td');
-                tdObs.style.cssText = 'padding: 14px; color: #cbd5e1; font-size: 13px; max-width: 300px; min-width: 180px; white-space: normal; line-height: 1.45; word-break: break-word;';
-                tdObs.textContent = doc.observacion ? doc.observacion : 'Sin observaciones';
-
-                const tdAccion = document.createElement('td');
-                tdAccion.style.cssText = 'padding: 14px; white-space: nowrap; text-align: right;';
-                const btnVer = document.createElement('button');
-                btnVer.type = 'button';
-                btnVer.style.cssText = 'background: var(--color-primary); color: white; border: none; padding: 7px 14px; border-radius: 999px; cursor: pointer; font-size: 12.5px; font-weight: 600; display: inline-flex; align-items: center; gap: 6px; white-space: nowrap;';
-                btnVer.innerHTML = '<i class="fas fa-eye"></i> Ver';
-                btnVer.addEventListener('click', () => viewClientDocument(doc.id));
-                tdAccion.appendChild(btnVer);
-
-                tr.append(tdDoc, tdUploader, tdFecha, tdEstado, tdObs, tdAccion);
-                tbody.appendChild(tr);
-            });
+            renderClientDocCategoryTabs();
+            window.filterClientDocuments();
         } else {
-            showClientTableMessage(tbody, 6, safeClientError(result.error, 'No se pudieron cargar tus documentos.', response.status), true);
+            showClientTableMessage(tbody, 7, safeClientError(result.error, 'No se pudieron cargar tus documentos.', response.status), true);
         }
     } catch (e) {
         console.error("Error al cargar documentos:", window.SVErrorSanitizer ? window.SVErrorSanitizer.sanitizeForLog(e) : 'load_docs_error');
-        showClientTableMessage(tbody, 6, safeClientError(e, 'No se pudieron cargar tus documentos.'), true);
+        showClientTableMessage(tbody, 7, safeClientError(e, 'No se pudieron cargar tus documentos.'), true);
     }
 };
 
@@ -2804,13 +2976,9 @@ window.viewClientDocument = async function(documentoId) {
     
     try {
         const token = await getClientAuthToken();
-        // Mostrar un pequeño indicador de carga si se desea (opcional)
-        
         const response = await fetch(`/api/documentos/ver/${encodeURIComponent(documentoId)}`, {
             method: 'GET',
-            headers: { 
-                'Authorization': `Bearer ${token}` 
-            }
+            headers: { 'Authorization': `Bearer ${token}` }
         });
         
         if (!response.ok) {
@@ -2819,20 +2987,43 @@ window.viewClientDocument = async function(documentoId) {
             return;
         }
         
-        // Convertir la respuesta a un Blob (archivo binario)
         const blob = await response.blob();
-        
-        // Crear una URL local temporal para ese Blob
         const blobUrl = URL.createObjectURL(blob);
-        
-        // Abrir en nueva pestaña
         window.open(blobUrl, '_blank');
-        
-        // Nota: El blobUrl permanece en memoria. Idealmente, la nueva pestaña lo libera al cerrarse, 
-        // o podríamos usar URL.revokeObjectURL(blobUrl) después de un tiempo si fuera descarga directa.
     } catch (e) {
         console.error("Error al solicitar el documento:", window.SVErrorSanitizer ? window.SVErrorSanitizer.sanitizeForLog(e) : 'view_doc_error');
         alert(safeClientError(e, "Error de conexión al intentar ver el documento."));
+    }
+};
+
+window.downloadClientDocument = async function(documentoId, fileName = 'documento') {
+    if (!documentoId) {
+        alert("ID de documento inválido.");
+        return;
+    }
+    try {
+        const token = await getClientAuthToken();
+        const response = await fetch(`/api/documentos/ver/${encodeURIComponent(documentoId)}`, {
+            method: 'GET',
+            headers: { 'Authorization': `Bearer ${token}` }
+        });
+        if (!response.ok) {
+            const errData = await response.json().catch(() => ({}));
+            alert(formatClientDocumentError(errData, response.status, 'No se pudo descargar el documento.'));
+            return;
+        }
+        const blob = await response.blob();
+        const blobUrl = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = blobUrl;
+        a.download = fileName;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(blobUrl), 5000);
+    } catch (e) {
+        console.error("Error al descargar el documento:", window.SVErrorSanitizer ? window.SVErrorSanitizer.sanitizeForLog(e) : 'download_doc_error');
+        alert(safeClientError(e, "Error de conexión al intentar descargar el documento."));
     }
 };
 
