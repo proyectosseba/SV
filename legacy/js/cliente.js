@@ -45,16 +45,16 @@ window.showClientToast = function (message, type, durationMs = 4600) {
     if (!container) return;
     const resolvedType = type || inferClientToastType(message);
     const styles = {
-        success: { bg: '#181424', border: '#9c02ba', icon: 'fa-check-circle', color: '#e879f9' },
-        error:   { bg: '#26131c', border: '#ef4444', icon: 'fa-exclamation-circle', color: '#fca5a5' },
-        warning: { bg: '#261e12', border: '#f59e0b', icon: 'fa-exclamation-triangle', color: '#fde68a' },
-        info:    { bg: '#1a1526', border: 'rgba(156,2,186,0.65)', icon: 'fa-info-circle', color: '#d870f0' }
+        success: { bg: '#ffffff', border: '#e5e7eb', accent: '#16a34a', icon: 'fa-check-circle', color: '#16a34a' },
+        error:   { bg: '#ffffff', border: '#e5e7eb', accent: '#dc2626', icon: 'fa-exclamation-circle', color: '#dc2626' },
+        warning: { bg: '#ffffff', border: '#e5e7eb', accent: '#d97706', icon: 'fa-exclamation-triangle', color: '#d97706' },
+        info:    { bg: '#ffffff', border: '#e5e7eb', accent: '#9c02ba', icon: 'fa-info-circle', color: '#9c02ba' }
     };
     const s = styles[resolvedType] || styles.info;
     const toast = document.createElement('div');
     toast.setAttribute('role', 'status');
-    toast.style.cssText = `pointer-events:auto; background:${s.bg}; border:1px solid ${s.border}; color:#f8fafc; padding:12px 16px; border-radius:12px; font-size:13px; line-height:1.45; display:flex; align-items:flex-start; gap:10px; box-shadow:0 12px 28px rgba(0,0,0,0.48); transition:opacity .25s ease, transform .25s ease; white-space:pre-line;`;
-    toast.innerHTML = `<i class="fas ${s.icon}" style="color:${s.color}; margin-top:2px; font-size:15px;"></i><span style="flex:1;">${escapeClientHtml(message)}</span>`;
+    toast.style.cssText = `pointer-events:auto; background:${s.bg}; border:1px solid ${s.border}; border-left:4px solid ${s.accent}; color:#212529; padding:12px 16px; border-radius:12px; font-size:13px; line-height:1.45; display:flex; align-items:flex-start; gap:10px; box-shadow:0 12px 28px rgba(15,23,42,0.14); transition:opacity .25s ease, transform .25s ease; white-space:pre-line;`;
+    toast.innerHTML = `<i class="fas ${s.icon}" style="color:${s.color}; margin-top:2px; font-size:15px;"></i><span style="flex:1; color:#212529;">${escapeClientHtml(message)}</span>`;
     container.appendChild(toast);
     setTimeout(() => {
         toast.style.opacity = '0';

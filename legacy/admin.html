@@ -563,7 +563,7 @@
         input:checked + .slider { background-color: #3498db; }
         input:checked + .slider:before { transform: translateX(20px); }
     </style>
-    <link rel="stylesheet" href="./portal-theme.css?v=20270101d">
+    <link rel="stylesheet" href="./portal-theme.css?v=20270101e">
 </head>
 <body>
     <div id="app-loader" style="position: fixed; top: 0; left: 0; width: 100vw; height: 100vh; display: flex; flex-direction: column; justify-content: center; align-items: center; background: #0a0a1a; z-index: 99999;">
@@ -3669,14 +3669,14 @@
                         <h2 style="margin: 0; font-size: 22px; font-weight: 600;">Agregar cliente nuevo</h2>
                         <p id="client-step-subtitle" style="margin: 5px 0 0 0; color: #aaa; font-size: 14px;">Paso 1 de 3 — Datos generales</p>
                     </div>
-                    <button class="btn-secondary" style="background: transparent; border: none; font-size: 20px; color: #888;" onclick="closeAddClientModal()">✕</button>
+                    <button type="button" class="sv-modal-close-btn" onclick="closeAddClientModal()" aria-label="Cerrar">✕</button>
                 </div>
 
                 <!-- Breadcrumbs -->
-                <div style="padding: 15px 25px; border-bottom: 1px solid rgba(255,255,255,0.05); display: flex; gap: 20px;">
-                    <button id="crumb-1" class="btn-secondary" style="background: transparent; border: 1px solid rgba(52, 152, 219, 0.4); color: #3498db; padding: 6px 16px; border-radius: 16px; font-size: 13px; font-weight: 600;">1. Datos generales</button>
-                    <button id="crumb-2" class="btn-secondary" style="background: transparent; border: none; color: #888; font-size: 13px;">2. Régimen y giro</button>
-                    <button id="crumb-3" class="btn-secondary" style="background: transparent; border: none; color: #888; font-size: 13px;">3. Plan y contrato</button>
+                <div style="padding: 14px 25px; border-bottom: 1px solid #e5e7eb; display: flex; gap: 10px; flex-wrap: wrap;">
+                    <button type="button" id="crumb-1" class="sv-step-pill active">1. Datos generales</button>
+                    <button type="button" id="crumb-2" class="sv-step-pill">2. Régimen y giro</button>
+                    <button type="button" id="crumb-3" class="sv-step-pill">3. Plan y contrato</button>
                 </div>
 
                 <!-- Modal Body (Form) -->
@@ -3777,9 +3777,9 @@
                 
                 document.getElementById('client-step-subtitle').innerText = `Paso ${currentClientStep} de 3`;
                 
-                document.getElementById('crumb-1').style.border = currentClientStep === 1 ? '1px solid rgba(52, 152, 219, 0.4)' : 'none';
-                document.getElementById('crumb-2').style.border = currentClientStep === 2 ? '1px solid rgba(52, 152, 219, 0.4)' : 'none';
-                document.getElementById('crumb-3').style.border = currentClientStep === 3 ? '1px solid rgba(52, 152, 219, 0.4)' : 'none';
+                document.getElementById('crumb-1').classList.toggle('active', currentClientStep === 1);
+                document.getElementById('crumb-2').classList.toggle('active', currentClientStep === 2);
+                document.getElementById('crumb-3').classList.toggle('active', currentClientStep === 3);
                 
                 document.getElementById('btn-client-back').style.display = currentClientStep > 1 ? 'block' : 'none';
                 document.getElementById('btn-client-cancel').style.display = currentClientStep === 1 ? 'block' : 'none';
