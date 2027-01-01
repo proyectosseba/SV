@@ -3354,6 +3354,9 @@ window.navigateClientView = function(viewId) {
 
 window.markClientNotificationRead = async function(notificacionId) {
     try {
+        // Desaparición inmediata en la UI al marcar como leída
+        const row = document.querySelector(`#client-alerts-list [data-notif-id="${CSS.escape(String(notificacionId))}"]`);
+        if (row) row.remove();
         await fetch(`/api/cliente/notificaciones/${encodeURIComponent(notificacionId)}/leer`, { method: 'POST' });
         await loadClientNotifications();
     } catch (e) {
@@ -3381,17 +3384,18 @@ window.loadClientNotifications = async function() {
         if (!res.ok || !result.success) {
             if (list) {
                 list.replaceChildren();
-                const errCard = document.createElement('div');
-                errCard.className = 'module-card';
-                errCard.style.color = '#ff6b6b';
-                errCard.textContent = safeClientError(result.error, 'No se pudieron cargar tus notificaciones.', res.status);
-                list.appendChild(errCard);
+                const errRow = document.createElement('div');
+                errRow.className = 'sv-notif-empty';
+                errRow.style.color = '#dc2626';
+                errRow.textContent = safeClientError(result.error, 'No se pudieron cargar tus notificaciones.', res.status);
+                list.appendChild(errRow);
             }
             return;
         }
 
-        const items = result.data || [];
-        const noLeidas = Number(result.noLeidas) || 0;
+        // Solo mostrar notificaciones pendientes / no leídas (desaparecen al ser leídas)
+        const items = (result.data || []).filter(item => item && item.leida !== true);
+        const noLeidas = items.length;
 
         if (badge) {
             badge.textContent = String(noLeidas);
@@ -3399,8 +3403,8 @@ window.loadClientNotifications = async function() {
         }
         if (countEl) {
             countEl.textContent = noLeidas > 0
-                ? `${noLeidas} notificación(es) sin leer`
-                : 'Sin avisos nuevos';
+                ? `${noLeidas} notificación(es) pendiente(s)`
+                : 'Sin notificaciones nuevas';
         }
 
         if (!list) return;
@@ -3408,57 +3412,66 @@ window.loadClientNotifications = async function() {
 
         if (items.length === 0) {
             const empty = document.createElement('div');
-            empty.className = 'module-card';
-            empty.style.color = '#9ca3af';
-            empty.textContent = 'No tienes notificaciones aún. Cuando el contador responda una solicitud, suba un documento o valide un trabajador aparecerá aquí.';
+            empty.className = 'sv-notif-empty';
+            empty.textContent = 'Estás al día. No tienes notificaciones sin leer.';
             list.appendChild(empty);
             return;
         }
 
         const typeMeta = {
-            documentos: { label: 'Documentos', color: '#38bdf8' },
-            remuneraciones: { label: 'Remuneraciones', color: '#c084fc' },
-            impuestos: { label: 'Impuestos / Facturas', color: '#fbbf24' },
-            tesoreria: { label: 'Tesorería', color: '#4ade80' },
-            reportes: { label: 'Reportes', color: '#60a5fa' },
-            solicitud: { label: 'Solicitud', color: '#f472b6' }
+            documentos: { label: 'Documentos', color: '#0284c7' },
+            remuneraciones: { label: 'Remuneraciones', color: '#9c02ba' },
+            impuestos: { label: 'Impuestos', color: '#b45309' },
+            tesoreria: { label: 'Tesorería', color: '#15803d' },
+            reportes: { label: 'Reportes', color: '#1d4ed8' },
+            solicitud: { label: 'Solicitud', color: '#be185d' }
         };
 
         items.forEach(item => {
-            const meta = typeMeta[item.tipo] || { label: 'Aviso', color: '#c084fc' };
-            const card = document.createElement('div');
-            card.className = 'module-card';
-            card.style.cssText = `margin:0; border-left: 4px solid ${item.severidad === 'alta' ? '#f87171' : meta.color}; opacity: ${item.leida ? '0.68' : '1'}; display:flex; flex-direction:column; gap:10px;`;
+            const meta = typeMeta[item.tipo] || { label: 'Aviso', color: '#9c02ba' };
+            const accent = item.severidad === 'alta' ? '#dc2626' : meta.color;
 
-            const top = document.createElement('div');
-            top.style.cssText = 'display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;';
+            const row = document.createElement('div');
+            row.className = 'sv-notif-row';
+            row.dataset.notifId = String(item.id || '');
+            row.style.setProperty('--notif-accent', accent);
+
+            const main = document.createElement('div');
+            main.className = 'sv-notif-main';
+
+            const head = document.createElement('div');
+            head.className = 'sv-notif-head';
+
             const tag = document.createElement('span');
-            tag.style.cssText = `background:rgba(255,255,255,0.08); color:${meta.color}; padding:3px 9px; border-radius:12px; font-size:11px; font-weight:600;`;
-            tag.textContent = item.leida ? `${meta.label} · Leída` : `${meta.label} · Nueva`;
-            const date = document.createElement('span');
-            date.style.cssText = 'font-size:11px; color:#888;';
-            date.textContent = item.creadaEn ? new Date(item.creadaEn).toLocaleString('es-CL') : '';
-            top.append(tag, date);
+            tag.className = 'sv-notif-tag';
+            tag.textContent = meta.label;
 
-            const title = document.createElement('div');
-            title.style.cssText = 'font-weight:700; color:white; font-size:15px;';
+            const title = document.createElement('span');
+            title.className = 'sv-notif-title';
             title.textContent = item.titulo || 'Notificación del contador';
 
+            const date = document.createElement('span');
+            date.className = 'sv-notif-date';
+            date.textContent = item.creadaEn ? new Date(item.creadaEn).toLocaleString('es-CL', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : '';
+
+            head.append(tag, title, date);
+
             const msg = document.createElement('div');
-            msg.style.cssText = 'font-size:13px; color:#cbd5e1; line-height:1.45;';
+            msg.className = 'sv-notif-msg';
             msg.textContent = item.mensaje || '';
 
+            main.append(head, msg);
+
             const actions = document.createElement('div');
-            actions.style.cssText = 'display:flex; gap:8px; flex-wrap:wrap; margin-top:4px;';
+            actions.className = 'sv-notif-actions';
 
             if (item.destinoVista) {
                 const btnGo = document.createElement('button');
                 btnGo.type = 'button';
                 btnGo.className = 'btn-secondary';
-                btnGo.style.cssText = 'padding:5px 10px; font-size:12px; border-radius:6px;';
-                btnGo.textContent = 'Ver en módulo';
+                btnGo.textContent = 'Ver';
                 btnGo.addEventListener('click', () => {
-                    if (!item.leida && !item.esVencimiento) markClientNotificationRead(item.id);
+                    if (!item.esVencimiento) markClientNotificationRead(item.id);
                     navigateClientView(item.destinoVista);
                 });
                 actions.appendChild(btnGo);
@@ -3468,27 +3481,26 @@ window.loadClientNotifications = async function() {
                 const btnDoc = document.createElement('button');
                 btnDoc.type = 'button';
                 btnDoc.className = 'btn-primary';
-                btnDoc.style.cssText = 'padding:5px 10px; font-size:12px; border-radius:6px;';
-                btnDoc.textContent = item.documentoNombre ? `Abrir ${item.documentoNombre}` : 'Abrir documento';
+                btnDoc.textContent = 'Abrir archivo';
                 btnDoc.addEventListener('click', () => {
-                    if (!item.leida && !item.esVencimiento) markClientNotificationRead(item.id);
+                    if (!item.esVencimiento) markClientNotificationRead(item.id);
                     viewClientDocument(item.documentoId);
                 });
                 actions.appendChild(btnDoc);
             }
 
-            if (!item.leida && !item.esVencimiento) {
+            if (!item.esVencimiento) {
                 const btnRead = document.createElement('button');
                 btnRead.type = 'button';
                 btnRead.className = 'btn-secondary';
-                btnRead.style.cssText = 'padding:5px 10px; font-size:12px; border-radius:6px;';
-                btnRead.textContent = 'Marcar leída';
+                btnRead.textContent = 'Listo';
+                btnRead.title = 'Marcar como leída y ocultar';
                 btnRead.addEventListener('click', () => markClientNotificationRead(item.id));
                 actions.appendChild(btnRead);
             }
 
-            card.append(top, title, msg, actions);
-            list.appendChild(card);
+            row.append(main, actions);
+            list.appendChild(row);
         });
     } catch (e) {
         console.error('Error cargando notificaciones cliente:', e);

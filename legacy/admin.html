@@ -563,6 +563,7 @@
         input:checked + .slider { background-color: #3498db; }
         input:checked + .slider:before { transform: translateX(20px); }
     </style>
+    <link rel="stylesheet" href="./portal-theme.css?v=20270101c">
 </head>
 <body>
     <div id="app-loader" style="position: fixed; top: 0; left: 0; width: 100vw; height: 100vh; display: flex; flex-direction: column; justify-content: center; align-items: center; background: #0a0a1a; z-index: 99999;">
@@ -3238,9 +3239,9 @@
                     <button type="button" class="btn-secondary alert-filter-btn" data-alert-filter="solicitud" onclick="setAdminAlertFilter('solicitud')" style="padding: 6px 14px; font-size: 12px; border-radius: 20px;">Otras Solicitudes</button>
                 </div>
 
-                <!-- Lista de Notificaciones Grid -->
-                <div id="admin-alerts-list" style="display: grid; grid-template-columns: repeat(auto-fill, minmax(350px, 1fr)); gap: 20px;">
-                    <p style="color:#888;">Sincronizando alertas...</p>
+                <!-- Lista de Notificaciones en Bloques Horizontales -->
+                <div id="admin-alerts-list" class="sv-notif-list">
+                    <div class="sv-notif-empty">Sincronizando alertas...</div>
                 </div>
             </div>
 
@@ -3923,7 +3924,7 @@
     <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.5.28/jspdf.plugin.autotable.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/xlsx/dist/xlsx.full.min.js"></script>
-    <script src="./js/admin.js?v=20270101b"></script>
+    <script src="./js/admin.js?v=20270101c"></script>
     <script>
         firebase.auth().onAuthStateChanged(async (user) => {
             const loginTarget = `login.html${window.useFirebaseEmulator ? '?firebaseEmulator=1' : ''}`;

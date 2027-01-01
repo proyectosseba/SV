@@ -327,53 +327,65 @@ function renderAdminAlertsList() {
 
     list.replaceChildren();
     if (alertas.length === 0) {
-        list.textContent = filter === 'todas'
-            ? 'No hay alertas activas sincronizadas.'
+        const empty = document.createElement('div');
+        empty.className = 'sv-notif-empty';
+        empty.textContent = filter === 'todas'
+            ? 'No hay alertas activas pendientes.'
             : 'No hay alertas activas en esta categoría.';
+        list.appendChild(empty);
         return;
     }
 
     const typeLabels = {
-        documentos: { label: 'Documentos', color: '#38bdf8' },
-        remuneraciones: { label: 'Remuneraciones', color: '#c084fc' },
-        impuestos: { label: 'Facturas / Impuestos', color: '#fbbf24' },
-        tesoreria: { label: 'Tesorería', color: '#4ade80' },
-        reportes: { label: 'Reportes', color: '#60a5fa' },
-        solicitud: { label: 'Solicitud', color: '#f472b6' }
+        documentos: { label: 'Documentos', color: '#0284c7' },
+        remuneraciones: { label: 'Remuneraciones', color: '#9c02ba' },
+        impuestos: { label: 'Impuestos', color: '#b45309' },
+        tesoreria: { label: 'Tesorería', color: '#15803d' },
+        reportes: { label: 'Reportes', color: '#1d4ed8' },
+        solicitud: { label: 'Solicitud', color: '#be185d' }
     };
 
     alertas.forEach(alerta => {
-        const meta = typeLabels[alerta.tipo] || { label: alerta.tipo || 'Alerta', color: '#94a3b8' };
-        const card = document.createElement('div');
-        card.className = 'notification-item';
-        card.style.cssText = `border-left: 3px solid ${alerta.severidad === 'alta' ? '#ff6b6b' : meta.color}; flex-direction: column; align-items: stretch; gap: 8px; cursor: default;`;
+        const meta = typeLabels[alerta.tipo] || { label: alerta.tipo || 'Alerta', color: '#9c02ba' };
+        const accent = alerta.severidad === 'alta' ? '#dc2626' : meta.color;
 
-        const header = document.createElement('div');
-        header.style.cssText = 'display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;';
+        const row = document.createElement('div');
+        row.className = 'sv-notif-row';
+        row.style.setProperty('--notif-accent', accent);
+
+        const main = document.createElement('div');
+        main.className = 'sv-notif-main';
+
+        const head = document.createElement('div');
+        head.className = 'sv-notif-head';
+
         const badge = document.createElement('span');
-        badge.className = 'badge';
-        badge.style.cssText = `background: rgba(255,255,255,0.08); color: ${meta.color}; font-size: 11px;`;
+        badge.className = 'sv-notif-tag';
         badge.textContent = meta.label;
-        const dateEl = document.createElement('span');
-        dateEl.style.cssText = 'color:#888; font-size:11px;';
-        dateEl.textContent = alerta.creadaEn ? new Date(alerta.creadaEn).toLocaleString('es-CL') : '';
-        header.append(badge, dateEl);
 
-        const title = document.createElement('div');
-        title.style.cssText = 'color:white;font-size:15px;font-weight:600;';
+        const title = document.createElement('span');
+        title.className = 'sv-notif-title';
         title.textContent = `${alerta.clienteNombre || alerta.clienteId || 'Cliente'} — ${alerta.titulo || meta.label}`;
 
+        const dateEl = document.createElement('span');
+        dateEl.className = 'sv-notif-date';
+        dateEl.textContent = alerta.creadaEn ? new Date(alerta.creadaEn).toLocaleString('es-CL', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : '';
+
+        head.append(badge, title, dateEl);
+
         const message = document.createElement('div');
-        message.style.cssText = 'color:#ccc;font-size:13px;line-height:1.4;';
+        message.className = 'sv-notif-msg';
         message.textContent = alerta.mensaje || 'Requiere revisión.';
 
+        main.append(head, message);
+
         const actions = document.createElement('div');
-        actions.style.cssText = 'display:flex; gap:8px; flex-wrap:wrap; margin-top:4px;';
+        actions.className = 'sv-notif-actions';
 
         if (alerta.destinoVista && alerta.destinoVista !== 'view-alertas') {
             const btnGo = document.createElement('button');
+            btnGo.type = 'button';
             btnGo.className = 'btn-secondary';
-            btnGo.style.cssText = 'padding:5px 10px; font-size:12px; border-radius:6px;';
             btnGo.textContent = 'Ir al módulo';
             btnGo.addEventListener('click', () => openAdminAlertDestination(alerta));
             actions.appendChild(btnGo);
@@ -381,22 +393,22 @@ function renderAdminAlertsList() {
 
         if (alerta.solicitudId && alerta.estado !== 'en_proceso') {
             const btnProgress = document.createElement('button');
+            btnProgress.type = 'button';
             btnProgress.className = 'btn-secondary';
-            btnProgress.style.cssText = 'padding:5px 10px; font-size:12px; border-radius:6px; border-color:#60a5fa; color:#60a5fa;';
             btnProgress.textContent = 'En proceso';
             btnProgress.addEventListener('click', () => updateAdminAlertState(alerta.id, 'en_proceso', true));
             actions.appendChild(btnProgress);
         }
 
         const btnResolve = document.createElement('button');
+        btnResolve.type = 'button';
         btnResolve.className = 'btn-primary';
-        btnResolve.style.cssText = 'padding:5px 10px; font-size:12px; border-radius:6px;';
-        btnResolve.textContent = alerta.solicitudId ? 'Responder / Adjuntar' : 'Resolver / Adjuntar';
+        btnResolve.textContent = alerta.solicitudId ? 'Responder' : 'Resolver';
         btnResolve.addEventListener('click', () => openResolveAlertModal(alerta, 'resuelta'));
         actions.appendChild(btnResolve);
 
-        card.append(header, title, message, actions);
-        list.appendChild(card);
+        row.append(main, actions);
+        list.appendChild(row);
     });
 }
 

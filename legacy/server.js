@@ -7006,19 +7006,23 @@ app.get('/api/cliente/notificaciones', async (req, res) => {
         if (!db) return res.status(503).json({ success: false, error: 'Firestore no disponible.' });
         if (!req.clientId) return res.status(403).json({ success: false, error: 'Cliente no autenticado.' });
 
+        const incluirLeidas = String(req.query && req.query.incluirLeidas || '').trim().toLowerCase() === 'true';
+
         const [notifSnap, vencSnap] = await Promise.all([
             db.collection(`clientes/${req.clientId}/notificaciones`).get(),
             db.collection(`clientes/${req.clientId}/vencimientos`).get()
         ]);
 
-        const items = notifSnap.docs.map(doc => {
-            const d = doc.data();
-            return {
-                id: doc.id,
-                ...d,
-                creadaEn: documentClassification.serializeTimestamp(d.creadaEn) || d.fecha || null
-            };
-        });
+        const items = notifSnap.docs
+            .map(doc => {
+                const d = doc.data();
+                return {
+                    id: doc.id,
+                    ...d,
+                    creadaEn: documentClassification.serializeTimestamp(d.creadaEn) || d.fecha || null
+                };
+            })
+            .filter(item => incluirLeidas || item.leida !== true);
 
         const now = Date.now();
         vencSnap.forEach(doc => {

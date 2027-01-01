@@ -1,0 +1,610 @@
+/**
+ * @file portal-theme.css
+ * @description Tema claro unificado (Portal Contador + Portal Cliente) alineado con la página principal (index.html / style.CSS):
+ *   - Fondo general: #f8f9fa | Superficies: #ffffff | Acento corporativo: #9c02ba | Tinta: #212529
+ *   - Incluye sistema de notificaciones en bloques horizontales (.sv-notif-list / .sv-notif-row)
+ *   - Normaliza estilos inline heredados del modo oscuro para garantizar contraste AA en todos los módulos.
+ */
+
+:root {
+    color-scheme: light !important;
+    --color-primary: #9c02ba;
+    --color-primary-hover: #7f0298;
+    --color-primary-soft: rgba(156, 2, 186, 0.08);
+    --color-primary-border: rgba(156, 2, 186, 0.24);
+    --color-secondary: #212529;
+    --color-bg: #f8f9fa;
+    --color-surface: #ffffff;
+    --color-sidebar: #ffffff;
+    --color-glass: #ffffff;
+    --color-glass-border: #e5e7eb;
+    --color-text-main: #212529;
+    --color-text-muted: #6c757d;
+}
+
+body {
+    background-color: var(--color-bg) !important;
+    color: var(--color-text-main) !important;
+}
+
+.bg-glow {
+    background: radial-gradient(circle, rgba(156, 2, 186, 0.06) 0%, rgba(255, 255, 255, 0) 68%) !important;
+}
+
+/* ========================================= */
+/* SIDEBAR Y TOPBAR (BLANCO + ÉNFASIS MORADO) */
+/* ========================================= */
+.sidebar {
+    background-color: #ffffff !important;
+    border-right: 1px solid #e5e7eb !important;
+    box-shadow: 2px 0 12px rgba(15, 23, 42, 0.03);
+}
+
+.sidebar-header {
+    border-bottom: 1px solid #e5e7eb !important;
+    background-color: #ffffff !important;
+}
+
+.sidebar-logo {
+    color: #212529 !important;
+}
+
+.sidebar-logo span {
+    color: var(--color-primary) !important;
+}
+
+.sidebar-badge {
+    background: rgba(156, 2, 186, 0.1) !important;
+    color: var(--color-primary) !important;
+    border: 1px solid rgba(156, 2, 186, 0.2);
+}
+
+.hamburger-btn {
+    color: #334155 !important;
+}
+
+.hamburger-btn:hover {
+    color: var(--color-primary) !important;
+}
+
+.menu-title {
+    color: #64748b !important;
+}
+
+.menu-item {
+    color: #334155 !important;
+}
+
+.menu-item:hover {
+    background: #f3f4f6 !important;
+    color: #111827 !important;
+}
+
+.menu-item.active {
+    background: linear-gradient(90deg, rgba(156, 2, 186, 0.11) 0%, rgba(156, 2, 186, 0.02) 100%) !important;
+    border-left: 3px solid var(--color-primary) !important;
+    color: var(--color-primary) !important;
+    font-weight: 700 !important;
+}
+
+.menu-item.active .menu-icon {
+    color: var(--color-primary) !important;
+}
+
+.sub-item {
+    color: #475569 !important;
+}
+
+.sub-item:hover {
+    color: #111827 !important;
+    background: #f3f4f6 !important;
+}
+
+.sub-item.active {
+    color: var(--color-primary) !important;
+}
+
+.topbar {
+    background: rgba(255, 255, 255, 0.94) !important;
+    border-bottom: 1px solid #e5e7eb !important;
+    color: #212529 !important;
+    box-shadow: 0 1px 6px rgba(15, 23, 42, 0.03);
+}
+
+.topbar-title {
+    color: #212529 !important;
+}
+
+.topbar button:not(.btn-primary):not(.btn-secondary):not(.btn-danger) {
+    color: #334155 !important;
+}
+
+.topbar button:not(.btn-primary):not(.btn-secondary):not(.btn-danger):hover {
+    color: var(--color-primary) !important;
+}
+
+.connection-status {
+    background: rgba(156, 2, 186, 0.08) !important;
+    border: 1px solid rgba(156, 2, 186, 0.22) !important;
+    color: var(--color-primary) !important;
+}
+
+.connection-dot {
+    background-color: var(--color-primary) !important;
+    box-shadow: 0 0 6px rgba(156, 2, 186, 0.45) !important;
+}
+
+/* Selector global de cliente en topbar admin */
+.global-tenant-pill,
+#global-tenant-bar,
+.topbar select {
+    background-color: #ffffff !important;
+    color: #212529 !important;
+    border-color: #d1d5db !important;
+}
+
+/* ========================================= */
+/* TARJETAS, BANNERS, KPIS Y CONTENEDORES     */
+/* ========================================= */
+.module-card,
+.kpi-box,
+.client-detail-card,
+.dir-filters-bar,
+.context-container,
+.f29-modal-kpi {
+    background: #ffffff !important;
+    border: 1px solid #e5e7eb !important;
+    box-shadow: 0 2px 10px rgba(15, 23, 42, 0.04) !important;
+    color: #212529 !important;
+}
+
+.dash-kpi-card:hover {
+    border-color: rgba(156, 2, 186, 0.42) !important;
+    box-shadow: 0 8px 24px rgba(156, 2, 186, 0.1) !important;
+}
+
+.dash-icon-pill {
+    background: rgba(156, 2, 186, 0.1) !important;
+    border: 1px solid rgba(156, 2, 186, 0.22) !important;
+    color: var(--color-primary) !important;
+}
+
+.header-banner {
+    background: linear-gradient(135deg, #ffffff 0%, #faf5ff 100%) !important;
+    border: 1px solid rgba(156, 2, 186, 0.2) !important;
+    color: #212529 !important;
+    box-shadow: 0 2px 10px rgba(15, 23, 42, 0.04);
+}
+
+.module-header h2,
+.module-view h2,
+.module-view h3,
+.module-view h4,
+.kpi-value,
+.client-detail-card-value,
+.f29-modal-kpi-val {
+    color: #212529 !important;
+}
+
+.module-header p,
+.kpi-title,
+.client-detail-card-label,
+.f29-modal-kpi-label,
+.f29-modal-kpi-sub {
+    color: #6c757d !important;
+}
+
+/* ========================================= */
+/* PESTAÑAS (TABS)                           */
+/* ========================================= */
+.sv-tabs-bar {
+    background: #ffffff !important;
+    border: 1px solid #e5e7eb !important;
+    box-shadow: 0 1px 4px rgba(15, 23, 42, 0.03);
+}
+
+.sv-tab-btn {
+    color: #475569 !important;
+}
+
+.sv-tab-btn:hover {
+    color: #111827 !important;
+    background: #f3f4f6 !important;
+}
+
+.sv-tab-btn.active {
+    color: var(--color-primary) !important;
+    background: rgba(156, 2, 186, 0.1) !important;
+    border-color: rgba(156, 2, 186, 0.35) !important;
+}
+
+.tabs-container {
+    border-bottom: 1px solid #e5e7eb !important;
+}
+
+.tab-btn {
+    color: #6c757d !important;
+}
+
+.tab-btn:hover:not(.active) {
+    color: #212529 !important;
+}
+
+.tab-btn.active {
+    color: var(--color-primary) !important;
+    border-bottom-color: var(--color-primary) !important;
+}
+
+.sv-module-chip {
+    background: rgba(156, 2, 186, 0.09) !important;
+    border: 1px solid rgba(156, 2, 186, 0.25) !important;
+    color: var(--color-primary) !important;
+}
+
+/* ========================================= */
+/* BOTONES                                   */
+/* ========================================= */
+.btn-primary {
+    background-color: var(--color-primary) !important;
+    color: #ffffff !important;
+    border-color: transparent !important;
+    box-shadow: 0 4px 14px rgba(156, 2, 186, 0.24) !important;
+}
+
+.btn-primary:hover {
+    background-color: var(--color-primary-hover) !important;
+    color: #ffffff !important;
+    box-shadow: 0 6px 18px rgba(156, 2, 186, 0.34) !important;
+}
+
+.btn-secondary {
+    background-color: #ffffff !important;
+    color: #334155 !important;
+    border: 1px solid #cbd5e1 !important;
+}
+
+.btn-secondary:hover {
+    background-color: #f8fafc !important;
+    border-color: var(--color-primary) !important;
+    color: var(--color-primary) !important;
+}
+
+.btn-danger {
+    background-color: #fef2f2 !important;
+    color: #dc2626 !important;
+    border: 1px solid #fecaca !important;
+}
+
+.btn-danger:hover {
+    background-color: #dc2626 !important;
+    color: #ffffff !important;
+}
+
+/* ========================================= */
+/* FORMULARIOS E INPUTS                      */
+/* ========================================= */
+.form-input,
+.content-area input[type="text"],
+.content-area input[type="number"],
+.content-area input[type="email"],
+.content-area input[type="date"],
+.content-area input[type="month"],
+.content-area input[type="search"],
+.content-area input[type="file"],
+.content-area select,
+.content-area textarea,
+.modal-content input:not([type="checkbox"]):not([type="radio"]),
+.modal-content select,
+.modal-content textarea,
+.context-group select,
+.editable-table input,
+.editable-table select {
+    background-color: #ffffff !important;
+    color: #212529 !important;
+    border: 1px solid #d1d5db !important;
+    color-scheme: light !important;
+}
+
+.form-input:focus,
+.content-area input:focus,
+.content-area select:focus,
+.content-area textarea:focus,
+.modal-content input:focus,
+.modal-content select:focus,
+.modal-content textarea:focus {
+    border-color: var(--color-primary) !important;
+    box-shadow: 0 0 0 3px rgba(156, 2, 186, 0.14) !important;
+    outline: none !important;
+}
+
+select option {
+    background-color: #ffffff !important;
+    color: #212529 !important;
+}
+
+/* ========================================= */
+/* TABLAS                                    */
+/* ========================================= */
+.table-container {
+    background-color: #ffffff !important;
+    border: 1px solid #e5e7eb !important;
+}
+
+table {
+    color: #212529 !important;
+}
+
+table th {
+    background-color: #f8fafc !important;
+    color: #475569 !important;
+    border-bottom: 1px solid #e2e8f0 !important;
+}
+
+table td {
+    color: #212529 !important;
+    border-bottom: 1px solid #f1f5f9 !important;
+}
+
+table tbody tr:hover {
+    background-color: #faf5ff !important;
+}
+
+.table-sticky-head thead th {
+    box-shadow: 0 1px 0 #e2e8f0 !important;
+}
+
+/* ========================================= */
+/* MODALES Y BLOQUES COLAPSABLES             */
+/* ========================================= */
+.modal-overlay,
+.modal {
+    background: rgba(15, 23, 42, 0.45) !important;
+    backdrop-filter: blur(4px);
+}
+
+.modal-content {
+    background: #ffffff !important;
+    color: #212529 !important;
+    border: 1px solid #e5e7eb !important;
+    box-shadow: 0 24px 60px rgba(15, 23, 42, 0.18) !important;
+}
+
+.modal-header {
+    border-bottom: 1px solid #e5e7eb !important;
+}
+
+.close-modal {
+    color: #64748b !important;
+}
+
+.close-modal:hover {
+    color: #111827 !important;
+}
+
+details.sv-collapsible {
+    background: #ffffff !important;
+    border: 1px solid #e5e7eb !important;
+}
+
+details.sv-collapsible[open] {
+    border-color: rgba(156, 2, 186, 0.35) !important;
+    background: #fdfaff !important;
+}
+
+details.sv-collapsible summary {
+    color: #212529 !important;
+}
+
+/* ========================================= */
+/* NORMALIZACIÓN DE COLORES INLINE LEGACY     */
+/* (Evita blanco sobre blanco en módulos)     */
+/* ========================================= */
+.content-area [style*="color: white"]:not(.btn-primary):not(.avatar):not(.copilot-trigger):not(.sv-keep-white),
+.content-area [style*="color:white"]:not(.btn-primary):not(.avatar):not(.copilot-trigger):not(.sv-keep-white),
+.content-area [style*="color: #fff"]:not(.btn-primary):not(.avatar):not(.copilot-trigger):not(.sv-keep-white),
+.content-area [style*="color:#fff"]:not(.btn-primary):not(.avatar):not(.copilot-trigger):not(.sv-keep-white),
+.content-area [style*="color: #f8fafc"]:not(.btn-primary):not(.sv-keep-white),
+.content-area [style*="color:#f8fafc"]:not(.btn-primary):not(.sv-keep-white),
+.modal-content [style*="color: white"]:not(.btn-primary):not(.sv-keep-white),
+.modal-content [style*="color:white"]:not(.btn-primary):not(.sv-keep-white),
+.modal-content [style*="color: #fff"]:not(.btn-primary):not(.sv-keep-white),
+.modal-content [style*="color:#fff"]:not(.btn-primary):not(.sv-keep-white) {
+    color: #212529 !important;
+}
+
+.content-area [style*="color: #cbd5e1"],
+.content-area [style*="color:#cbd5e1"],
+.content-area [style*="color: #e2e8f0"],
+.content-area [style*="color:#e2e8f0"],
+.content-area [style*="color: #ccc"],
+.content-area [style*="color:#ccc"],
+.modal-content [style*="color: #cbd5e1"],
+.modal-content [style*="color:#cbd5e1"] {
+    color: #475569 !important;
+}
+
+.content-area [style*="color: #aaa"],
+.content-area [style*="color:#aaa"],
+.content-area [style*="color: #94a3b8"],
+.content-area [style*="color:#94a3b8"],
+.content-area [style*="color: #888"],
+.content-area [style*="color:#888"] {
+    color: #64748b !important;
+}
+
+/* Colores de énfasis claros -> legibles sobre blanco */
+.content-area [style*="color: #e9d5ff"],
+.content-area [style*="color:#e9d5ff"],
+.content-area [style*="color: #d8b4fe"],
+.content-area [style*="color:#d8b4fe"],
+.content-area [style*="color: #c084fc"],
+.content-area [style*="color:#c084fc"],
+.content-area [style*="color: #d870f0"],
+.content-area [style*="color:#d870f0"] {
+    color: #7e22ce !important;
+}
+
+.content-area [style*="color: #fde047"],
+.content-area [style*="color:#fde047"],
+.content-area [style*="color: #fde68a"],
+.content-area [style*="color:#fde68a"],
+.content-area [style*="color: #fcd34d"],
+.content-area [style*="color:#fcd34d"],
+.content-area [style*="color: #fbbf24"],
+.content-area [style*="color:#fbbf24"],
+.content-area [style*="color: #ffc107"],
+.content-area [style*="color:#ffc107"] {
+    color: #b45309 !important;
+}
+
+.content-area [style*="color: #4ade80"],
+.content-area [style*="color:#4ade80"],
+.content-area [style*="color: #86efac"],
+.content-area [style*="color:#86efac"] {
+    color: #15803d !important;
+}
+
+.content-area [style*="color: #60a5fa"],
+.content-area [style*="color:#60a5fa"],
+.content-area [style*="color: #93c5fd"],
+.content-area [style*="color:#93c5fd"] {
+    color: #1d4ed8 !important;
+}
+
+.content-area [style*="color: #f87171"],
+.content-area [style*="color:#f87171"],
+.content-area [style*="color: #ff6b6b"],
+.content-area [style*="color:#ff6b6b"] {
+    color: #dc2626 !important;
+}
+
+/* Fondos oscuros inline legacy -> superficies claras */
+.content-area [style*="background: #1a1a24"],
+.content-area [style*="background:#1a1a24"],
+.content-area [style*="background: #16151d"],
+.content-area [style*="background:#16151d"],
+.content-area [style*="background: rgba(0,0,0,0.3)"],
+.content-area [style*="background: rgba(0,0,0,0.5)"],
+.content-area [style*="background: rgba(0, 0, 0, 0.3)"],
+.modal-content [style*="background: #1a1a24"],
+.modal-content [style*="background:#1a1a24"] {
+    background: #f8fafc !important;
+    border-color: #e2e8f0 !important;
+}
+
+/* ========================================= */
+/* NOTIFICACIONES EN BLOQUE HORIZONTAL       */
+/* (Compartido por Portal Contador y Cliente) */
+/* ========================================= */
+.sv-notif-list {
+    display: flex !important;
+    flex-direction: column !important;
+    gap: 8px !important;
+    width: 100%;
+}
+
+.sv-notif-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 12px 16px;
+    background: #ffffff;
+    border: 1px solid #e5e7eb;
+    border-left: 4px solid var(--notif-accent, var(--color-primary));
+    border-radius: 10px;
+    box-shadow: 0 1px 4px rgba(15, 23, 42, 0.03);
+    transition: border-color 0.16s ease, box-shadow 0.16s ease, background-color 0.16s ease;
+}
+
+.sv-notif-row:hover {
+    border-color: rgba(156, 2, 186, 0.35);
+    border-left-color: var(--notif-accent, var(--color-primary));
+    background: #fdfaff;
+    box-shadow: 0 4px 12px rgba(15, 23, 42, 0.06);
+}
+
+.sv-notif-main {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+}
+
+.sv-notif-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.sv-notif-tag {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 9px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 700;
+    background: rgba(156, 2, 186, 0.09);
+    color: var(--notif-accent, var(--color-primary));
+    flex-shrink: 0;
+}
+
+.sv-notif-title {
+    font-size: 14px;
+    font-weight: 700;
+    color: #212529;
+    line-height: 1.3;
+}
+
+.sv-notif-date {
+    font-size: 11.5px;
+    color: #6c757d;
+    white-space: nowrap;
+}
+
+.sv-notif-msg {
+    font-size: 13px;
+    color: #475569;
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+}
+
+.sv-notif-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+    flex-wrap: wrap;
+}
+
+.sv-notif-actions .btn-primary,
+.sv-notif-actions .btn-secondary {
+    padding: 6px 12px !important;
+    font-size: 12px !important;
+    white-space: nowrap;
+}
+
+.sv-notif-empty {
+    background: #ffffff;
+    border: 1px dashed #cbd5e1;
+    border-radius: 10px;
+    padding: 20px 18px;
+    color: #64748b;
+    font-size: 13.5px;
+    text-align: center;
+}
+
+@media (max-width: 768px) {
+    .sv-notif-row {
+        flex-direction: column;
+        align-items: stretch;
+        gap: 10px;
+        padding: 12px 14px;
+    }
+
+    .sv-notif-actions {
+        justify-content: flex-start;
+    }
+}
