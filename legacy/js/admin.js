@@ -14,6 +14,78 @@ const API_BASE_URL = (typeof window !== 'undefined' && window.location && /^http
         : `${window.location.origin}/api`)
     : 'http://localhost:3000/api';
 
+function escapeAdminToastHtml(str) {
+    return String(str ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+}
+
+function inferAdminToastType(message) {
+    const text = String(message || '').toLowerCase();
+    if (/error|no se pudo|no pudimos|inválid|excede|rechazad|vacío|suspendid|expir|bloquead|faltan/.test(text)) return 'error';
+    if (/selecciona|completa|debe|falta|mínimo|duplicad|marcar|por favor|primero/.test(text)) return 'warning';
+    if (/enviad|confirmad|completad|subid|éxito|guardad|actualizad|procesad|aprob|activad|eliminad|importad|contabilizad|registrad|reabiert|cerrad|conciliad|descargad/.test(text)) return 'success';
+    return 'info';
+}
+
+window.showAdminToast = function(message, type, durationMs = 4600) {
+    const container = document.getElementById('sv-admin-toast-container');
+    if (!container) return false;
+    const resolvedType = type || inferAdminToastType(message);
+    const styles = {
+        success: { accent: '#16a34a', icon: 'fa-check-circle', color: '#16a34a' },
+        error:   { accent: '#dc2626', icon: 'fa-exclamation-circle', color: '#dc2626' },
+        warning: { accent: '#d97706', icon: 'fa-exclamation-triangle', color: '#d97706' },
+        info:    { accent: '#9c02ba', icon: 'fa-info-circle', color: '#9c02ba' }
+    };
+    const s = styles[resolvedType] || styles.info;
+    const toast = document.createElement('div');
+    toast.setAttribute('role', 'status');
+    toast.style.cssText = `pointer-events:auto; cursor:pointer; background:#ffffff; border:1px solid #e5e7eb; border-left:4px solid ${s.accent}; color:#212529; padding:12px 16px; border-radius:12px; font-size:13px; line-height:1.45; display:flex; align-items:flex-start; gap:10px; box-shadow:0 12px 28px rgba(15,23,42,0.14); transition:opacity .22s ease, transform .22s ease; white-space:pre-line;`;
+    toast.innerHTML = `<i class="fas ${s.icon}" style="color:${s.color}; margin-top:2px; font-size:15px;"></i><span style="flex:1; color:#212529;">${escapeAdminToastHtml(message)}</span>`;
+    const dismiss = () => {
+        toast.style.opacity = '0';
+        toast.style.transform = 'translateY(-6px)';
+        setTimeout(() => toast.remove(), 220);
+    };
+    toast.addEventListener('click', dismiss);
+    container.appendChild(toast);
+    setTimeout(dismiss, durationMs);
+    return true;
+};
+
+// Reemplaza alert() nativo en Portal Contador por Toasts corporativos no bloqueantes
+function alert(message) {
+    if (typeof window !== 'undefined' && typeof window.showAdminToast === 'function' && window.showAdminToast(String(message ?? ''))) {
+        return;
+    }
+    if (typeof window !== 'undefined' && typeof window.alert === 'function') {
+        window.alert(message);
+    }
+}
+
+function formatRegimenLabel(regimen) {
+    const norm = String(regimen || '').trim().toUpperCase();
+    if (norm === 'SEGUNDA_CATEGORIA_HONORARIOS') return '2ª Categoría (Honorarios)';
+    if (norm === 'PRO_PYME_TRANSPARENTE') return 'Pro Pyme Transparente (14 D8)';
+    if (norm === 'REGIMEN_GENERAL') return 'Régimen General (14 A)';
+    return 'Pro Pyme General (14 D3)';
+}
+
+if (typeof document !== 'undefined' && !window.__svAdminEscModalBound) {
+    window.__svAdminEscModalBound = true;
+    document.addEventListener('keydown', (e) => {
+        if (e.key !== 'Escape') return;
+        const modals = Array.from(document.querySelectorAll('.modal-overlay, .modal, #modal-add-client, #modal-cuenta, #modal-variables-nomina, #modal-preview-nomina, #modal-manual-dte, #modal-clasificar-documento, #modal-responder-alerta'))
+            .filter(el => el && window.getComputedStyle(el).display !== 'none');
+        if (modals.length > 0) {
+            modals[modals.length - 1].style.display = 'none';
+        }
+    });
+}
+
 function safeAdminError(err, fallback = 'No se pudo completar la operación. Intenta nuevamente.', httpStatus) {
     if (typeof window !== 'undefined' && window.SVErrorSanitizer) {
         return window.SVErrorSanitizer.handleUiError(err, fallback, { httpStatus });
@@ -731,7 +803,8 @@ function renderClientesTable(filter) {
         regBadge.style.cssText = health.regimen === 'SEGUNDA_CATEGORIA_HONORARIOS'
             ? 'font-size:10px;background:#f3e8ff;color:#7e22ce;border:1px solid #d8b4fe;font-weight:600;'
             : 'font-size:10px;background:#dbeafe;color:#1d4ed8;border:1px solid #93c5fd;font-weight:600;';
-        regBadge.textContent = health.regimen;
+        regBadge.textContent = formatRegimenLabel(health.regimen);
+        regBadge.title = health.regimen;
         metaBadges.appendChild(regBadge);
 
         const opBadge = document.createElement('span');
@@ -5711,46 +5784,36 @@ async function generateLibroRemuneraciones() {
 }
 
 async function generatePreviredCSV() {
-    const data = await fetchLiquidaciones();
-    if (!data) return;
-
-    // Versión simplificada de PreviRed (Formato 105 columnas)
-    // Aquí generaremos un CSV delimitado por punto y coma (;) con las columnas básicas
-    
-    let csvContent = "";
-    
-    data.forEach(row => {
-        // Estructura muy básica de ejemplo. PreviRed real requiere largos fijos o delimitadores específicos y códigos numéricos.
-        // RUT Trabajador sin guion
-        const rutCompleto = String(row.RUT_TRABAJADOR).replace(/\./g, '');
-        const rutNum = rutCompleto.split('-')[0];
-        const rutDv = rutCompleto.split('-')[1];
-
-        // Rellenar con punto y coma (ejemplo didáctico simplificado)
-        const linea = [
-            rutNum,             // 1. RUT
-            rutDv,              // 2. DV
-            "", "", "",         // Nombres y Apellidos (Ideal traerlos del maestro, los dejaremos vacíos para que PreviRed los tome de su base si existen)
-            row.TOTAL_IMPONIBLE, // Renta Imponible AFP
-            row.DESC_AFP,       // Cotización Obligatoria AFP
-            row.TOTAL_IMPONIBLE, // Renta Imponible Salud
-            row.DESC_SALUD,     // Cotización Salud
-            row.TOTAL_IMPONIBLE, // Renta Imponible Seguro Cesantía
-            row.DESC_CESANTIA   // Cotización Seguro Cesantía
-        ].join(';');
-
-        csvContent += linea + "\r\n";
-    });
-
-    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-    const link = document.createElement("a");
-    const url = URL.createObjectURL(blob);
-    link.setAttribute("href", url);
-    link.setAttribute("download", `Previred_${new Date().getTime()}.csv`);
-    link.style.visibility = 'hidden';
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+    const clienteId = document.getElementById('admin-rem-filter-cliente')?.value || currentClientRut || '';
+    const periodo = document.getElementById('var-periodo')?.value || new Date().toISOString().slice(0, 7);
+    if (!clienteId) {
+        alert('Selecciona un cliente de 1ª Categoría en Remuneraciones para exportar el archivo Previred.');
+        return;
+    }
+    try {
+        const response = await fetch(`/api/remuneraciones/previred?clienteId=${encodeURIComponent(clienteId)}&periodo=${encodeURIComponent(periodo)}`, {
+            headers: await adminAuthHeaders()
+        });
+        if (!response.ok) {
+            const errData = await response.json().catch(() => ({}));
+            alert(safeAdminError(errData.error, 'No se pudo generar el archivo plano Previred (105 campos).', response.status));
+            return;
+        }
+        const csvText = await response.text();
+        const blob = new Blob([csvText], { type: 'text/csv;charset=utf-8;' });
+        const link = document.createElement('a');
+        const url = URL.createObjectURL(blob);
+        link.setAttribute('href', url);
+        link.setAttribute('download', `Previred_${clienteId.replace(/[^0-9kK]/g, '')}_${periodo}.csv`);
+        link.style.visibility = 'hidden';
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        URL.revokeObjectURL(url);
+        alert(`Archivo plano Previred (105 campos) descargado para ${periodo}.`);
+    } catch (error) {
+        alert(safeAdminError(error, 'Error de conexión al exportar archivo Previred.'));
+    }
 }
 
 async function generatePDFLiquidaciones() {
@@ -8927,13 +8990,15 @@ function renderGlobalTenantHeader(activeClient) {
     if (badge) {
         if (!activeClient) {
             badge.textContent = 'CARTERA';
-            badge.style.cssText = 'background: rgba(148,163,184,0.16); color: #cbd5e1; border: 1px solid rgba(148,163,184,0.28); font-size: 10px; white-space: nowrap;';
+            badge.style.cssText = 'background: #f1f5f9; color: #475569; border: 1px solid #cbd5e1; font-size: 10.5px; font-weight: 700; white-space: nowrap;';
         } else if (regimen === 'SEGUNDA_CATEGORIA_HONORARIOS') {
-            badge.textContent = 'SEGUNDA_CATEGORIA_HONORARIOS';
-            badge.style.cssText = 'background: rgba(168,85,247,0.22); color: #e9d5ff; border: 1px solid rgba(168,85,247,0.45); font-size: 10px; white-space: nowrap;';
+            badge.textContent = formatRegimenLabel(regimen);
+            badge.title = regimen;
+            badge.style.cssText = 'background: #f3e8ff; color: #7e22ce; border: 1px solid #d8b4fe; font-size: 10.5px; font-weight: 700; white-space: nowrap;';
         } else {
-            badge.textContent = 'PRO_PYME_GENERAL';
-            badge.style.cssText = 'background: rgba(59,130,246,0.2); color: #bfdbfe; border: 1px solid rgba(59,130,246,0.4); font-size: 10px; white-space: nowrap;';
+            badge.textContent = formatRegimenLabel(regimen);
+            badge.title = regimen;
+            badge.style.cssText = 'background: #dbeafe; color: #1d4ed8; border: 1px solid #93c5fd; font-size: 10.5px; font-weight: 700; white-space: nowrap;';
         }
     }
 

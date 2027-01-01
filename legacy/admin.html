@@ -3924,7 +3924,7 @@
     <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.5.28/jspdf.plugin.autotable.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/xlsx/dist/xlsx.full.min.js"></script>
-    <script src="./js/admin.js?v=20270101h"></script>
+    <script src="./js/admin.js?v=20270101i"></script>
     <script>
         firebase.auth().onAuthStateChanged(async (user) => {
             const loginTarget = `login.html${window.useFirebaseEmulator ? '?firebaseEmulator=1' : ''}`;
@@ -4585,5 +4585,7 @@
         </div>
     </div>
 
+    <!-- Contenedor de Notificaciones Toast Corporativas (Portal Contador) -->
+    <div id="sv-admin-toast-container" aria-live="polite" style="position: fixed; top: 20px; right: 20px; z-index: 10050; display: flex; flex-direction: column; gap: 10px; max-width: 380px; pointer-events: none;"></div>
 </body>
 </html>

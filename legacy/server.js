@@ -44,6 +44,7 @@ const reconciliationEngine = require('./reconciliationEngine.js');
 const clientActivity = require('./clientActivity.js');
 const f29Engine = require('./f29Engine.js');
 const f22Engine = require('./f22Engine.js');
+const previredExporter = require('./previredExporter.js');
 const serviceCatalog = require('./serviceCatalog.js');
 const miNegocioDomain = require('./miNegocioDomain.js');
 const periodLock = require('./periodLock.js');
@@ -1967,6 +1968,57 @@ app.get('/api/admin/variables-cliente', async (req, res) => {
 const { procesarNomina } = require('./remuneraciones');
 
 // GET /api/remuneraciones/trabajadores — lista trabajadores filtrados estrictamente por clienteId / rutCliente (aislamiento por tenant)
+// GET /api/remuneraciones/previred — exporta archivo plano oficial Previred (105 campos delimitados por ;)
+app.get('/api/remuneraciones/previred', httpSecurity.requireAdmin, async (req, res) => {
+    try {
+        if (!req.isAdmin) {
+            return res.status(403).json({ success: false, error: 'Solo el contador puede exportar archivos Previred.' });
+        }
+        const clienteId = String(req.query.clienteId || '').trim();
+        const periodo = String(req.query.periodo || '').trim();
+        if (!clienteId || !/^\d{4}-(0[1-9]|1[0-2])$/.test(periodo)) {
+            return res.status(400).json({ success: false, error: 'Debes indicar clienteId y período válido (YYYY-MM).' });
+        }
+        if (!db) {
+            return res.status(503).json({ success: false, error: 'Base de datos no disponible para generar archivo Previred.' });
+        }
+        const resolvedClient = await findClientByIdentifier(clienteId);
+        const targetClientId = resolvedClient ? resolvedClient.id : clienteId;
+        const [liqsSnap, workersSnap] = await Promise.all([
+            db.collection(`clientes/${targetClientId}/liquidaciones`).where('periodo', '==', periodo).get(),
+            db.collection(`clientes/${targetClientId}/trabajadores`).get()
+        ]);
+        if (liqsSnap.empty) {
+            return res.status(404).json({ success: false, error: `No hay liquidaciones emitidas para ${periodo}. Genera las liquidaciones del período antes de exportar Previred.` });
+        }
+        const workersById = new Map();
+        workersSnap.forEach(docSnap => {
+            const w = docSnap.data() || {};
+            workersById.set(docSnap.id, { id: docSnap.id, ...w });
+            if (w.RUT_TRABAJADOR) workersById.set(String(w.RUT_TRABAJADOR).trim(), { id: docSnap.id, ...w });
+        });
+        const records = [];
+        liqsSnap.forEach(docSnap => {
+            const d = docSnap.data() || {};
+            const liq = d.liquidacion || d;
+            const wKey = d.trabajadorId || liq.rut_trabajador || '';
+            records.push({
+                periodo,
+                liquidacion: liq,
+                trabajador: workersById.get(wKey) || workersById.get(liq.rut_trabajador) || { RUT_TRABAJADOR: wKey }
+            });
+        });
+        const { content } = previredExporter.buildPreviredFile(records, { periodo });
+        const safeRut = targetClientId.replace(/[^0-9kK]/g, '');
+        res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+        res.setHeader('Content-Disposition', `attachment; filename="Previred_${safeRut}_${periodo}.csv"`);
+        return res.send(content);
+    } catch (error) {
+        console.error('Error generando archivo Previred:', errorSanitizer.sanitizeForLog(error));
+        return res.status(500).json({ success: false, error: 'No se pudo generar el archivo plano Previred.' });
+    }
+});
+
 app.get('/api/remuneraciones/trabajadores', httpSecurity.requireAdmin, async (req, res) => {
     if (!db) return res.json({ success: true, data: [] });
     try {
@@ -2476,10 +2528,12 @@ app.post('/api/remuneraciones/generar-pdf', httpSecurity.requireAdmin, async (re
         doc.font('Helvetica-Bold').fontSize(8.5).fillColor(INK).text('Firma Trabajador (Recibí Conforme)', MR - 15 - sigW, sigY + 6, { width: sigW, align: 'center' });
         doc.font('Helvetica').fontSize(7.5).fillColor(SUBTLE).text(`RUT: ${liquidacion.rut_trabajador || workerMeta.rut || '-'}  ·  Fecha: ____/____/________`, MR - 15 - sigW, sigY + 18, { width: sigW, align: 'center' });
 
-        // ── PIE DE PÁGINA DISCRETO ─────────────────────────────────
+        // ── PIE DE PÁGINA DISCRETO CON CÓDIGO VERIFICADOR ──────────
+        const verificationSeed = `${employerInfo.rut || clienteId}|${liquidacion.rut_trabajador || trabajadorId}|${periodo}|${Math.round(Number(liquidacion.total_imponible || 0))}|${Math.round(Number(liquidacion.liquido_pago || 0))}`;
+        const verificationCode = 'SV-LIQ-' + documentClassification.computeFileHash(Buffer.from(verificationSeed, 'utf8')).slice(0, 8).toUpperCase();
         doc.moveTo(ML, H - 36).lineTo(MR, H - 36).strokeColor('#e2e8f0').lineWidth(0.6).stroke();
         doc.font('Helvetica').fontSize(7.5).fillColor(SUBTLE)
-            .text(`Documento emitido conforme al Art. 54 del Código del Trabajo · Procesado vía SV Contabilidades (svcontabilidades.cl)`, ML, H - 26, { width: CW, align: 'center' });
+            .text(`Documento emitido conforme al Art. 54 del Código del Trabajo · Procesado vía SV Contabilidades · Cód. Verificación: ${verificationCode}`, ML, H - 26, { width: CW, align: 'center' });
 
         doc.end();
 
