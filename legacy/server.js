@@ -43,6 +43,7 @@ const documentClassification = require('./documentClassification.js');
 const reconciliationEngine = require('./reconciliationEngine.js');
 const clientActivity = require('./clientActivity.js');
 const f29Engine = require('./f29Engine.js');
+const f22Engine = require('./f22Engine.js');
 const serviceCatalog = require('./serviceCatalog.js');
 const miNegocioDomain = require('./miNegocioDomain.js');
 const periodLock = require('./periodLock.js');
@@ -4057,6 +4058,238 @@ app.get('/api/admin/f29/historial', async (req, res) => {
         res.json({ success: true, data });
     } catch (error) {
         console.error('Error cargando historial F29:', error);
+        res.status(500).json({ success: false, error: error.message });
+    }
+});
+
+// =========================================================================
+// FORMULARIO 22 (F22 — DECLARACIÓN ANUAL DE IMPUESTO A LA RENTA)
+// =========================================================================
+
+// POST /api/admin/f22/calcular — calcula F22 anual desde asientos, RCV, F29, honorarios y ejercicios
+app.post('/api/admin/f22/calcular', async (req, res) => {
+    try {
+        if (!req.isAdmin) return res.status(403).json({ success: false, error: 'Solo el contador puede calcular el F22.' });
+        if (!db) return res.status(503).json({ success: false, error: 'Firestore no está disponible.' });
+
+        const {
+            rutCliente,
+            anioComercial,
+            regimenOverride,
+            ajustes = {},
+            propuestaSii = {}
+        } = req.body || {};
+
+        if (!rutCliente) {
+            return res.status(400).json({ success: false, error: 'Debe seleccionar un cliente.' });
+        }
+
+        const client = await findClientByIdentifier(rutCliente);
+        if (!client) return res.status(404).json({ success: false, error: 'Cliente no encontrado.' });
+
+        const year = f22Engine.normalizeAnioComercial(anioComercial);
+        const anioTributario = year + 1;
+        const regimenEfectivo = regimenOverride || client.data.regimenTributario || client.data.REGIMEN_TRIBUTARIO || f22Engine.REGIMEN_PRO_PYME_GENERAL;
+
+        const [
+            asientosSnap,
+            facturasSnap,
+            impuestosSnap,
+            honorariosSnap,
+            ejercicioSnap,
+            parametrosSnap,
+            f22GuardadoSnap
+        ] = await Promise.all([
+            db.collection(`clientes/${client.id}/asientos`).get(),
+            db.collection(`clientes/${client.id}/facturas`).get(),
+            db.collection(`clientes/${client.id}/impuestos`).get(),
+            db.collection(`clientes/${client.id}/honorarios`).get(),
+            db.collection(`clientes/${client.id}/ejercicios`).doc(String(year)).get(),
+            db.collection('parametrosLegales').doc(String(year)).get(),
+            db.collection(`clientes/${client.id}/f22`).doc(`AT${anioTributario}`).get()
+        ]);
+
+        const asientos = asientosSnap.docs.map(d => ({ id: d.id, ...d.data() }));
+        const facturas = facturasSnap.docs.map(d => ({ id: d.id, ...d.data() }));
+        const impuestosF29 = impuestosSnap.docs.map(d => ({ id: d.id, ...d.data() }));
+        const honorarios = honorariosSnap.docs.map(d => ({ id: d.id, ...d.data() }));
+        const ejercicio = ejercicioSnap.exists ? ejercicioSnap.data() : null;
+        const parametrosLegales = parametrosSnap.exists ? parametrosSnap.data() : null;
+        const guardado = f22GuardadoSnap.exists ? { id: f22GuardadoSnap.id, ...f22GuardadoSnap.data() } : null;
+
+        const mergedPropuesta = (propuestaSii && Object.keys(propuestaSii).length > 0)
+            ? propuestaSii
+            : (guardado && guardado.propuestaSii ? guardado.propuestaSii : {});
+
+        const resultado = f22Engine.calculateF22FromRecords({
+            anioComercial: year,
+            regimenTributario: regimenEfectivo,
+            asientos,
+            facturas,
+            impuestosF29,
+            honorarios,
+            ejercicio,
+            parametrosLegales,
+            ajustes,
+            propuestaSii: mergedPropuesta
+        });
+
+        res.json({
+            success: true,
+            cliente: {
+                id: client.id,
+                rut: client.data.rut || client.data.RUT || client.id,
+                nombre: client.data.nombre || client.data.NOMBRE || client.data.RAZON_SOCIAL || client.id,
+                regimenTributario: regimenEfectivo
+            },
+            data: resultado,
+            guardado
+        });
+    } catch (error) {
+        console.error('Error calculando F22:', errorSanitizer.sanitizeForLog(error));
+        res.status(500).json({ success: false, error: error.message });
+    }
+});
+
+// POST /api/admin/f22/guardar — persiste el F22 anual con trazabilidad de auditoría
+app.post('/api/admin/f22/guardar', async (req, res) => {
+    try {
+        if (!req.isAdmin) return res.status(403).json({ success: false, error: 'Solo el contador puede guardar o declarar el F22.' });
+        if (!db) return res.status(503).json({ success: false, error: 'Firestore no está disponible.' });
+
+        const {
+            rutCliente,
+            anioComercial,
+            regimenOverride,
+            ajustes = {},
+            propuestaSii = {},
+            estado = 'BORRADOR',
+            folioSii = '',
+            observaciones = '',
+            notificarCliente = false
+        } = req.body || {};
+
+        if (!rutCliente) return res.status(400).json({ success: false, error: 'Falta rutCliente.' });
+
+        const client = await findClientByIdentifier(rutCliente);
+        if (!client) return res.status(404).json({ success: false, error: 'Cliente no encontrado.' });
+
+        const year = f22Engine.normalizeAnioComercial(anioComercial);
+        const anioTributario = year + 1;
+        const estadoNorm = f22Engine.normalizeF22Estado(estado);
+        const regimenEfectivo = regimenOverride || client.data.regimenTributario || client.data.REGIMEN_TRIBUTARIO || f22Engine.REGIMEN_PRO_PYME_GENERAL;
+
+        const [
+            asientosSnap,
+            facturasSnap,
+            impuestosSnap,
+            honorariosSnap,
+            ejercicioSnap,
+            parametrosSnap
+        ] = await Promise.all([
+            db.collection(`clientes/${client.id}/asientos`).get(),
+            db.collection(`clientes/${client.id}/facturas`).get(),
+            db.collection(`clientes/${client.id}/impuestos`).get(),
+            db.collection(`clientes/${client.id}/honorarios`).get(),
+            db.collection(`clientes/${client.id}/ejercicios`).doc(String(year)).get(),
+            db.collection('parametrosLegales').doc(String(year)).get()
+        ]);
+
+        const resultado = f22Engine.calculateF22FromRecords({
+            anioComercial: year,
+            regimenTributario: regimenEfectivo,
+            asientos: asientosSnap.docs.map(d => ({ id: d.id, ...d.data() })),
+            facturas: facturasSnap.docs.map(d => ({ id: d.id, ...d.data() })),
+            impuestosF29: impuestosSnap.docs.map(d => ({ id: d.id, ...d.data() })),
+            honorarios: honorariosSnap.docs.map(d => ({ id: d.id, ...d.data() })),
+            ejercicio: ejercicioSnap.exists ? ejercicioSnap.data() : null,
+            parametrosLegales: parametrosSnap.exists ? parametrosSnap.data() : null,
+            ajustes,
+            propuestaSii
+        });
+
+        const docId = `AT${anioTributario}`;
+        const actorEmail = (req.user && (req.user.email || req.user.uid)) || 'admin';
+        const nowIso = new Date().toISOString();
+
+        const f22Doc = {
+            id: docId,
+            anioComercial: year,
+            anioTributario,
+            regimenCodigo: resultado.regimen.codigo,
+            regimenEtiqueta: resultado.regimen.etiqueta,
+            fuenteIngresos: resultado.fuenteIngresos,
+            estado: estadoNorm,
+            folioSii: String(folioSii || '').trim().slice(0, 60),
+            observaciones: String(observaciones || '').trim().slice(0, 800),
+            ajustes,
+            propuestaSii,
+            parametrosAplicados: resultado.parametrosAplicados,
+            ingresosTributarios: resultado.calculo.ingresosTributarios,
+            egresosTributarios: resultado.calculo.egresosTributarios,
+            baseImponibleRli: resultado.calculo.baseImponibleRli,
+            perdidaTributariaEjercicio: resultado.calculo.perdidaTributariaEjercicio,
+            tasaIdpc: resultado.calculo.tasaIdpc,
+            impuestoDeterminado: resultado.calculo.impuestoDeterminado,
+            totalPpm: resultado.calculo.totalPpm,
+            totalCreditos: resultado.calculo.totalCreditos,
+            impuestoAPagar: resultado.calculo.impuestoAPagar,
+            devolucionSolicitada: resultado.calculo.devolucionSolicitada,
+            baseAsignableSocios: resultado.calculo.baseAsignableSocios,
+            contrasteEstado: resultado.contrasteEstado,
+            contrasteDiferencias: resultado.contrasteDiferencias,
+            lineasF22: resultado.lineasF22,
+            alertas: resultado.alertas,
+            guardadoPor: actorEmail,
+            actualizadoEn: nowIso,
+            fechaDeclaracion: estadoNorm === 'DECLARADO' || estadoNorm === 'RECTIFICADO' ? nowIso : null
+        };
+
+        await db.collection(`clientes/${client.id}/f22`).doc(docId).set(f22Doc, { merge: true });
+
+        if (notificarCliente) {
+            const resumenMonto = f22Doc.impuestoAPagar > 0
+                ? `Impuesto a pagar: $${Number(f22Doc.impuestoAPagar).toLocaleString('es-CL')}`
+                : f22Doc.devolucionSolicitada > 0
+                    ? `Devolución solicitada: $${Number(f22Doc.devolucionSolicitada).toLocaleString('es-CL')}`
+                    : 'Saldo $0 (sin pago ni devolución)';
+            await emitClientNotification(client.id, {
+                tipo: 'impuestos',
+                severidad: estadoNorm === 'DECLARADO' ? 'media' : 'baja',
+                titulo: `F22 AT ${anioTributario} (${estadoNorm})`,
+                mensaje: `${resumenMonto} · Base Imponible: $${Number(f22Doc.baseImponibleRli).toLocaleString('es-CL')}${f22Doc.folioSii ? ` · Folio SII ${f22Doc.folioSii}` : ''}.`,
+                destinoVista: 'view-impuestos'
+            });
+        }
+
+        res.json({
+            success: true,
+            data: f22Doc,
+            message: `F22 AT ${anioTributario} (AC ${year}) guardado en estado "${estadoNorm}".`
+        });
+    } catch (error) {
+        console.error('Error guardando F22:', errorSanitizer.sanitizeForLog(error));
+        res.status(500).json({ success: false, error: error.message });
+    }
+});
+
+// GET /api/admin/f22/historial — lista historial F22 anual de un cliente
+app.get('/api/admin/f22/historial', async (req, res) => {
+    try {
+        if (!req.isAdmin) return res.status(403).json({ success: false, error: 'Solo el contador puede ver el historial F22.' });
+        if (!db) return res.status(503).json({ success: false, error: 'Firestore no está disponible.' });
+
+        const { rutCliente } = req.query;
+        if (!rutCliente) return res.status(400).json({ success: false, error: 'Falta rutCliente.' });
+
+        const client = await findClientByIdentifier(rutCliente);
+        if (!client) return res.status(404).json({ success: false, error: 'Cliente no encontrado.' });
+
+        const snap = await db.collection(`clientes/${client.id}/f22`).orderBy('anioTributario', 'desc').get();
+        const data = snap.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+        res.json({ success: true, data });
+    } catch (error) {
+        console.error('Error cargando historial F22:', errorSanitizer.sanitizeForLog(error));
         res.status(500).json({ success: false, error: error.message });
     }
 });

@@ -454,6 +454,7 @@ function populateClientSelects(clientes) {
         document.getElementById('admin-rem-empresa'),
         document.getElementById('admin-conciliacion-rut'),
         document.getElementById('imp-rut-cliente'),
+        document.getElementById('f22-rut-cliente'),
         document.getElementById('admin-rcv-rut'),
         document.getElementById('admin-contabilidad-rut'),
         document.getElementById('admin-honorarios-rut'),
@@ -6773,6 +6774,441 @@ async function loadTaxProfile() {
 }
 
 // ==========================================
+// FORMULARIO 22 (F22 — RENTA ANUAL)
+// ==========================================
+let currentImpuestosTab = 'f29';
+let currentF22Data = null;
+let currentF22PropuestaSii = {};
+
+window.switchImpuestosTab = function(tab) {
+    const target = tab === 'f22' ? 'f22' : 'f29';
+    currentImpuestosTab = target;
+    const panelF29 = document.getElementById('imp-tab-f29');
+    const panelF22 = document.getElementById('imp-tab-f22');
+    const btnDeclF29 = document.getElementById('btn-open-declarar-f29');
+    if (panelF29) panelF29.style.display = target === 'f29' ? 'block' : 'none';
+    if (panelF22) panelF22.style.display = target === 'f22' ? 'block' : 'none';
+    if (btnDeclF29) btnDeclF29.style.display = target === 'f29' ? '' : 'none';
+
+    document.querySelectorAll('[data-imp-tab]').forEach(btn => {
+        btn.classList.toggle('active', btn.dataset.impTab === target);
+    });
+
+    const activeRut = (document.getElementById('f22-rut-cliente')?.value || document.getElementById('imp-rut-cliente')?.value || currentClientRut || '').trim();
+    if (target === 'f22' && activeRut) {
+        const f22Sel = document.getElementById('f22-rut-cliente');
+        if (f22Sel && f22Sel.value !== activeRut && Array.from(f22Sel.options).some(o => o.value === activeRut)) {
+            f22Sel.value = activeRut;
+        }
+        calcularF22DesdeRegistros(false);
+    } else if (target === 'f29' && activeRut) {
+        calcularF29DesdeRegistros(false);
+    }
+};
+
+function readF22AjustesFromUi(useParamInputs) {
+    if (!useParamInputs) return {};
+    const numVal = (id) => {
+        const el = document.getElementById(id);
+        if (!el || String(el.value).trim() === '') return undefined;
+        const n = Number(el.value);
+        return Number.isFinite(n) ? n : undefined;
+    };
+    const tipoGastoEl = document.getElementById('f22-param-tipo-gasto');
+    const ppmPrimera = numVal('f22-param-ppm-adicional');
+    const ppmSegunda = numVal('f22-param-ppm-vol');
+    const isSegunda = document.getElementById('f22-params-segunda')?.style.display !== 'none';
+    const ajustes = {};
+    const setIfDef = (key, val) => { if (val !== undefined) ajustes[key] = val; };
+
+    setIfDef('tasaIdpc', numVal('f22-param-tasa-idpc'));
+    setIfDef('agregadosGastosRechazados', numVal('f22-param-agregados'));
+    setIfDef('deduccionesTributarias', numVal('f22-param-deducciones'));
+    setIfDef('perdidaTributariaArrastre', numVal('f22-param-perdida-arrastre'));
+    setIfDef('creditoActivoFijo', numVal('f22-param-credito-af'));
+    setIfDef('otrosCreditos', numVal('f22-param-otros-creditos'));
+    setIfDef('ppmAdicional', isSegunda ? ppmSegunda : ppmPrimera);
+    setIfDef('gastosEfectivosHonorarios', numVal('f22-param-gastos-efectivos'));
+    setIfDef('utmDiciembre', numVal('f22-param-utm-dic'));
+    if (tipoGastoEl && tipoGastoEl.value) ajustes.tipoGastoHonorarios = tipoGastoEl.value;
+    return ajustes;
+}
+
+window.calcularF22DesdeRegistros = async function(useParamInputs = false) {
+    const rutSel = document.getElementById('f22-rut-cliente');
+    const rut = (rutSel?.value || document.getElementById('imp-rut-cliente')?.value || currentClientRut || '').trim();
+    const anioEl = document.getElementById('f22-anio-comercial');
+    const regimenEl = document.getElementById('f22-regimen');
+    if (!rut) {
+        const ws = document.getElementById('f22-workspace');
+        const bar = document.getElementById('f22-profile-bar');
+        if (ws) ws.style.display = 'none';
+        if (bar) bar.style.display = 'none';
+        return;
+    }
+    const anioComercial = Number(anioEl?.value) || (new Date().getFullYear() - 1);
+    if (anioEl && !anioEl.value) anioEl.value = String(anioComercial);
+
+    const btn = document.getElementById('btn-calcular-f22');
+    if (btn) {
+        btn.disabled = true;
+        btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Calculando...';
+    }
+
+    try {
+        const ajustes = readF22AjustesFromUi(useParamInputs);
+        const payload = {
+            rutCliente: rut,
+            anioComercial,
+            regimenOverride: regimenEl?.value || '',
+            ajustes,
+            propuestaSii: useParamInputs ? currentF22PropuestaSii : {}
+        };
+        const res = await fetch(`${API_BASE_URL}/admin/f22/calcular`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', ...await adminAuthHeaders() },
+            body: JSON.stringify(payload)
+        });
+        const result = await res.json();
+        if (!res.ok || !result.success) {
+            throw new Error(result.error || 'No se pudo calcular el F22.');
+        }
+
+        currentF22Data = result.data;
+        const guardado = result.guardado || null;
+        if (!useParamInputs) {
+            currentF22PropuestaSii = (guardado && guardado.propuestaSii && typeof guardado.propuestaSii === 'object')
+                ? { ...guardado.propuestaSii }
+                : {};
+        }
+
+        renderF22Result(result.data, guardado, useParamInputs);
+        cargarHistorialF22Admin(rut);
+    } catch (error) {
+        console.error('Error calculando F22:', window.SVErrorSanitizer ? window.SVErrorSanitizer.sanitizeForLog(error) : 'calc_f22_error');
+        alert(safeAdminError(error, 'No se pudo calcular el Formulario 22.'));
+    } finally {
+        if (btn) {
+            btn.disabled = false;
+            btn.innerHTML = '<i class="fas fa-calculator"></i> Calcular F22';
+        }
+    }
+};
+
+function renderF22Result(data, guardado, preserveInputs) {
+    if (!data) return;
+    const bar = document.getElementById('f22-profile-bar');
+    const ws = document.getElementById('f22-workspace');
+    if (bar) bar.style.display = 'block';
+    if (ws) ws.style.display = 'block';
+
+    const reg = data.regimen || {};
+    const calc = data.calculo || {};
+    const params = data.parametrosAplicados || {};
+    const fuentes = data.resumenFuentes || {};
+
+    const setText = (id, text) => { const el = document.getElementById(id); if (el) el.textContent = text; };
+    setText('f22-lbl-at', `AT ${data.anioTributario} (AC ${data.anioComercial})`);
+    setText('f22-lbl-regimen', reg.etiqueta || reg.codigo || '-');
+    setText('f22-lbl-fuente', data.fuenteIngresos === 'CONTABILIDAD' ? 'Contabilidad (Asientos)' : (data.fuenteIngresos === 'HONORARIOS' ? 'Boletas de Honorarios' : 'RCV / DTEs (Referencial)'));
+    setText('f22-lbl-f29-meses', `${fuentes.f29 ? fuentes.f29.mesesDeclaradosCount : 0}/12`);
+
+    const badge = document.getElementById('f22-estado-actual-badge');
+    if (badge) {
+        const st = guardado ? String(guardado.estado || 'BORRADOR').toUpperCase() : 'SIN GUARDAR';
+        badge.textContent = guardado ? `${st}${guardado.folioSii ? ` · Folio ${guardado.folioSii}` : ''}` : 'Sin guardar';
+        badge.style.background = st === 'DECLARADO' ? 'rgba(74,222,128,0.18)' : (st === 'LISTO_PARA_DECLARAR' ? 'rgba(96,165,250,0.2)' : 'rgba(255,255,255,0.08)');
+        badge.style.color = st === 'DECLARADO' ? '#4ade80' : (st === 'LISTO_PARA_DECLARAR' ? '#93c5fd' : '#cbd5e1');
+    }
+
+    const isSegunda = reg.codigo === 'SEGUNDA_CATEGORIA_HONORARIOS';
+    const p1 = document.getElementById('f22-params-primera');
+    const p2 = document.getElementById('f22-params-segunda');
+    if (p1) p1.style.display = isSegunda ? 'none' : 'grid';
+    if (p2) p2.style.display = isSegunda ? 'grid' : 'none';
+
+    if (!preserveInputs) {
+        const setVal = (id, val) => { const el = document.getElementById(id); if (el) el.value = val; };
+        setVal('f22-param-tasa-idpc', params.tasaIdpc ?? 12.5);
+        setVal('f22-param-agregados', calc.agregadosGastosRechazados ?? 0);
+        setVal('f22-param-deducciones', calc.deduccionesTributarias ?? 0);
+        setVal('f22-param-perdida-arrastre', calc.perdidaTributariaArrastre ?? 0);
+        setVal('f22-param-credito-af', calc.creditoActivoFijo ?? 0);
+        setVal('f22-param-otros-creditos', calc.otrosCreditos ?? 0);
+        setVal('f22-param-ppm-adicional', calc.ppmAdicional ?? 0);
+        setVal('f22-param-ppm-vol', calc.ppmAdicional ?? 0);
+        setVal('f22-param-utm-dic', params.utmDiciembre ?? '');
+        setVal('f22-param-tipo-gasto', params.tipoGastoHonorarios || 'PRESUNTO_30');
+        setVal('f22-param-gastos-efectivos', guardado?.ajustes?.gastosEfectivosHonorarios ?? 0);
+
+        if (guardado) {
+            setVal('f22-save-estado', guardado.estado || 'BORRADOR');
+            setVal('f22-save-folio', guardado.folioSii || '');
+            setVal('f22-save-obs', guardado.observaciones || '');
+        } else {
+            setVal('f22-save-estado', 'BORRADOR');
+            setVal('f22-save-folio', '');
+            setVal('f22-save-obs', '');
+        }
+    }
+
+    // Alertas de auditoría
+    const alertasDiv = document.getElementById('f22-alertas');
+    if (alertasDiv) {
+        const alertas = Array.isArray(data.alertas) ? data.alertas : [];
+        if (alertas.length === 0) {
+            alertasDiv.style.display = 'none';
+            alertasDiv.innerHTML = '';
+        } else {
+            alertasDiv.style.display = 'block';
+            alertasDiv.innerHTML = alertas.map(a => {
+                const isWarn = a.nivel === 'warning';
+                const bg = isWarn ? 'rgba(245,158,11,0.12)' : 'rgba(96,165,250,0.10)';
+                const border = isWarn ? 'rgba(245,158,11,0.4)' : 'rgba(96,165,250,0.35)';
+                const color = isWarn ? '#fde68a' : '#bfdbfe';
+                const icon = isWarn ? 'fa-exclamation-triangle' : 'fa-info-circle';
+                return `<div style="background:${bg}; border:1px solid ${border}; color:${color}; padding:10px 14px; border-radius:8px; font-size:12.5px; margin-bottom:8px; display:flex; gap:10px; align-items:flex-start;"><i class="fas ${icon}" style="margin-top:2px;"></i><span>${escapeDocHtml(a.mensaje)}</span></div>`;
+            }).join('');
+        }
+    }
+
+    // KPIs
+    setText('f22-kpi-ingresos', formatF29Money(calc.ingresosTributarios));
+    setText('f22-kpi-egresos', `${isSegunda ? 'Gastos deducidos' : 'Egresos'}: ${formatF29Money(calc.egresosTributarios)}`);
+    setText('f22-kpi-base', formatF29Money(calc.baseImponibleRli));
+    setText('f22-kpi-perdida', calc.perdidaTributariaEjercicio > 0
+        ? `Pérdida ejercicio: ${formatF29Money(calc.perdidaTributariaEjercicio)}`
+        : (calc.baseAsignableSocios > 0 ? `Asignable socios (DJ 1947): ${formatF29Money(calc.baseAsignableSocios)}` : 'Sin pérdida del ejercicio'));
+    setText('f22-kpi-impuesto-label', isSegunda ? 'IGC Determinado (Art. 52)' : 'IDPC Determinado');
+    setText('f22-kpi-impuesto', formatF29Money(calc.impuestoDeterminado));
+    setText('f22-kpi-tasa', isSegunda
+        ? (calc.igcDetalle ? `Tramo ${calc.igcDetalle.tramoAplicado} · ${(calc.igcDetalle.factor * 100).toFixed(1)}%` : 'IGC Anual')
+        : (reg.exentoIdpc ? 'Exento IDPC (0%)' : `Tasa IDPC: ${calc.tasaIdpc}%`));
+    setText('f22-kpi-creditos', formatF29Money(calc.totalCreditos));
+    setText('f22-kpi-ppm-sub', isSegunda
+        ? `Retenciones BHE: ${formatF29Money(calc.retencionesHonorarios || 0)} · PPM: ${formatF29Money(calc.totalPpm || 0)}`
+        : `PPM F29: ${formatF29Money(calc.ppmF29 || 0)} · Adic.: ${formatF29Money(calc.ppmAdicional || 0)}`);
+
+    const resBox = document.getElementById('f22-kpi-resultado-box');
+    const resVal = document.getElementById('f22-kpi-resultado');
+    if (calc.devolucionSolicitada > 0) {
+        setText('f22-kpi-resultado-label', 'Devolución F22 (Cód. 87)');
+        setText('f22-kpi-resultado', formatF29Money(calc.devolucionSolicitada));
+        setText('f22-kpi-resultado-sub', 'Saldo a favor del contribuyente');
+        if (resBox) { resBox.style.background = 'rgba(34,197,94,0.12)'; resBox.style.borderColor = 'rgba(34,197,94,0.45)'; }
+        if (resVal) resVal.style.color = '#4ade80';
+    } else if (calc.impuestoAPagar > 0) {
+        setText('f22-kpi-resultado-label', 'Impuesto a Pagar (Cód. 90)');
+        setText('f22-kpi-resultado', formatF29Money(calc.impuestoAPagar));
+        setText('f22-kpi-resultado-sub', 'Saldo por enterar en arcas fiscales');
+        if (resBox) { resBox.style.background = 'rgba(245,158,11,0.12)'; resBox.style.borderColor = 'rgba(245,158,11,0.45)'; }
+        if (resVal) resVal.style.color = '#fde047';
+    } else {
+        setText('f22-kpi-resultado-label', 'Resultado Final F22');
+        setText('f22-kpi-resultado', '$0');
+        setText('f22-kpi-resultado-sub', 'Sin pago ni devolución');
+        if (resBox) { resBox.style.background = 'rgba(255,255,255,0.05)'; resBox.style.borderColor = 'rgba(255,255,255,0.15)'; }
+        if (resVal) resVal.style.color = '#e2e8f0';
+    }
+
+    renderF22ContrasteTable();
+}
+
+function renderF22ContrasteTable() {
+    const tbody = document.getElementById('f22-contraste-body');
+    if (!tbody || !currentF22Data) return;
+    const lineas = Array.isArray(currentF22Data.lineasF22) ? currentF22Data.lineasF22 : [];
+    let conPropuesta = 0;
+    let diferencias = 0;
+
+    tbody.innerHTML = lineas.map(linea => {
+        const code = String(linea.codigo);
+        const rawSii = currentF22PropuestaSii[code];
+        const hasSii = rawSii !== undefined && rawSii !== null && String(rawSii).trim() !== '';
+        const valSii = hasSii ? Math.round(Number(rawSii) || 0) : null;
+        const diff = hasSii ? (Math.round(Number(linea.montoSv) || 0) - valSii) : null;
+        if (hasSii) {
+            conPropuesta += 1;
+            if (diff !== 0) diferencias += 1;
+        }
+        const estadoBadge = !hasSii
+            ? '<span style="color:#64748b; font-size:12px;">Sin dato SII</span>'
+            : (diff === 0
+                ? '<span class="badge" style="background:rgba(74,222,128,0.18); color:#4ade80;">Cuadrado</span>'
+                : '<span class="badge" style="background:rgba(248,113,113,0.2); color:#f87171;">Diferencia</span>');
+        const rowStyle = linea.destacado ? 'background: rgba(156,2,186,0.08); font-weight: 700;' : '';
+        const diffColor = !hasSii ? '#64748b' : (diff === 0 ? '#4ade80' : '#f87171');
+        return `
+            <tr style="${rowStyle}">
+                <td style="font-weight:700; color:#c084fc;">${escapeDocHtml(code)}</td>
+                <td>${escapeDocHtml(linea.concepto)}</td>
+                <td class="num-cell">${formatF29Money(linea.montoSv)}</td>
+                <td style="text-align:right;">
+                    <input type="number" class="form-input" value="${hasSii ? valSii : ''}" placeholder="Propuesta SII" style="width:145px; height:32px; text-align:right; padding:0 8px;" oninput="onF22PropuestaInput('${escapeDocHtml(code)}', this.value)">
+                </td>
+                <td class="num-cell" style="color:${diffColor};">${hasSii ? formatF29Money(diff) : '—'}</td>
+                <td>${estadoBadge}</td>
+            </tr>`;
+    }).join('');
+
+    const badge = document.getElementById('f22-contraste-badge');
+    if (badge) {
+        if (conPropuesta === 0) {
+            badge.textContent = 'Sin propuesta SII ingresada';
+            badge.style.background = 'rgba(255,255,255,0.08)';
+            badge.style.color = '#cbd5e1';
+        } else if (diferencias === 0) {
+            badge.textContent = `Cuadrado (${conPropuesta} códigos)`;
+            badge.style.background = 'rgba(74,222,128,0.18)';
+            badge.style.color = '#4ade80';
+        } else {
+            badge.textContent = `${diferencias} diferencia(s) detectada(s)`;
+            badge.style.background = 'rgba(248,113,113,0.2)';
+            badge.style.color = '#f87171';
+        }
+    }
+}
+
+window.onF22PropuestaInput = function(codigo, value) {
+    if (String(value).trim() === '') {
+        delete currentF22PropuestaSii[codigo];
+    } else {
+        currentF22PropuestaSii[codigo] = Math.round(Number(value) || 0);
+    }
+    renderF22ContrasteTable();
+};
+
+window.copiarCalculoF22APropuestaSii = function() {
+    if (!currentF22Data || !Array.isArray(currentF22Data.lineasF22)) return;
+    currentF22PropuestaSii = {};
+    currentF22Data.lineasF22.forEach(l => {
+        currentF22PropuestaSii[String(l.codigo)] = Math.round(Number(l.montoSv) || 0);
+    });
+    renderF22ContrasteTable();
+};
+
+window.limpiarPropuestaF22Sii = function() {
+    currentF22PropuestaSii = {};
+    renderF22ContrasteTable();
+};
+
+window.guardarF22Admin = async function() {
+    const rut = (document.getElementById('f22-rut-cliente')?.value || currentClientRut || '').trim();
+    if (!rut) return alert('Selecciona un cliente primero.');
+    if (typeof confirmWriteAgainstActiveContext === 'function' && !confirmWriteAgainstActiveContext(rut, '', 'guardar/declarar el F22 anual')) {
+        return;
+    }
+    const anioComercial = Number(document.getElementById('f22-anio-comercial')?.value) || (new Date().getFullYear() - 1);
+    const regimenOverride = document.getElementById('f22-regimen')?.value || '';
+    const estado = document.getElementById('f22-save-estado')?.value || 'BORRADOR';
+    const folioSii = (document.getElementById('f22-save-folio')?.value || '').trim();
+    const observaciones = (document.getElementById('f22-save-obs')?.value || '').trim();
+    const notificarCliente = Boolean(document.getElementById('f22-save-notificar')?.checked);
+    const ajustes = readF22AjustesFromUi(true);
+
+    const btn = document.getElementById('btn-guardar-f22');
+    if (btn) {
+        btn.disabled = true;
+        btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Guardando...';
+    }
+    try {
+        const res = await fetch(`${API_BASE_URL}/admin/f22/guardar`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', ...await adminAuthHeaders() },
+            body: JSON.stringify({
+                rutCliente: rut,
+                anioComercial,
+                regimenOverride,
+                ajustes,
+                propuestaSii: currentF22PropuestaSii,
+                estado,
+                folioSii,
+                observaciones,
+                notificarCliente
+            })
+        });
+        const result = await res.json();
+        if (!res.ok || !result.success) throw new Error(result.error || 'Error guardando F22.');
+        alert(result.message || 'F22 guardado correctamente.');
+        await calcularF22DesdeRegistros(true);
+    } catch (error) {
+        console.error('Error guardando F22:', window.SVErrorSanitizer ? window.SVErrorSanitizer.sanitizeForLog(error) : 'save_f22_error');
+        alert(safeAdminError(error, 'No se pudo guardar el Formulario 22.'));
+    } finally {
+        if (btn) {
+            btn.disabled = false;
+            btn.innerHTML = '<i class="fas fa-save"></i> Guardar F22 Anual';
+        }
+    }
+};
+
+async function cargarHistorialF22Admin(rutCliente) {
+    const tbody = document.getElementById('f22-historial-body');
+    if (!tbody || !rutCliente) return;
+    tbody.innerHTML = '<tr><td colspan="9" style="text-align:center; color:#888; padding:16px;">Cargando historial F22...</td></tr>';
+    try {
+        const res = await fetch(`${API_BASE_URL}/admin/f22/historial?rutCliente=${encodeURIComponent(rutCliente)}`, {
+            headers: await adminAuthHeaders()
+        });
+        const result = await res.json();
+        if (!res.ok || !result.success || !Array.isArray(result.data) || result.data.length === 0) {
+            tbody.innerHTML = '<tr><td colspan="9" style="text-align:center; color:#888; padding:16px;">Sin declaraciones F22 guardadas aún para este cliente.</td></tr>';
+            return;
+        }
+        tbody.innerHTML = result.data.map(item => {
+            const montoFinal = Number(item.devolucionSolicitada || 0) > 0
+                ? `<span style="color:#4ade80;">Dev. ${formatF29Money(item.devolucionSolicitada)}</span>`
+                : (Number(item.impuestoAPagar || 0) > 0
+                    ? `<span style="color:#fde047;">Pagar ${formatF29Money(item.impuestoAPagar)}</span>`
+                    : '$0');
+            const st = String(item.estado || 'BORRADOR').toUpperCase();
+            const stBg = st === 'DECLARADO' ? 'rgba(74,222,128,0.18)' : 'rgba(255,255,255,0.08)';
+            const stCol = st === 'DECLARADO' ? '#4ade80' : '#ffffff';
+            return `
+                <tr>
+                    <td style="font-weight:700;">AT ${escapeDocHtml(String(item.anioTributario || ''))} <span style="color:#94a3b8; font-weight:400;">(AC ${escapeDocHtml(String(item.anioComercial || ''))})</span></td>
+                    <td style="font-size:12px;">${escapeDocHtml(item.regimenEtiqueta || item.regimenCodigo || '-')}</td>
+                    <td class="num-cell">${formatF29Money(item.ingresosTributarios)}</td>
+                    <td class="num-cell">${formatF29Money(item.baseImponibleRli)}</td>
+                    <td class="num-cell">${formatF29Money(item.impuestoDeterminado)}</td>
+                    <td class="num-cell">${formatF29Money(item.totalCreditos ?? item.totalPpm)}</td>
+                    <td class="num-cell" style="font-weight:700;">${montoFinal}</td>
+                    <td>${escapeDocHtml(item.folioSii || '—')}</td>
+                    <td><span class="badge" style="background:${stBg}; color:${stCol};">${escapeDocHtml(st)}</span></td>
+                </tr>`;
+        }).join('');
+    } catch (error) {
+        console.error('Error cargando historial F22:', error);
+        tbody.innerHTML = '<tr><td colspan="9" style="text-align:center; color:#f87171; padding:16px;">Error cargando historial F22.</td></tr>';
+    }
+}
+
+window.exportarF22Csv = function() {
+    if (!currentF22Data || !Array.isArray(currentF22Data.lineasF22)) {
+        return alert('Calcula un F22 primero.');
+    }
+    const rut = (document.getElementById('f22-rut-cliente')?.value || 'cliente').replace(/[^0-9kK-]/g, '');
+    const header = ['Codigo_SII', 'Concepto', 'Calculo_SV_CLP', 'Propuesta_SII_CLP', 'Diferencia_CLP'];
+    const rows = currentF22Data.lineasF22.map(l => {
+        const code = String(l.codigo);
+        const sii = currentF22PropuestaSii[code];
+        const hasSii = sii !== undefined && sii !== null && String(sii).trim() !== '';
+        const diff = hasSii ? (Math.round(Number(l.montoSv) || 0) - Math.round(Number(sii) || 0)) : '';
+        return [code, `"${String(l.concepto || '').replace(/"/g, '""')}"`, Math.round(Number(l.montoSv) || 0), hasSii ? Math.round(Number(sii) || 0) : '', diff].join(';');
+    });
+    const csv = '\uFEFF' + [header.join(';'), ...rows].join('\r\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `F22_AT${currentF22Data.anioTributario}_${rut}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+};
+
+// ==========================================
 // DRAG & DROP UI FEEDBACK PARA ADMIN
 // ==========================================
 function setupAdminDropZones() {
@@ -8396,6 +8832,7 @@ function syncAllShortcutSelectValues(rut) {
         'admin-conciliacion-rut',
         'admin-rcv-rut',
         'imp-rut-cliente',
+        'f22-rut-cliente',
         'admin-contabilidad-rut',
         'admin-rem-filter-cliente',
         'admin-rem-empresa',
@@ -8581,7 +9018,7 @@ window.handleShortcutTenantSelectChange = function(nextRut) {
 };
 
 function bindOperationalShortcutSelectors() {
-    ['admin-conciliacion-rut', 'admin-rcv-rut', 'imp-rut-cliente', 'admin-contabilidad-rut', 'admin-rem-filter-cliente'].forEach(id => {
+    ['admin-conciliacion-rut', 'admin-rcv-rut', 'imp-rut-cliente', 'f22-rut-cliente', 'admin-contabilidad-rut', 'admin-rem-filter-cliente'].forEach(id => {
         const sel = document.getElementById(id);
         if (!sel || sel.dataset.svTenantBound === 'true') return;
         sel.dataset.svTenantBound = 'true';
@@ -8605,8 +9042,12 @@ window.syncActiveTenantIntoView = function(viewId) {
         loadGlobalReconciliationData();
     } else if (viewId === 'view-rcv-global' && typeof loadGlobalInvoicesData === 'function') {
         loadGlobalInvoicesData();
-    } else if (viewId === 'view-impuestos' && typeof calcularF29DesdeRegistros === 'function') {
-        calcularF29DesdeRegistros(false);
+    } else if (viewId === 'view-impuestos') {
+        if (currentImpuestosTab === 'f22' && typeof calcularF22DesdeRegistros === 'function') {
+            calcularF22DesdeRegistros(false);
+        } else if (typeof calcularF29DesdeRegistros === 'function') {
+            calcularF29DesdeRegistros(false);
+        }
     } else if (viewId === 'view-contabilidad-global' && typeof loadGlobalContabilidadData === 'function') {
         loadGlobalContabilidadData();
     } else if (viewId === 'view-remuneraciones' && typeof loadAdminRemuneraciones === 'function') {
