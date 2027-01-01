@@ -2,7 +2,10 @@ export function initModal() {
     const modals = [
         { modalId: 'modal-honorarios', openId: 'card-honorarios', closeId: 'close-honorarios-btn' },
         { modalId: 'modal-iva', openId: 'card-iva', closeId: 'close-iva-btn' },
-        { modalId: 'modal-renta', openId: 'card-renta', closeId: 'close-renta-btn' }
+        { modalId: 'modal-renta', openId: 'card-renta', closeId: 'close-renta-btn' },
+        { modalId: 'modal-costo-trabajador', openId: 'card-costo-trabajador', closeId: 'close-costo-trabajador-btn' },
+        { modalId: 'modal-diagnostico-regimen', openId: 'card-diagnostico-regimen', closeId: 'close-diagnostico-regimen-btn' },
+        { modalId: 'modal-simulador-f29', openId: 'card-simulador-f29', closeId: 'close-simulador-f29-btn' }
     ];
 
     modals.forEach(({ modalId, openId, closeId }) => {
@@ -13,9 +16,8 @@ export function initModal() {
         if (modal && openBtn && closeBtn) {
             openBtn.addEventListener('click', () => {
                 modal.style.display = 'flex';
-                // Animación de entrada suave
                 const modalContent = modal.querySelector('.custom-modal-content');
-                if(modalContent) {
+                if (modalContent) {
                     modalContent.style.opacity = '0';
                     modalContent.style.transform = 'translateY(20px)';
                     setTimeout(() => {
@@ -30,12 +32,21 @@ export function initModal() {
                 modal.style.display = 'none';
             });
 
-            // Cerrar al hacer clic en el fondo oscuro
             modal.addEventListener('click', (e) => {
                 if (e.target === modal) {
                     modal.style.display = 'none';
                 }
             });
         }
+    });
+
+    document.addEventListener('keydown', (e) => {
+        if (e.key !== 'Escape') return;
+        modals.forEach(({ modalId }) => {
+            const modal = document.getElementById(modalId);
+            if (modal && modal.style.display === 'flex') {
+                modal.style.display = 'none';
+            }
+        });
     });
 }

@@ -3,6 +3,7 @@ import { initHonorariosGrid } from './modules/honorarios.js';
 import { initIndicadores } from './modules/indicadores.js';
 import { initIVACalculator } from './modules/iva.js';
 import { initRentaSimulator } from './modules/renta.js';
+import { initHerramientasPyme } from './modules/herramientasPyme.js';
 import { initChatbot } from './modules/chatbot.js';
 
 document.addEventListener('DOMContentLoaded', () => {
@@ -21,6 +22,9 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // 6. Inicializar Simulador de Operación Renta
     initRentaSimulator();
+
+    // 6b. Inicializar Calculadoras B2B Pyme (Costo Empleador, Diagnóstico Régimen, Simulador F29)
+    initHerramientasPyme();
 
     // 7. Inicializar Asistente IA
     initChatbot();

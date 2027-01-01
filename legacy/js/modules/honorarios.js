@@ -8,7 +8,7 @@ export function initHonorariosGrid() {
     const inputLiquido = document.getElementById('calc-liquido');
     const btnLimpiar = document.getElementById('btn-limpiar-calc');
 
-    const TASA_RETENCION = 0.1525; // 15.25% para 2026
+    const TASA_RETENCION = 0.16; // 16% legal 2027 (Ley 21.133)
 
     if (!inputBruto || !inputLiquido) return;
 
