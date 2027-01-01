@@ -85,6 +85,29 @@
         };
     }
 
+    const SELECTOR_REGIME_POLICY = Object.freeze({
+        'admin-rem-filter-cliente': 'FIRST_CATEGORY_ONLY',
+        'admin-rem-empresa': 'FIRST_CATEGORY_ONLY',
+        'admin-rcv-rut': 'FIRST_CATEGORY_ONLY',
+        'imp-rut-cliente': 'FIRST_CATEGORY_ONLY',
+        'admin-honorarios-rut': 'HONORARIOS_ONLY'
+    });
+
+    function isClientEligibleForSelector(selectorId, cliente) {
+        if (!cliente) return false;
+        const policy = SELECTOR_REGIME_POLICY[String(selectorId || '').trim()] || 'ALL';
+        if (policy === 'ALL') return true;
+        const norm = normalizeRegimen(cliente.regimenTributario || cliente.regimen_tributario || cliente.REGIMEN_TRIBUTARIO);
+        if (policy === 'HONORARIOS_ONLY') return norm === REGIMEN_HONORARIOS;
+        if (policy === 'FIRST_CATEGORY_ONLY') return norm !== REGIMEN_HONORARIOS;
+        return true;
+    }
+
+    function filterClientsForSelector(selectorId, clientes) {
+        if (!Array.isArray(clientes)) return [];
+        return clientes.filter(c => isClientEligibleForSelector(selectorId, c));
+    }
+
     function createTenantContextManager(options = {}) {
         const storage = options.storage !== undefined
             ? options.storage
@@ -306,6 +329,9 @@
         OPERATIONAL_VIEWS,
         normalizeRegimen,
         getModuleVisibilityForRegimen,
+        SELECTOR_REGIME_POLICY,
+        isClientEligibleForSelector,
+        filterClientsForSelector,
         isConsolidatedView: (viewId) => CONSOLIDATED_VIEWS.has(String(viewId || '')),
         isOperationalView: (viewId) => OPERATIONAL_VIEWS.has(String(viewId || '')),
         createTenantContextManager

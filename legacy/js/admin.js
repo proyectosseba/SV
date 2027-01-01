@@ -479,26 +479,29 @@ function populateClientSelects(clientes) {
         const prevVal = select.value;
         const isGlobalHeader = select.id === 'global-active-client-select';
         const isDocFilter = select.id === 'filtro-doc-cliente';
+        const eligibleClients = (window.SVTenantContext && typeof window.SVTenantContext.filterClientsForSelector === 'function')
+            ? window.SVTenantContext.filterClientsForSelector(select.id, clientes)
+            : clientes;
         const defaultLabel = isGlobalHeader
             ? 'Sin cliente activo...'
-            : (isDocFilter ? 'Todos los Clientes' : 'Seleccione un cliente...');
+            : (isDocFilter ? 'Todos los Clientes' : (eligibleClients.length === 0 ? 'Sin clientes para este régimen...' : 'Seleccione un cliente...'));
         const defaultOption = new Option(defaultLabel, '');
-        if (isGlobalHeader) defaultOption.style.cssText = 'background:#14141c; color:#cbd5e1;';
         select.innerHTML = '';
         select.appendChild(defaultOption);
 
-        clientes.forEach(c => {
+        eligibleClients.forEach(c => {
             const rut = c.rut || c.RUT_EMPRESA || c.rut_empresa || c.id;
             const nombre = c.razonSocial || c.razon_social || c.nombre || c.NOMBRE_EMPRESA || c.nombre_empresa || 'Empresa Desconocida';
             if (rut) {
                 const opt = new Option(`${rut} - ${nombre}`, rut);
-                if (isGlobalHeader) opt.style.cssText = 'background:#14141c; color:#ffffff;';
                 select.appendChild(opt);
             }
         });
 
         if (prevVal && Array.from(select.options).some(o => o.value === prevVal)) {
             select.value = prevVal;
+        } else {
+            select.value = '';
         }
     });
 
@@ -8897,6 +8900,8 @@ function syncAllShortcutSelectValues(rut) {
             el.value = '';
         } else if (Array.from(el.options).some(o => o.value === rut)) {
             el.value = rut;
+        } else {
+            el.value = '';
         }
     });
     currentClientRut = rut || '';
@@ -8932,25 +8937,13 @@ function renderGlobalTenantHeader(activeClient) {
         }
     }
 
-    // Ocultar / deshabilitar en el sidebar módulos no aplicables según régimen del cliente activo
-    const visibility = window.SVTenantContext && regimen
-        ? window.SVTenantContext.getModuleVisibilityForRegimen(regimen)
-        : { adminHiddenViews: [], honorariosEnabled: true };
-
-    ['view-rcv-global', 'view-impuestos', 'view-remuneraciones'].forEach(viewId => {
+    // Mantener todos los módulos visibles en el sidebar del contador: cada módulo filtra sus propios clientes según régimen.
+    ['view-rcv-global', 'view-impuestos', 'view-remuneraciones', 'view-honorarios'].forEach(viewId => {
         const link = document.querySelector(`.menu-item[data-view="${viewId}"]`);
         if (!link) return;
-        const hidden = visibility.adminHiddenViews.includes(viewId);
-        link.style.opacity = hidden ? '0.35' : '1';
-        link.style.display = hidden ? 'none' : 'flex';
+        link.style.opacity = '1';
+        link.style.display = 'flex';
     });
-
-    const honLink = document.querySelector('.menu-item[data-view="view-honorarios"]');
-    if (honLink) {
-        honLink.style.display = 'flex';
-        honLink.style.color = regimen === 'SEGUNDA_CATEGORIA_HONORARIOS' ? '#d8b4fe' : '#888';
-        honLink.style.fontWeight = regimen === 'SEGUNDA_CATEGORIA_HONORARIOS' ? '700' : '500';
-    }
 }
 
 window.initAdminTenantContextWithClients = function(clientes) {
@@ -8983,15 +8976,8 @@ window.requireValidActiveClient = function(explicitRut) {
     return window.adminTenantContext.requireActiveTenant(explicitRut);
 };
 
-window.canOpenViewForActiveTenant = function(viewId) {
-    if (!window.adminTenantContext || !window.SVTenantContext) return true;
-    const state = window.adminTenantContext.getState();
-    if (!state.activeClient) return true;
-    const vis = window.SVTenantContext.getModuleVisibilityForRegimen(state.activeClient.regimenTributario);
-    if (vis.adminHiddenViews.includes(viewId)) {
-        alert(`El cliente activo (${state.activeClient.razonSocial}) pertenece al régimen SEGUNDA_CATEGORIA_HONORARIOS. Este módulo no aplica para su régimen; utiliza Honorarios (2ª Categoría), Tesorería o Documentos.`);
-        return false;
-    }
+window.canOpenViewForActiveTenant = function() {
+    // El contador puede abrir cualquier módulo libremente; cada selector filtra los clientes según su régimen.
     return true;
 };
 
@@ -9046,14 +9032,6 @@ window.handleGlobalTenantSelectChange = function(nextRut, opts = {}) {
     if (opts.skipViewReload) return;
 
     const currentView = window.currentAdminViewId || 'view-gestion-central';
-    if (res.activeClient && res.activeClient.regimenTributario === 'SEGUNDA_CATEGORIA_HONORARIOS') {
-        const vis = window.SVTenantContext.getModuleVisibilityForRegimen(res.activeClient.regimenTributario);
-        if (vis.adminHiddenViews.includes(currentView) && typeof switchView === 'function') {
-            switchView('view-honorarios');
-            return;
-        }
-    }
-
     if (currentView === 'view-documental' && docFilterSynced && typeof loadDocumentosGlobales === 'function') {
         loadDocumentosGlobales();
         return;
@@ -9089,21 +9067,30 @@ window.syncActiveTenantIntoView = function(viewId) {
     syncAllShortcutSelectValues(rut);
     if (!rut) return;
 
+    const hasSelectedIn = (selectId) => {
+        const el = document.getElementById(selectId);
+        return Boolean(el && el.value);
+    };
+
     if (viewId === 'view-conciliacion' && typeof loadGlobalReconciliationData === 'function') {
         loadGlobalReconciliationData();
     } else if (viewId === 'view-rcv-global' && typeof loadGlobalInvoicesData === 'function') {
+        if (!hasSelectedIn('admin-rcv-rut')) { clearOperationalTenantTablesAndForms(); return; }
         loadGlobalInvoicesData();
     } else if (viewId === 'view-impuestos') {
         if (currentImpuestosTab === 'f22' && typeof calcularF22DesdeRegistros === 'function') {
             calcularF22DesdeRegistros(false);
         } else if (typeof calcularF29DesdeRegistros === 'function') {
+            if (!hasSelectedIn('imp-rut-cliente')) { clearOperationalTenantTablesAndForms(); return; }
             calcularF29DesdeRegistros(false);
         }
     } else if (viewId === 'view-contabilidad-global' && typeof loadGlobalContabilidadData === 'function') {
         loadGlobalContabilidadData();
     } else if (viewId === 'view-remuneraciones' && typeof loadAdminRemuneraciones === 'function') {
+        if (!hasSelectedIn('admin-rem-filter-cliente')) { clearOperationalTenantTablesAndForms(); return; }
         loadAdminRemuneraciones();
     } else if (viewId === 'view-honorarios') {
+        if (!hasSelectedIn('admin-honorarios-rut')) { clearOperationalTenantTablesAndForms(); return; }
         loadHonorariosAdmin();
     }
 };

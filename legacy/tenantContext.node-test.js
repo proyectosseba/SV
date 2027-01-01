@@ -112,3 +112,22 @@ test('Bloquea acciones de escritura sin cliente válido y oculta módulos no apl
     assert.equal(visPyme.adminHiddenViews.length, 0);
     assert.ok(visPyme.clientHiddenViews.includes('view-honorarios-cliente'));
 });
+
+test('Filtra clientes elegibles por régimen en selectores de módulos sin redirigir de vista', () => {
+    const remun = tenantContext.filterClientsForSelector('admin-rem-filter-cliente', EPHEMERAL_CLIENTS);
+    assert.deepEqual(remun.map(c => c.rut), ['11.111.111-1']);
+
+    const rcv = tenantContext.filterClientsForSelector('admin-rcv-rut', EPHEMERAL_CLIENTS);
+    assert.deepEqual(rcv.map(c => c.rut), ['11.111.111-1']);
+
+    const f29 = tenantContext.filterClientsForSelector('imp-rut-cliente', EPHEMERAL_CLIENTS);
+    assert.deepEqual(f29.map(c => c.rut), ['11.111.111-1']);
+
+    const hon = tenantContext.filterClientsForSelector('admin-honorarios-rut', EPHEMERAL_CLIENTS);
+    assert.deepEqual(hon.map(c => c.rut), ['22.222.222-2']);
+
+    // Selectores transversales (global, F22, tesorería, contabilidad) mantienen ambos regímenes
+    assert.equal(tenantContext.filterClientsForSelector('global-active-client-select', EPHEMERAL_CLIENTS).length, 2);
+    assert.equal(tenantContext.filterClientsForSelector('f22-rut-cliente', EPHEMERAL_CLIENTS).length, 2);
+    assert.equal(tenantContext.filterClientsForSelector('admin-conciliacion-rut', EPHEMERAL_CLIENTS).length, 2);
+});
