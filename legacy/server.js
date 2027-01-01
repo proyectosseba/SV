@@ -5912,15 +5912,59 @@ app.post('/api/admin/asientos/sincronizar-dtes', httpSecurity.requireAdmin, asyn
             });
         }
 
+        pendientes.sort((a, b) => String(a.data.fecha || '').localeCompare(String(b.data.fecha || '')));
+        for (const item of pendientes) {
+            const corr = await allocateAsientoCorrelativo(client.id, item.data.fecha || periodoSeleccionado);
+            const codigoCorr = accounting.formatAsientoCorrelativo(corr, item.data.fecha || periodoSeleccionado);
+            item.data = {
+                ...item.data,
+                numero: codigoCorr,
+                numeroCorrelativo: corr,
+                codigoCorrelativo: codigoCorr,
+                estadoAsiento: 'CONTABILIZADO'
+            };
+        }
+
         for (let offset = 0; offset < pendientes.length; offset += 450) {
             const batch = db.batch();
             pendientes.slice(offset, offset + 450).forEach(item => batch.set(item.ref, item.data));
             await batch.commit();
         }
 
+        // También regularizar asientos DTE del período que hayan quedado sin correlativo (nunca renumera existentes)
+        const unnumberedDte = asientos
+            .filter(a => (a.periodo?.id === periodoSeleccionado || accounting.periodoFromDate(a.fecha) === periodoSeleccionado))
+            .filter(a => String(a.estadoAsiento || 'CONTABILIZADO').toUpperCase() !== 'BORRADOR')
+            .filter(a => !Number.isInteger(Number(a.numeroCorrelativo)) || Number(a.numeroCorrelativo) <= 0)
+            .sort((a, b) => String(a.fecha || '').localeCompare(String(b.fecha || '')));
+
+        let regularizados = 0;
+        const actorEmail = (req.user && req.user.email) || 'contador';
+        for (const legacyAsiento of unnumberedDte) {
+            const corr = await allocateAsientoCorrelativo(client.id, legacyAsiento.fecha || periodoSeleccionado);
+            const codigoCorr = accounting.formatAsientoCorrelativo(corr, legacyAsiento.fecha || periodoSeleccionado);
+            await db.collection(`clientes/${client.id}/asientos`).doc(legacyAsiento.id).update({
+                numero: codigoCorr,
+                numeroCorrelativo: corr,
+                codigoCorrelativo: codigoCorr,
+                estadoAsiento: legacyAsiento.estadoAsiento || 'CONTABILIZADO',
+                actualizadoEn: new Date().toISOString()
+            });
+            await writeAsientoAuditLog(client.id, {
+                asientoId: legacyAsiento.id,
+                numeroCorrelativo: corr,
+                codigoCorrelativo: codigoCorr,
+                accion: 'REGULARIZAR_CORRELATIVO',
+                usuario: actorEmail,
+                detalle: 'Asignación única de correlativo al sincronizar DTEs del período.'
+            });
+            regularizados++;
+        }
+
         res.json({
             success: true,
             contabilizados: pendientes.length,
+            regularizados,
             omitidos,
             periodo: periodoSeleccionado
         });
