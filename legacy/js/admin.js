@@ -555,12 +555,12 @@ document.addEventListener('DOMContentLoaded', () => {
 
 function getDirectoryToneStyle(tone) {
     const palette = {
-        success: 'background:rgba(74,222,128,0.16);color:#4ade80;border:1px solid rgba(74,222,128,0.45);',
-        subtle_ok: 'background:rgba(74,222,128,0.08);color:#86efac;border:1px solid rgba(74,222,128,0.22);font-weight:500;',
-        warning: 'background:rgba(245,158,11,0.18);color:#fbbf24;border:1px solid rgba(245,158,11,0.45);',
-        danger: 'background:rgba(248,113,113,0.18);color:#f87171;border:1px solid rgba(248,113,113,0.45);',
-        neutral: 'background:rgba(148,163,184,0.16);color:#cbd5e1;border:1px solid rgba(148,163,184,0.35);',
-        muted: 'background:rgba(148,163,184,0.10);color:#94a3b8;border:1px dashed rgba(148,163,184,0.30);font-weight:500;'
+        success: 'background:#dcfce7;color:#166534;border:1px solid #86efac;font-weight:600;',
+        subtle_ok: 'background:#f0fdf4;color:#15803d;border:1px solid #86efac;font-weight:600;',
+        warning: 'background:#fef3c7;color:#92400e;border:1px solid #fcd34d;font-weight:600;',
+        danger: 'background:#fee2e2;color:#b91c1c;border:1px solid #fca5a5;font-weight:600;',
+        neutral: 'background:#f1f5f9;color:#334155;border:1px solid #cbd5e1;font-weight:600;',
+        muted: 'background:#f8fafc;color:#475569;border:1px dashed #cbd5e1;font-weight:600;'
     };
     return palette[tone] || palette.neutral;
 }
@@ -675,9 +675,9 @@ function renderClientesTable(filter) {
 
         if (isSelectedRow) {
             tr.classList.add('sv-active-client-row');
-            tr.style.cssText = `background:rgba(124,58,237,0.12);box-shadow:inset 3px 0 0 #8b5cf6;${isSuspendedRow ? 'opacity:0.82;' : ''}`;
+            tr.style.cssText = `background:rgba(156,2,186,0.06);box-shadow:inset 3px 0 0 #9c02ba;${isSuspendedRow ? 'opacity:0.82;' : ''}`;
         } else if (isSuspendedRow) {
-            tr.style.cssText = 'opacity:0.75;background:rgba(248,113,113,0.03);';
+            tr.style.cssText = 'opacity:0.8;background:#fef2f2;';
         }
 
         const clienteNombre = cliente.razonSocial || cliente.razon_social || cliente.nombre || cliente.NOMBRE_EMPRESA || cliente.nombre_empresa || '';
@@ -698,7 +698,7 @@ function renderClientesTable(filter) {
         if (isSelectedRow) {
             const selectedPill = document.createElement('span');
             selectedPill.className = 'badge';
-            selectedPill.style.cssText = 'font-size:10px;padding:2px 7px;background:rgba(139,92,246,0.28);color:#ede9fe;border:1px solid rgba(167,139,250,0.65);';
+            selectedPill.style.cssText = 'font-size:10px;padding:2px 7px;background:rgba(156,2,186,0.12);color:#7e22ce;border:1px solid rgba(156,2,186,0.35);font-weight:700;';
             selectedPill.textContent = 'En uso';
             selectedPill.title = 'Cliente actualmente seleccionado en el contexto superior.';
             rutRow.appendChild(selectedPill);
@@ -716,7 +716,7 @@ function renderClientesTable(filter) {
         clienteCell.appendChild(rutRow);
 
         const legalName = document.createElement('span');
-        legalName.style.cssText = 'display:block;font-size:12px;color:#cbd5e1;font-weight:500;margin-top:3px;';
+        legalName.style.cssText = 'display:block;font-size:12.5px;color:#334155;font-weight:600;margin-top:3px;';
         legalName.textContent = clienteNombre || 'Razón social pendiente';
         clienteCell.appendChild(legalName);
 
@@ -726,8 +726,8 @@ function renderClientesTable(filter) {
         const regBadge = document.createElement('span');
         regBadge.className = 'badge';
         regBadge.style.cssText = health.regimen === 'SEGUNDA_CATEGORIA_HONORARIOS'
-            ? 'font-size:10px;background:rgba(168,85,247,0.18);color:#d8b4fe;border:1px solid rgba(168,85,247,0.35);'
-            : 'font-size:10px;background:rgba(59,130,246,0.16);color:#93c5fd;border:1px solid rgba(59,130,246,0.3);';
+            ? 'font-size:10px;background:#f3e8ff;color:#7e22ce;border:1px solid #d8b4fe;font-weight:600;'
+            : 'font-size:10px;background:#dbeafe;color:#1d4ed8;border:1px solid #93c5fd;font-weight:600;';
         regBadge.textContent = health.regimen;
         metaBadges.appendChild(regBadge);
 
@@ -742,7 +742,7 @@ function renderClientesTable(filter) {
         const contactCell = document.createElement('td');
         const contactLines = [contacto, email, telefono].filter(value => value !== null && value !== undefined && String(value).trim());
         contactCell.textContent = contactLines.length ? contactLines.join('\n') : 'Datos de contacto pendientes';
-        contactCell.style.cssText = 'white-space:pre-line;font-size:13px;color:#cbd5e1;';
+        contactCell.style.cssText = 'white-space:pre-line;font-size:13px;color:#334155;';
 
         // 3. Columna Estado General (semáforo honesto)
         const statusCell = document.createElement('td');
@@ -754,7 +754,7 @@ function renderClientesTable(filter) {
 
         if (health.general.detail) {
             const statusSub = document.createElement('div');
-            statusSub.style.cssText = 'font-size:11px;color:#94a3b8;margin-top:4px;';
+            statusSub.style.cssText = 'font-size:11.5px;color:#475569;margin-top:4px;font-weight:500;';
             statusSub.textContent = health.general.detail;
             statusCell.appendChild(statusSub);
         }
@@ -784,7 +784,7 @@ function renderClientesTable(filter) {
             selectContextBtn.disabled = true;
             selectContextBtn.setAttribute('aria-pressed', 'true');
             selectContextBtn.title = 'Este cliente ya está seleccionado en el contexto superior.';
-            selectContextBtn.style.cssText = 'font-size:12px;padding:7px 10px;margin-right:6px;background:rgba(139,92,246,0.25);color:#ede9fe;border:1px solid rgba(167,139,250,0.65);cursor:default;opacity:1;';
+            selectContextBtn.style.cssText = 'font-size:12px;padding:7px 10px;margin-right:6px;background:rgba(156,2,186,0.1);color:#7e22ce;border:1px solid rgba(156,2,186,0.35);font-weight:600;cursor:default;opacity:1;';
         } else {
             selectContextBtn.className = 'btn-secondary';
             selectContextBtn.textContent = 'Seleccionar';
