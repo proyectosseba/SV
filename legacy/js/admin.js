@@ -5211,59 +5211,98 @@ async function previewNomina() {
 }
 
 function renderPreview(result) {
-    const liq = result.liquidacion;
-    const trab = result.trabajador;
+    const liq = result.liquidacion || {};
+    const trab = result.trabajador || {};
     const params = result.parametrosUsados || {};
+    let calcMeta = {};
+    try {
+        calcMeta = typeof liq.parametrosUsados === 'string'
+            ? JSON.parse(liq.parametrosUsados)
+            : (liq.parametrosUsados && typeof liq.parametrosUsados === 'object' ? liq.parametrosUsados : {});
+    } catch (_) {
+        calcMeta = {};
+    }
 
-    const fmt = n => '$' + Number(n || 0).toLocaleString('es-CL');
-    const row = (label, value, accent) => `
-        <div style="display:flex; justify-content:space-between; padding:8px 0; border-bottom:1px solid rgba(255,255,255,0.05);">
-            <span style="color:${accent ? '#02ba9c' : '#aaa'}; font-weight:${accent ? '700' : '400'}; font-size:13px;">${label}</span>
-            <span style="font-weight:${accent ? '700' : '500'}; color:${accent ? '#02ba9c' : '#eee'}; font-size:13px;">${value}</span>
+    const fmt = n => '$' + Math.round(Number(n || 0)).toLocaleString('es-CL');
+    const row = (label, value, { bold = false, muted = false } = {}) => `
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:12px; padding:7px 10px; border-bottom:1px solid #f1f5f9; ${bold ? 'background:#f8fafc; border-top:1px solid #e2e8f0; border-bottom:1px solid #e2e8f0; margin-top:2px;' : ''}">
+            <span style="color:${bold ? '#111827' : (muted ? '#64748b' : '#334155')}; font-weight:${bold ? '700' : '500'}; font-size:${bold ? '13px' : '13px'};">${label}</span>
+            <span style="font-weight:${bold ? '700' : '600'}; color:${bold ? '#111827' : '#1e293b'}; font-size:13px; font-variant-numeric:tabular-nums; white-space:nowrap;">${value}</span>
         </div>`;
 
+    const afpLabel = calcMeta.nombreAfpAplicada
+        ? `AFP ${calcMeta.nombreAfpAplicada}${Number(calcMeta.tasaAfpAplicada) > 0 ? ` (${Number(calcMeta.tasaAfpAplicada).toFixed(2)}%)` : ''}`
+        : 'Cotización AFP';
+    const saludLabel = trab.SISTEMA_SALUD || trab.sistemaSalud || 'FONASA / ISAPRE';
+    const totalHaberes = Number(liq.total_haberes) || (Number(liq.total_imponible || 0) + Number(liq.haberes_no_imponibles || 0) + Number(liq.asignacion_familiar || 0));
+    const totalDescuentosLegales = Number(liq.desc_afp || 0) + Number(liq.desc_salud || 0) + Number(liq.desc_cesantia || 0) + Number(liq.impuesto_unico || 0);
+    const totalDescuentos = totalDescuentosLegales + Number(liq.anticipos || 0);
+    const hasNoImponibles = (Number(liq.movilizacion || 0) > 0) || (Number(liq.colacion || 0) > 0) || (Number(liq.asignacion_familiar || 0) > 0);
+    const diasTrabajados = liq.dias_trabajados != null ? liq.dias_trabajados : 30;
+    const trabajadorFallback = window.currentPreviewData?.trabajadorNombre || window.currentPreviewData?.trabajadorId || '-';
+
     const html = `
-        <!-- Trabajador info -->
-        <div style="background:rgba(2,186,156,0.07); border:1px solid rgba(2,186,156,0.2); border-radius:10px; padding:14px; margin-bottom:18px;">
-            <div style="font-size:12px; color:#888; margin-bottom:4px;">Trabajador · Período ${window.currentPreviewData?.periodo || '-'}</div>
-            <div style="font-size:16px; font-weight:700; color:white;">${trab?.nombre || trabajadorId}</div>
-            <div style="font-size:12px; color:#aaa;">RUT: ${trab?.rut || '-'} · UF ${params.uf || '-'} · UTM ${params.utm || '-'}</div>
+        <!-- Antecedentes Trabajador y Período -->
+        <div style="background:#f8fafc; border:1px solid #e2e8f0; border-left:4px solid #9c02ba; border-radius:10px; padding:14px 16px; margin-bottom:16px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:4px;">
+                <span style="font-size:11.5px; font-weight:700; color:#7e22ce; text-transform:uppercase; letter-spacing:0.4px;">Período ${window.currentPreviewData?.periodo || '-'}</span>
+                <span style="font-size:11.5px; color:#475569; font-weight:600;">Días trabajados: ${diasTrabajados}</span>
+            </div>
+            <div style="font-size:16px; font-weight:700; color:#111827;">${trab?.nombre || trabajadorFallback}</div>
+            <div style="font-size:12px; color:#475569; margin-top:4px; line-height:1.5;">
+                RUT: <strong style="color:#1e293b;">${trab?.rut || liq.rut_trabajador || '-'}</strong>
+                · Previsión: <strong style="color:#1e293b;">${calcMeta.nombreAfpAplicada || 'AFP'} / ${saludLabel}</strong><br>
+                UF: <strong style="color:#1e293b;">$${Number(params.uf || 0).toLocaleString('es-CL')}</strong>
+                · UTM: <strong style="color:#1e293b;">$${Number(params.utm || 0).toLocaleString('es-CL')}</strong>
+            </div>
         </div>
 
         <!-- Haberes -->
-        <div style="margin-bottom:14px;">
-            <div style="font-size:11px; font-weight:700; color:#27ae60; letter-spacing:1px; margin-bottom:6px;">▸ HABERES</div>
+        <div style="border:1px solid #e2e8f0; border-radius:10px; overflow:hidden; margin-bottom:12px; background:#ffffff;">
+            <div style="background:#f1f5f9; border-bottom:1px solid #e2e8f0; padding:7px 10px; font-size:11px; font-weight:700; color:#166534; letter-spacing:0.8px;">HABERES IMPONIBLES</div>
             ${row('Sueldo Base Proporcional', fmt(liq.sueldo_base_prop))}
-            ${liq.monto_horas_extras > 0 ? row('Horas Extras', fmt(liq.monto_horas_extras)) : ''}
-            ${liq.bonos > 0 ? row('Bonos / Comisiones', fmt(liq.bonos)) : ''}
-            ${liq.gratificacion > 0 ? row('Gratificación Legal', fmt(liq.gratificacion)) : ''}
-            ${row('TOTAL IMPONIBLE', fmt(liq.total_imponible), true)}
-            ${liq.asignacion_familiar > 0 ? row(`Asignación Familiar (${liq.cargas_familiares || 0} carga/s · no imponible)`, fmt(liq.asignacion_familiar)) : ''}
+            ${Number(liq.monto_horas_extras) > 0 ? row('Horas Extras', fmt(liq.monto_horas_extras)) : ''}
+            ${Number(liq.bonos) > 0 ? row('Bonos / Comisiones', fmt(liq.bonos)) : ''}
+            ${Number(liq.gratificacion) > 0 ? row('Gratificación Legal', fmt(liq.gratificacion)) : ''}
+            ${row('TOTAL IMPONIBLE', fmt(liq.total_imponible), { bold: true })}
+            ${hasNoImponibles ? `
+                <div style="background:#f8fafc; border-bottom:1px solid #e2e8f0; padding:6px 10px; font-size:10.5px; font-weight:700; color:#475569; letter-spacing:0.6px;">HABERES NO IMPONIBLES</div>
+                ${Number(liq.movilizacion) > 0 ? row('Asignación de Movilización', fmt(liq.movilizacion)) : ''}
+                ${Number(liq.colacion) > 0 ? row('Asignación de Colación', fmt(liq.colacion)) : ''}
+                ${Number(liq.asignacion_familiar) > 0 ? row(`Asignación Familiar (${liq.cargas_familiares || 0} carga/s)`, fmt(liq.asignacion_familiar)) : ''}
+                ${row('TOTAL HABERES', fmt(totalHaberes), { bold: true })}
+            ` : ''}
         </div>
 
         <!-- Descuentos -->
-        <div style="margin-bottom:14px;">
-            <div style="font-size:11px; font-weight:700; color:#e74c3c; letter-spacing:1px; margin-bottom:6px;">▸ DESCUENTOS LEGALES</div>
-            ${row('AFP', fmt(liq.desc_afp))}
-            ${row('Salud (FONASA / ISAPRE)', fmt(liq.desc_salud))}
-            ${liq.adicional_isapre > 0 ? row('  ↳ Adicional Isapre (no rebaja Imp. Único)', fmt(liq.adicional_isapre)) : ''}
-            ${liq.desc_cesantia > 0 ? row('Seguro de Cesantía', fmt(liq.desc_cesantia)) : ''}
-            ${liq.impuesto_unico > 0 ? row('Impuesto Único 2ª Cat.', fmt(liq.impuesto_unico)) : ''}
+        <div style="border:1px solid #e2e8f0; border-radius:10px; overflow:hidden; margin-bottom:14px; background:#ffffff;">
+            <div style="background:#f1f5f9; border-bottom:1px solid #e2e8f0; padding:7px 10px; font-size:11px; font-weight:700; color:#991b1b; letter-spacing:0.8px;">DESCUENTOS LEGALES Y OTROS</div>
+            ${row(afpLabel, fmt(liq.desc_afp))}
+            ${row(`Salud (${saludLabel})`, fmt(liq.desc_salud))}
+            ${Number(liq.adicional_isapre) > 0 ? row('↳ Adicional Pactado Isapre (incluido en Salud)', fmt(liq.adicional_isapre), { muted: true }) : ''}
+            ${Number(liq.desc_cesantia) > 0 ? row('Seguro de Cesantía (AFC)', fmt(liq.desc_cesantia)) : ''}
+            ${Number(liq.impuesto_unico) > 0 ? row('Impuesto Único 2ª Categoría', fmt(liq.impuesto_unico)) : ''}
+            ${Number(liq.anticipos) > 0 ? row('Anticipos de Sueldo', fmt(liq.anticipos)) : ''}
+            ${row('TOTAL DESCUENTOS', fmt(totalDescuentos), { bold: true })}
         </div>
 
-        ${liq.anticipos > 0 ? `
-        <div style="margin-bottom:14px;">
-            <div style="font-size:11px; font-weight:700; color:#e67e22; letter-spacing:1px; margin-bottom:6px;">▸ OTROS DESCUENTOS</div>
-            ${row('Anticipos entregados', fmt(liq.anticipos))}
-        </div>` : ''}
-
-        <!-- Líquido -->
-        <div style="background:linear-gradient(135deg,#0f1219,#1a1a2e); border:1px solid rgba(2,186,156,0.4); border-radius:10px; padding:18px; display:flex; justify-content:space-between; align-items:center; margin-top:8px;">
-            <span style="font-size:15px; font-weight:700; color:#fff;">💰 LÍQUIDO A PAGAR</span>
-            <span style="font-size:22px; font-weight:800; color:#02ba9c;">${fmt(liq.liquido_pago)}</span>
+        <!-- Resumen tributable -->
+        <div style="display:flex; justify-content:space-between; font-size:12px; color:#475569; padding:0 4px 10px 4px; gap:10px; flex-wrap:wrap;">
+            <span>Base Tributable: <strong style="color:#1e293b;">${fmt(liq.base_tributable)}</strong></span>
+            <span>Total Haberes: <strong style="color:#166534;">${fmt(totalHaberes)}</strong></span>
+            <span>Total Descuentos: <strong style="color:#b91c1c;">-${fmt(totalDescuentos)}</strong></span>
         </div>
-        <div style="font-size:11px; color:#666; margin-top:10px; text-align:center;">
-            ⚠️ Este es un cálculo provisional. Al confirmar, el PDF quedará guardado en Firebase y no podrá modificarse.
+
+        <!-- Líquido a Pagar -->
+        <div style="background:#faf5ff; border:1.5px solid #9c02ba; border-radius:10px; padding:15px 18px; display:flex; justify-content:space-between; align-items:center; gap:12px;">
+            <div>
+                <div style="font-size:11px; font-weight:700; color:#7e22ce; letter-spacing:0.6px; text-transform:uppercase;">Alcance Líquido</div>
+                <div style="font-size:15px; font-weight:700; color:#111827;">LÍQUIDO A PAGAR</div>
+            </div>
+            <span style="font-size:23px; font-weight:800; color:#9c02ba; font-variant-numeric:tabular-nums;">${fmt(liq.liquido_pago)}</span>
+        </div>
+        <div style="font-size:11.5px; color:#64748b; margin-top:10px; text-align:center; line-height:1.4;">
+            Cálculo provisional sujeto a confirmación. Al emitir, el PDF oficial conforme al Art. 54 del Código del Trabajo quedará respaldado y contabilizado.
         </div>
     `;
 

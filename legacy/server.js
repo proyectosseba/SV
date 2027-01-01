@@ -2105,11 +2105,37 @@ app.post('/api/remuneraciones/generar-pdf', httpSecurity.requireAdmin, async (re
 
         let liquidacion = clientLiquidacion || {};
         let resolvedTrabajadorNombre = trabajadorNombre || '';
+        let employerInfo = {
+            razonSocial: 'Empleador',
+            rut: clienteId || '-',
+            direccion: '',
+            giro: ''
+        };
+        let workerMeta = {
+            rut: trabajadorId || '-',
+            cargo: '',
+            tipoContrato: '',
+            fechaIngreso: '',
+            afp: '',
+            salud: 'FONASA',
+            cargas: 0
+        };
+        let indicadoresPdf = {
+            uf: Number(req.body?.parametrosUsados?.uf) || null,
+            utm: Number(req.body?.parametrosUsados?.utm) || null
+        };
 
         if (db) {
             const resolvedClient = await findClientByIdentifier(clienteId);
             if (resolvedClient) {
                 await assertClientPeriodOpen(resolvedClient.id, periodo);
+                const cData = resolvedClient.data || {};
+                employerInfo = {
+                    razonSocial: cData.razonSocial || cData.razon_social || cData.nombre || cData.NOMBRE_EMPRESA || resolvedClient.id,
+                    rut: cData.rut || cData.RUT_EMPRESA || resolvedClient.id,
+                    direccion: cData.direccion || cData.direccionComercial || cData.DIRECCION || '',
+                    giro: cData.giro || cData.actividadEconomica || cData.GIRO || ''
+                };
             }
             const workerSnap = await db.collection(`clientes/${clienteId}/trabajadores`).doc(trabajadorId).get();
             if (workerSnap.exists) {
@@ -2127,8 +2153,17 @@ app.post('/api/remuneraciones/generar-pdf', httpSecurity.requireAdmin, async (re
                     });
                 }
                 if (!resolvedTrabajadorNombre) {
-                    resolvedTrabajadorNombre = `${trabajador.NOMBRES || ''} ${trabajador.APELLIDO_PATERNO || ''}`.trim() || trabajadorId;
+                    resolvedTrabajadorNombre = `${trabajador.NOMBRES || ''} ${trabajador.APELLIDO_PATERNO || ''} ${trabajador.APELLIDO_MATERNO || ''}`.replace(/\s+/g, ' ').trim() || trabajadorId;
                 }
+                workerMeta = {
+                    rut: trabajador.RUT_TRABAJADOR || trabajadorId,
+                    cargo: trabajador.CARGO || trabajador.cargo || '',
+                    tipoContrato: trabajador.TIPO_CONTRATO || trabajador.tipoContrato || 'INDEFINIDO',
+                    fechaIngreso: trabajador.FECHA_INGRESO || trabajador.fechaIngreso || '',
+                    afp: trabajador.AFP || trabajador.afp || '',
+                    salud: trabajador.SALUD || trabajador.SISTEMA_SALUD || trabajador.sistemaSalud || 'FONASA',
+                    cargas: Number(trabajador.CARGAS_FAMILIARES ?? trabajador.cargasFamiliares ?? 0) || 0
+                };
 
                 // Recalcular en servidor para garantizar consistencia con Art. 43 LIR, topes UF/AFC y Cód. 48 F29
                 const anio = periodo ? String(periodo).split('-')[0] : String(new Date().getFullYear());
@@ -2149,6 +2184,7 @@ app.post('/api/remuneraciones/generar-pdf', httpSecurity.requireAdmin, async (re
                 } catch (indErr) {
                     console.warn('Error leyendo parámetros en generar-pdf, usando respaldo:', errorSanitizer.sanitizeForLog(indErr));
                 }
+                indicadoresPdf = { uf: indicadores.uf, utm: indicadores.utm };
 
                 const varsParaCalculo = variables && typeof variables === 'object'
                     ? { ...variables, RUT_TRABAJADOR: trabajador.RUT_TRABAJADOR }
@@ -2166,119 +2202,284 @@ app.post('/api/remuneraciones/generar-pdf', httpSecurity.requireAdmin, async (re
             }
         }
 
-        // Generar PDF con pdfkit — layout con coordenadas Y explícitas
+        // Helpers de formato formal chileno (Art. 54 Código del Trabajo)
+        const formatPeriodoChile = (p) => {
+            const meses = ['Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio', 'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'];
+            const m = String(p || '').match(/^(\d{4})-(\d{2})$/);
+            if (!m) return String(p || '-');
+            const idx = Number(m[2]) - 1;
+            return idx >= 0 && idx < 12 ? `${meses[idx]} ${m[1]} (${p})` : String(p);
+        };
+        const numeroAPalabrasCLP = (valor) => {
+            const n = Math.max(0, Math.round(Number(valor) || 0));
+            if (n === 0) return 'Cero pesos';
+            const unidades = ['', 'un', 'dos', 'tres', 'cuatro', 'cinco', 'seis', 'siete', 'ocho', 'nueve'];
+            const especiales = ['diez', 'once', 'doce', 'trece', 'catorce', 'quince', 'dieciséis', 'diecisiete', 'dieciocho', 'diecinueve'];
+            const decenas = ['', 'diez', 'veinte', 'treinta', 'cuarenta', 'cincuenta', 'sesenta', 'setenta', 'ochenta', 'noventa'];
+            const centenas = ['', 'ciento', 'doscientos', 'trescientos', 'cuatrocientos', 'quinientos', 'seiscientos', 'setecientos', 'ochocientos', 'novecientos'];
+            const menorA1000 = (num) => {
+                if (num === 0) return '';
+                if (num === 100) return 'cien';
+                const c = Math.floor(num / 100);
+                const r = num % 100;
+                const d = Math.floor(r / 10);
+                const u = r % 10;
+                let txt = c > 0 ? centenas[c] : '';
+                if (r > 0) {
+                    if (txt) txt += ' ';
+                    if (r < 10) txt += unidades[r];
+                    else if (r < 20) txt += especiales[r - 10];
+                    else if (r < 30) txt += r === 20 ? 'veinte' : `veinti${unidades[u]}`;
+                    else txt += u === 0 ? decenas[d] : `${decenas[d]} y ${unidades[u]}`;
+                }
+                return txt;
+            };
+            const millones = Math.floor(n / 1000000);
+            const miles = Math.floor((n % 1000000) / 1000);
+            const resto = n % 1000;
+            const partes = [];
+            if (millones > 0) partes.push(millones === 1 ? 'un millón' : `${menorA1000(millones)} millones`);
+            if (miles > 0) partes.push(miles === 1 ? 'mil' : `${menorA1000(miles)} mil`);
+            if (resto > 0) partes.push(menorA1000(resto));
+            const frase = partes.join(' ').trim();
+            return `${frase.charAt(0).toUpperCase()}${frase.slice(1)} pesos`;
+        };
+
+        let calcMeta = {};
+        try {
+            calcMeta = typeof liquidacion.parametrosUsados === 'string'
+                ? JSON.parse(liquidacion.parametrosUsados)
+                : (liquidacion.parametrosUsados && typeof liquidacion.parametrosUsados === 'object' ? liquidacion.parametrosUsados : {});
+        } catch (_) {
+            calcMeta = {};
+        }
+
+        // Generar PDF formal con pdfkit — diseño ejecutivo imprimible (Art. 54 Código del Trabajo)
         const doc = new PDFDocument({ margin: 0, size: 'A4' });
         let buffers = [];
         doc.on('data', chunk => buffers.push(chunk));
 
-        const W = doc.page.width;   // 595
-        const H = doc.page.height;  // 842
-        const ML = 50;              // margen izquierdo
-        const MR = W - 50;         // margen derecho
-        const CW = MR - ML;        // ancho del contenido
-        const fmt = n => '$' + Number(n || 0).toLocaleString('es-CL');
+        const W = doc.page.width;   // 595.28
+        const H = doc.page.height;  // 841.89
+        const ML = 42;
+        const MR = W - 42;
+        const CW = MR - ML;
+        const fmt = n => '$' + Math.round(Number(n || 0)).toLocaleString('es-CL');
 
-        // ── HEADER OSCURO ──────────────────────────────────────────
-        doc.rect(0, 0, W, 80).fill('#1a1a2e');
+        const INK = '#111827';
+        const MUTED = '#475569';
+        const SUBTLE = '#64748b';
+        const BORDER = '#cbd5e1';
+        const BORDER_STRONG = '#1e293b';
+        const SURFACE = '#f8fafc';
+        const ACCENT = '#9c02ba';
 
-        // Logo SV
-        doc.font('Helvetica-Bold').fontSize(28).fillColor('#e91e8c').text('SV', ML, 22, { continued: true });
-        doc.font('Helvetica-Bold').fontSize(18).fillColor('#ffffff').text(' Contabilidades', { continued: false });
-        doc.font('Helvetica').fontSize(9).fillColor('#888888').text('Gestión Contable · Chile', ML, 54);
+        // ── BARRA SUPERIOR DISCRETA ────────────────────────────────
+        doc.rect(0, 0, W, 4).fill(ACCENT);
 
-        // Título derecha
-        doc.font('Helvetica-Bold').fontSize(13).fillColor('#02ba9c').text('LIQUIDACIÓN DE SUELDO', ML, 22, { width: CW, align: 'right' });
-        doc.font('Helvetica').fontSize(10).fillColor('#cccccc').text('Período: ' + periodo, ML, 44, { width: CW, align: 'right' });
-
-        // ── INFO TRABAJADOR ────────────────────────────────────────
-        let y = 96;
-        doc.rect(ML, y, CW, 62).fill('#f0f0f0');
-        doc.rect(ML, y, 4, 62).fill('#e91e8c');  // barra lateral magenta
-
-        doc.font('Helvetica-Bold').fontSize(10).fillColor('#555555').text('Trabajador:', ML + 14, y + 10);
-        doc.font('Helvetica').fontSize(10).fillColor('#111111').text(trabajadorNombre || '-', ML + 110, y + 10);
-
-        doc.font('Helvetica-Bold').fontSize(10).fillColor('#555555').text('RUT:', ML + 14, y + 27);
-        doc.font('Helvetica').fontSize(10).fillColor('#111111').text(liquidacion.rut_trabajador || '-', ML + 110, y + 27);
-
-        doc.font('Helvetica-Bold').fontSize(10).fillColor('#555555').text('Días Trabajados:', ML + 14, y + 44);
-        doc.font('Helvetica').fontSize(10).fillColor('#111111').text(String(liquidacion.dias_trabajados || 30), ML + 110, y + 44);
-
-        y += 78; // saltar el bloque info + espacio
-
-        // ── FUNCIÓN HELPERS ────────────────────────────────────────
-        const sectionHeader = (title, color) => {
-            doc.rect(ML, y, CW, 22).fill(color);
-            doc.font('Helvetica-Bold').fontSize(10).fillColor('#ffffff').text(title, ML + 10, y + 6);
-            y += 26;
-        };
-        const lineRow = (label, value, bold) => {
-            const bgColor = bold ? '#e8f8f4' : (y % 2 === 0 ? '#fafafa' : '#ffffff');
-            doc.rect(ML, y, CW, 20).fill(bgColor);
-            doc.font(bold ? 'Helvetica-Bold' : 'Helvetica').fontSize(10)
-               .fillColor(bold ? '#0a5c47' : '#333333')
-               .text(label, ML + 10, y + 5, { width: CW - 100 });
-            doc.font(bold ? 'Helvetica-Bold' : 'Helvetica').fontSize(10)
-               .fillColor(bold ? '#0a5c47' : '#333333')
-               .text(value, ML, y + 5, { width: CW - 10, align: 'right' });
-            y += 20;
-        };
-        const separator = () => {
-            doc.moveTo(ML, y).lineTo(MR, y).strokeColor('#dddddd').lineWidth(0.5).stroke();
-        };
-
-        // ── HABERES ────────────────────────────────────────────────
-        sectionHeader('HABERES', '#1e8449');
-        lineRow('Sueldo Base Proporcional', fmt(liquidacion.sueldo_base_prop));
-        if ((liquidacion.monto_horas_extras || 0) > 0) lineRow('Horas Extras', fmt(liquidacion.monto_horas_extras));
-        if ((liquidacion.bonos || 0) > 0) lineRow('Bonos / Comisiones', fmt(liquidacion.bonos));
-        if ((liquidacion.gratificacion || 0) > 0) lineRow('Gratificación Legal', fmt(liquidacion.gratificacion));
-        separator();
-        lineRow('TOTAL HABERES (IMPONIBLE)', fmt(liquidacion.total_imponible), true);
-        if ((liquidacion.asignacion_familiar || 0) > 0) {
-            lineRow('Asignación Familiar (No Imponible)', fmt(liquidacion.asignacion_familiar));
+        // ── ENCABEZADO FORMAL (EMPLEADOR + TÍTULO) ─────────────────
+        let y = 24;
+        doc.font('Helvetica-Bold').fontSize(13).fillColor(INK)
+            .text(String(employerInfo.razonSocial || 'Empleador').toUpperCase(), ML, y, { width: CW * 0.56 });
+        doc.font('Helvetica').fontSize(8.5).fillColor(MUTED)
+            .text(`RUT Empleador: ${employerInfo.rut || '-'}`, ML, y + 18, { width: CW * 0.56 });
+        const subEmployer = [employerInfo.giro, employerInfo.direccion].filter(Boolean).join(' · ');
+        if (subEmployer) {
+            doc.font('Helvetica').fontSize(8).fillColor(SUBTLE)
+                .text(subEmployer, ML, y + 30, { width: CW * 0.56, ellipsis: true, lineBreak: false });
         }
 
-        y += 10;
+        doc.font('Helvetica-Bold').fontSize(12.5).fillColor(INK)
+            .text('LIQUIDACIÓN DE REMUNERACIONES', ML, y, { width: CW, align: 'right' });
+        doc.font('Helvetica-Bold').fontSize(9.5).fillColor(ACCENT)
+            .text(`Período: ${formatPeriodoChile(periodo)}`, ML, y + 17, { width: CW, align: 'right' });
+        doc.font('Helvetica').fontSize(8).fillColor(SUBTLE)
+            .text(`Emisión: ${new Date().toLocaleDateString('es-CL')}`, ML, y + 31, { width: CW, align: 'right' });
 
-        // ── DESCUENTOS LEGALES ─────────────────────────────────────
-        sectionHeader('DESCUENTOS LEGALES', '#922b21');
-        lineRow('AFP', fmt(liquidacion.desc_afp));
-        lineRow('Salud (FONASA / ISAPRE)', fmt(liquidacion.desc_salud));
-        if ((liquidacion.desc_cesantia || 0) > 0) lineRow('Seguro de Cesantía', fmt(liquidacion.desc_cesantia));
-        if ((liquidacion.impuesto_unico || 0) > 0) lineRow('Impuesto Único 2ª Categoría', fmt(liquidacion.impuesto_unico));
-        const totalDesc = (liquidacion.desc_afp || 0) + (liquidacion.desc_salud || 0) + (liquidacion.desc_cesantia || 0) + (liquidacion.impuesto_unico || 0);
-        separator();
-        lineRow('TOTAL DESCUENTOS LEGALES', fmt(totalDesc), true);
+        y = 74;
+        doc.moveTo(ML, y).lineTo(MR, y).strokeColor(BORDER_STRONG).lineWidth(1.1).stroke();
 
-        y += 10;
+        // ── ANTECEDENTES DEL TRABAJADOR Y PREVISIÓN (2 COLUMNAS) ───
+        y += 12;
+        const infoH = 74;
+        doc.rect(ML, y, CW, infoH).fillAndStroke(SURFACE, BORDER);
+        const colMid = ML + CW * 0.52;
+        doc.moveTo(colMid, y + 8).lineTo(colMid, y + infoH - 8).strokeColor('#e2e8f0').lineWidth(0.7).stroke();
 
-        // ── ANTICIPOS (si hay) ─────────────────────────────────────
+        const afpText = calcMeta.nombreAfpAplicada
+            ? `${calcMeta.nombreAfpAplicada}${Number(calcMeta.tasaAfpAplicada) > 0 ? ` (${Number(calcMeta.tasaAfpAplicada).toFixed(2)}%)` : ''}`
+            : (workerMeta.afp || 'No informada');
+        const contratoText = [workerMeta.cargo, workerMeta.tipoContrato].filter(Boolean).join(' · ') || 'Contrato vigente';
+        const indText = (indicadoresPdf.uf || indicadoresPdf.utm)
+            ? `UF ${indicadoresPdf.uf ? fmt(indicadoresPdf.uf) : '-'} · UTM ${indicadoresPdf.utm ? fmt(indicadoresPdf.utm) : '-'}`
+            : 'Según parámetros vigentes';
+
+        const drawMetaPair = (xStart, rowY, label, val, maxW) => {
+            doc.font('Helvetica-Bold').fontSize(8).fillColor(MUTED).text(label, xStart, rowY, { width: 82 });
+            doc.font('Helvetica').fontSize(8.5).fillColor(INK).text(String(val || '-'), xStart + 84, rowY, { width: maxW - 84, lineBreak: false, ellipsis: true });
+        };
+
+        const leftW = (colMid - ML) - 14;
+        const rightW = (MR - colMid) - 14;
+        drawMetaPair(ML + 10, y + 9, 'Trabajador:', resolvedTrabajadorNombre || trabajadorNombre || '-', leftW);
+        drawMetaPair(ML + 10, y + 25, 'RUT:', liquidacion.rut_trabajador || workerMeta.rut || '-', leftW);
+        drawMetaPair(ML + 10, y + 41, 'Cargo / Tipo:', contratoText, leftW);
+        drawMetaPair(ML + 10, y + 57, 'Días Trab.:', `${liquidacion.dias_trabajados ?? 30} días`, leftW);
+
+        drawMetaPair(colMid + 10, y + 9, 'AFP:', afpText, rightW);
+        drawMetaPair(colMid + 10, y + 25, 'Salud:', workerMeta.salud || 'FONASA', rightW);
+        drawMetaPair(colMid + 10, y + 41, 'Cargas Fam.:', String(liquidacion.cargas_familiares ?? workerMeta.cargas ?? 0), rightW);
+        drawMetaPair(colMid + 10, y + 57, 'Indicadores:', indText, rightW);
+
+        y += infoH + 16;
+
+        // ── TABLA CLÁSICA EN 2 COLUMNAS: HABERES | DESCUENTOS ──────
+        const colGap = 14;
+        const halfW = (CW - colGap) / 2;
+        const leftX = ML;
+        const rightX = ML + halfW + colGap;
+
+        const haberesRows = [
+            { section: 'HABERES IMPONIBLES' },
+            { label: 'Sueldo Base Proporcional', value: fmt(liquidacion.sueldo_base_prop) }
+        ];
+        if ((liquidacion.monto_horas_extras || 0) > 0) haberesRows.push({ label: 'Horas Extras', value: fmt(liquidacion.monto_horas_extras) });
+        if ((liquidacion.bonos || 0) > 0) haberesRows.push({ label: 'Bonos / Comisiones', value: fmt(liquidacion.bonos) });
+        if ((liquidacion.gratificacion || 0) > 0) haberesRows.push({ label: 'Gratificación Legal', value: fmt(liquidacion.gratificacion) });
+        haberesRows.push({ label: 'Subtotal Haberes Imponibles', value: fmt(liquidacion.total_imponible), subtotal: true });
+
+        const noImpItems = [];
+        if ((liquidacion.movilizacion || 0) > 0) noImpItems.push({ label: 'Asignación de Movilización', value: fmt(liquidacion.movilizacion) });
+        if ((liquidacion.colacion || 0) > 0) noImpItems.push({ label: 'Asignación de Colación', value: fmt(liquidacion.colacion) });
+        if ((liquidacion.asignacion_familiar || 0) > 0) noImpItems.push({ label: `Asignación Familiar (${liquidacion.cargas_familiares || 0})`, value: fmt(liquidacion.asignacion_familiar) });
+        if (noImpItems.length > 0) {
+            haberesRows.push({ section: 'HABERES NO IMPONIBLES' });
+            haberesRows.push(...noImpItems);
+            const totalNoImp = (liquidacion.movilizacion || 0) + (liquidacion.colacion || 0) + (liquidacion.asignacion_familiar || 0);
+            haberesRows.push({ label: 'Subtotal No Imponibles', value: fmt(totalNoImp), subtotal: true });
+        }
+
+        const descuentosRows = [
+            { section: 'DESCUENTOS LEGALES' },
+            { label: calcMeta.nombreAfpAplicada ? `AFP ${calcMeta.nombreAfpAplicada}` : 'Cotización AFP', value: fmt(liquidacion.desc_afp) },
+            { label: `Salud (${workerMeta.salud || 'FONASA / ISAPRE'})`, value: fmt(liquidacion.desc_salud) }
+        ];
+        if ((liquidacion.adicional_isapre || 0) > 0) {
+            descuentosRows.push({ label: '  (incl. Adicional Isapre)', value: fmt(liquidacion.adicional_isapre), note: true });
+        }
+        if ((liquidacion.desc_cesantia || 0) > 0) descuentosRows.push({ label: 'Seguro de Cesantía (AFC)', value: fmt(liquidacion.desc_cesantia) });
+        if ((liquidacion.impuesto_unico || 0) > 0) descuentosRows.push({ label: 'Impuesto Único 2ª Cat.', value: fmt(liquidacion.impuesto_unico) });
+
+        const totalDescLegales = (liquidacion.desc_afp || 0) + (liquidacion.desc_salud || 0) + (liquidacion.desc_cesantia || 0) + (liquidacion.impuesto_unico || 0);
+        descuentosRows.push({ label: 'Subtotal Descuentos Legales', value: fmt(totalDescLegales), subtotal: true });
+
         if ((liquidacion.anticipos || 0) > 0) {
-            sectionHeader('OTROS DESCUENTOS', '#784212');
-            lineRow('Anticipos entregados', fmt(liquidacion.anticipos));
-            y += 10;
+            descuentosRows.push({ section: 'OTROS DESCUENTOS' });
+            descuentosRows.push({ label: 'Anticipos de Sueldo', value: fmt(liquidacion.anticipos) });
         }
 
-        // ── LÍQUIDO A PAGAR ────────────────────────────────────────
-        y += 5;
-        doc.rect(ML, y, CW, 50).fill('#0f1219');
-        doc.font('Helvetica-Bold').fontSize(13).fillColor('#ffffff').text('LÍQUIDO A PAGAR:', ML + 14, y + 17);
-        doc.font('Helvetica-Bold').fontSize(20).fillColor('#02ba9c').text(fmt(liquidacion.liquido_pago), ML, y + 14, { width: CW - 14, align: 'right' });
-        y += 65;
+        const totalHaberes = Number(liquidacion.total_haberes) || ((liquidacion.total_imponible || 0) + (liquidacion.movilizacion || 0) + (liquidacion.colacion || 0) + (liquidacion.asignacion_familiar || 0));
+        const totalDescuentos = totalDescLegales + (liquidacion.anticipos || 0);
 
-        // ── FIRMAS ─────────────────────────────────────────────────
-        const sigY = H - 100;
-        doc.moveTo(ML + 20, sigY).lineTo(ML + 180, sigY).strokeColor('#aaaaaa').lineWidth(0.5).stroke();
-        doc.font('Helvetica').fontSize(9).fillColor('#888888').text('Firma Empleador', ML + 20, sigY + 6);
+        const rowH = 19;
+        const headerH = 22;
+        const footerH = 24;
+        const bodyRowsCount = Math.max(haberesRows.length, descuentosRows.length, 6);
+        const tableH = headerH + (bodyRowsCount * rowH) + footerH;
 
-        doc.moveTo(MR - 180, sigY).lineTo(MR - 20, sigY).strokeColor('#aaaaaa').lineWidth(0.5).stroke();
-        doc.font('Helvetica').fontSize(9).fillColor('#888888').text('Firma Trabajador', MR - 175, sigY + 6);
+        const drawColumnTable = (x, title, rows, totalLabel, totalValue) => {
+            doc.rect(x, y, halfW, tableH).lineWidth(0.7).strokeColor(BORDER).stroke();
+            doc.rect(x, y, halfW, headerH).fill(BORDER_STRONG);
+            doc.font('Helvetica-Bold').fontSize(9).fillColor('#ffffff').text(title, x + 8, y + 6.5, { width: halfW - 16 });
 
-        // ── FOOTER ─────────────────────────────────────────────────
-        doc.rect(0, H - 30, W, 30).fill('#1a1a2e');
-        doc.font('Helvetica').fontSize(8).fillColor('#666666')
-           .text('Documento generado por SV Contabilidades · svcontabilidades.cl · ' + new Date().toLocaleDateString('es-CL'), 0, H - 20, { width: W, align: 'center' });
+            let cy = y + headerH;
+            rows.forEach((item) => {
+                if (item.section) {
+                    doc.rect(x + 0.5, cy, halfW - 1, rowH).fill('#f1f5f9');
+                    doc.font('Helvetica-Bold').fontSize(7.5).fillColor(MUTED)
+                        .text(item.section, x + 8, cy + 6, { width: halfW - 16 });
+                } else {
+                    if (item.subtotal) {
+                        doc.rect(x + 0.5, cy, halfW - 1, rowH).fill(SURFACE);
+                        doc.moveTo(x, cy).lineTo(x + halfW, cy).strokeColor(BORDER).lineWidth(0.5).stroke();
+                    }
+                    doc.font(item.subtotal ? 'Helvetica-Bold' : 'Helvetica')
+                        .fontSize(item.note ? 7.5 : 8.5)
+                        .fillColor(item.note ? SUBTLE : INK)
+                        .text(item.label, x + 8, cy + 5.5, { width: halfW - 86, lineBreak: false, ellipsis: true });
+                    doc.font(item.subtotal ? 'Helvetica-Bold' : 'Helvetica')
+                        .fontSize(item.note ? 7.5 : 8.5)
+                        .fillColor(item.note ? SUBTLE : INK)
+                        .text(item.value, x + 8, cy + 5.5, { width: halfW - 16, align: 'right' });
+                }
+                doc.moveTo(x, cy + rowH).lineTo(x + halfW, cy + rowH).strokeColor('#eef2f6').lineWidth(0.4).stroke();
+                cy += rowH;
+            });
+
+            const fy = y + tableH - footerH;
+            doc.rect(x + 0.5, fy, halfW - 1, footerH - 0.5).fill('#f1f5f9');
+            doc.moveTo(x, fy).lineTo(x + halfW, fy).strokeColor(BORDER_STRONG).lineWidth(0.8).stroke();
+            doc.font('Helvetica-Bold').fontSize(9).fillColor(INK).text(totalLabel, x + 8, fy + 7.5, { width: halfW - 90 });
+            doc.font('Helvetica-Bold').fontSize(9.5).fillColor(INK).text(totalValue, x + 8, fy + 7, { width: halfW - 16, align: 'right' });
+        };
+
+        drawColumnTable(leftX, 'HABERES', haberesRows, 'TOTAL HABERES', fmt(totalHaberes));
+        drawColumnTable(rightX, 'DESCUENTOS', descuentosRows, 'TOTAL DESCUENTOS', fmt(totalDescuentos));
+
+        y += tableH + 14;
+
+        // ── RESUMEN DE BASES DE CÁLCULO ────────────────────────────
+        const stripH = 26;
+        doc.rect(ML, y, CW, stripH).fillAndStroke(SURFACE, BORDER);
+        const thirdW = CW / 3;
+        const drawBaseCell = (idx, label, val) => {
+            const cx = ML + (idx * thirdW);
+            if (idx > 0) doc.moveTo(cx, y + 4).lineTo(cx, y + stripH - 4).strokeColor(BORDER).lineWidth(0.5).stroke();
+            doc.font('Helvetica').fontSize(7.5).fillColor(MUTED).text(label, cx + 8, y + 4.5, { width: thirdW - 16 });
+            doc.font('Helvetica-Bold').fontSize(9).fillColor(INK).text(val, cx + 8, y + 14, { width: thirdW - 16 });
+        };
+        drawBaseCell(0, 'TOTAL IMPONIBLE', fmt(liquidacion.total_imponible));
+        drawBaseCell(1, 'BASE TRIBUTABLE (IMP. ÚNICO)', fmt(liquidacion.base_tributable));
+        drawBaseCell(2, 'TOTAL DESCUENTOS', fmt(totalDescuentos));
+
+        y += stripH + 12;
+
+        // ── ALCANCE LÍQUIDO / LÍQUIDO A PAGAR ──────────────────────
+        const netH = 54;
+        doc.rect(ML, y, CW, netH).fillAndStroke('#ffffff', BORDER_STRONG);
+        doc.rect(ML, y, 4, netH).fill(ACCENT);
+        doc.font('Helvetica-Bold').fontSize(11).fillColor(INK).text('ALCANCE LÍQUIDO A PAGAR', ML + 14, y + 10);
+        doc.font('Helvetica-Bold').fontSize(17).fillColor(INK).text(fmt(liquidacion.liquido_pago), ML, y + 8, { width: CW - 14, align: 'right' });
+        doc.moveTo(ML + 14, y + 32).lineTo(MR - 14, y + 32).strokeColor('#e2e8f0').lineWidth(0.5).stroke();
+        doc.font('Helvetica-Oblique').fontSize(8.5).fillColor(MUTED)
+            .text(`Son: ${numeroAPalabrasCLP(liquidacion.liquido_pago)}.`, ML + 14, y + 37, { width: CW - 28 });
+
+        y += netH + 22;
+
+        // ── CLÁUSULA LEGAL RECIBO CONFORME (ART. 54 CT) ────────────
+        const legalY = Math.max(y, H - 185);
+        doc.font('Helvetica').fontSize(8).fillColor(MUTED).text(
+            'Certifico que he recibido de mi empleador, a mi entera satisfacción, el saldo líquido indicado en la presente liquidación de remuneraciones, no teniendo cargo ni cobro posterior que efectuar por los conceptos en ella expresados (Art. 54 del Código del Trabajo).',
+            ML,
+            legalY,
+            { width: CW, align: 'justify' }
+        );
+
+        // ── BLOQUE DE FIRMAS ───────────────────────────────────────
+        const sigY = H - 92;
+        const sigW = 195;
+        doc.moveTo(ML + 15, sigY).lineTo(ML + 15 + sigW, sigY).strokeColor(BORDER_STRONG).lineWidth(0.7).stroke();
+        doc.font('Helvetica-Bold').fontSize(8.5).fillColor(INK).text('Firma Empleador / Representante Legal', ML + 15, sigY + 6, { width: sigW, align: 'center' });
+        doc.font('Helvetica').fontSize(7.5).fillColor(SUBTLE).text(`RUT: ${employerInfo.rut || '-'}`, ML + 15, sigY + 18, { width: sigW, align: 'center' });
+
+        doc.moveTo(MR - 15 - sigW, sigY).lineTo(MR - 15, sigY).strokeColor(BORDER_STRONG).lineWidth(0.7).stroke();
+        doc.font('Helvetica-Bold').fontSize(8.5).fillColor(INK).text('Firma Trabajador (Recibí Conforme)', MR - 15 - sigW, sigY + 6, { width: sigW, align: 'center' });
+        doc.font('Helvetica').fontSize(7.5).fillColor(SUBTLE).text(`RUT: ${liquidacion.rut_trabajador || workerMeta.rut || '-'}  ·  Fecha: ____/____/________`, MR - 15 - sigW, sigY + 18, { width: sigW, align: 'center' });
+
+        // ── PIE DE PÁGINA DISCRETO ─────────────────────────────────
+        doc.moveTo(ML, H - 36).lineTo(MR, H - 36).strokeColor('#e2e8f0').lineWidth(0.6).stroke();
+        doc.font('Helvetica').fontSize(7.5).fillColor(SUBTLE)
+            .text(`Documento emitido conforme al Art. 54 del Código del Trabajo · Procesado vía SV Contabilidades (svcontabilidades.cl)`, ML, H - 26, { width: CW, align: 'center' });
 
         doc.end();
 
