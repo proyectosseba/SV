@@ -2755,6 +2755,46 @@ function formatAsientoNum(asiento) {
     return 'S/N';
 }
 
+window.regularizarCorrelativosAsientos = async function() {
+    const rutCliente = globalContabilidadRut || document.getElementById('admin-contabilidad-rut')?.value || '';
+    if (!rutCliente) {
+        alert('Selecciona un cliente primero.');
+        return;
+    }
+    if (!confirm('¿Asignar correlativo automático (YYYY-0001) a los asientos contabilizados sin número (S/N) de este cliente?\n\nLos asientos que ya tienen correlativo NO serán modificados.')) {
+        return;
+    }
+    const btn = document.getElementById('btn-regularizar-correlativos');
+    const prevHtml = btn ? btn.innerHTML : '';
+    if (btn) {
+        btn.disabled = true;
+        btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Numerando...';
+    }
+    try {
+        const res = await fetch(`${API_BASE_URL}/admin/asientos/numerar`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', ...await adminAuthHeaders() },
+            body: JSON.stringify({ rutCliente, renumerarTodos: false })
+        });
+        const json = await res.json().catch(() => ({}));
+        if (!res.ok || !json.success) {
+            alert(safeAdminError(json.error, 'No se pudieron regularizar los correlativos.', res.status));
+            return;
+        }
+        alert(json.message || 'Correlativos regularizados correctamente.');
+        await loadGlobalContabilidadData();
+        if (typeof loadLibroMayorData === 'function') await loadLibroMayorData();
+        if (typeof loadBalance8ColumnasData === 'function') await loadBalance8ColumnasData();
+    } catch (err) {
+        alert(safeAdminError(err, 'Error de conexión al regularizar correlativos.'));
+    } finally {
+        if (btn) {
+            btn.disabled = false;
+            btn.innerHTML = prevHtml;
+        }
+    }
+};
+
 async function loadGlobalContabilidadData() {
     const rutInput = document.getElementById('admin-contabilidad-rut').value;
     if (!rutInput) {
@@ -2790,11 +2830,21 @@ async function loadGlobalContabilidadData() {
         currentContabilidadAsientos = Array.isArray(asientosResult.data) ? asientosResult.data : [];
         const borradoresCount = currentContabilidadAsientos.filter(isAsientoBorrador).length;
         const contabilizadosCount = currentContabilidadAsientos.length - borradoresCount;
+        const sinNumeroCount = currentContabilidadAsientos.filter(a => !isAsientoBorrador(a) && !(Number(a.numeroCorrelativo) > 0)).length;
         const countEl = document.getElementById('contabilidad-asientos-count');
         if (countEl) {
             countEl.textContent = borradoresCount > 0
                 ? `${contabilizadosCount} contabilizado${contabilizadosCount === 1 ? '' : 's'} · ${borradoresCount} borrador${borradoresCount === 1 ? '' : 'es'}`
                 : `${contabilizadosCount} asiento${contabilizadosCount === 1 ? '' : 's'} contabilizado${contabilizadosCount === 1 ? '' : 's'}`;
+        }
+        const btnRegCorr = document.getElementById('btn-regularizar-correlativos');
+        if (btnRegCorr) {
+            if (sinNumeroCount > 0) {
+                btnRegCorr.style.display = 'flex';
+                btnRegCorr.innerHTML = `<i class="fas fa-hashtag"></i> Regularizar S/N (${sinNumeroCount})`;
+            } else {
+                btnRegCorr.style.display = 'none';
+            }
         }
 
         if (currentContabilidadAsientos.length === 0) {
@@ -3418,7 +3468,7 @@ window.loadLibroMayorData = async function() {
                     : '<span style="color: #94a3b8;">Saldada ($0)</span>');
 
             const rowsHtml = (cta.movimientos || []).map(m => {
-                const numText = m.numeroCorrelativo ? `#${m.numeroCorrelativo}` : 'S/N';
+                const numText = m.codigoCorrelativo || (m.numeroCorrelativo ? `#${m.numeroCorrelativo}` : 'S/N');
                 const asientoBtn = m.asientoId
                     ? `<button type="button" class="btn-secondary" style="padding: 2px 7px; font-size: 11px; color: #2dd4bf;" onclick="openVerAsientoModal('${escapeDocHtml(m.asientoId)}')">${escapeDocHtml(numText)}</button>`
                     : escapeDocHtml(numText);
@@ -3672,7 +3722,7 @@ function exportToExcel() {
         ];
         currentContabilidadMayor.cuentas.forEach(cta => {
             (cta.movimientos || []).forEach(m => {
-                aoa.push([cta.codigo, cta.nombre, m.fecha, m.numeroCorrelativo ? `#${m.numeroCorrelativo}` : 'S/N', m.glosa, m.debe, m.haber, m.saldoAcumulado]);
+                aoa.push([cta.codigo, cta.nombre, m.fecha, m.codigoCorrelativo || (m.numeroCorrelativo ? `#${m.numeroCorrelativo}` : 'S/N'), m.glosa, m.debe, m.haber, m.saldoAcumulado]);
             });
             aoa.push([cta.codigo, `TOTAL ${cta.nombre}`, '', '', cta.saldoDeudor > 0 ? 'Saldo Deudor' : (cta.saldoAcreedor > 0 ? 'Saldo Acreedor' : 'Saldada'), cta.totalDebe, cta.totalHaber, cta.saldoFinal]);
             aoa.push([]);

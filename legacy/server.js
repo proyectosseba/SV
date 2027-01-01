@@ -670,9 +670,22 @@ async function persistDteWithAsiento({
         ? db.collection(`clientes/${clienteId}/saldosFavor`).doc(`sf-${facturaId}`)
         : null;
 
+    const yearMatchDte = String(fecha || periodoNormalizado || ahora).match(/^(\d{4})/);
+    const anioAsiento = yearMatchDte ? yearMatchDte[1] : String(new Date().getFullYear());
+    const counterRef = db.collection(`clientes/${clienteId}/contadores`).doc(`asientos_${anioAsiento}`);
+    let fallbackMaxCorr = 0;
+    for (const existingAsiento of (context.asientos || [])) {
+        const docYear = String(existingAsiento.fecha || existingAsiento.periodo?.id || '').slice(0, 4);
+        const n = Number(existingAsiento.numeroCorrelativo) || 0;
+        if ((!docYear || docYear === anioAsiento) && n > fallbackMaxCorr) {
+            fallbackMaxCorr = n;
+        }
+    }
+
     const persistResult = await db.runTransaction(async transaction => {
         const invoiceSnapshot = await transaction.get(facturaRef);
         const asientoSnapshot = await transaction.get(asientoRef);
+        const counterSnapshot = await transaction.get(counterRef);
         let globalDocumentSnapshot = null;
         let clientDocumentSnapshot = null;
         if (documentoId) {
@@ -688,10 +701,26 @@ async function persistDteWithAsiento({
         const dteExistente = Boolean(facturaExistente || invoiceSnapshot.exists);
         const asientoCreado = !asientoExistente && !asientoSnapshot.exists;
         const facturaCreada = !facturaExistente && !invoiceSnapshot.exists;
+
+        let numeroCorrelativo = null;
+        let codigoCorrelativo = null;
+        if (asientoCreado) {
+            const counterStored = counterSnapshot.exists && Number.isInteger(Number(counterSnapshot.data()?.ultimoCorrelativo))
+                ? Number(counterSnapshot.data().ultimoCorrelativo)
+                : 0;
+            numeroCorrelativo = Math.max(counterStored, fallbackMaxCorr) + 1;
+            codigoCorrelativo = accounting.formatAsientoCorrelativo(numeroCorrelativo, fecha);
+        } else if (asientoSnapshot.exists) {
+            const prevData = asientoSnapshot.data() || {};
+            numeroCorrelativo = Number(prevData.numeroCorrelativo) || null;
+            codigoCorrelativo = prevData.codigoCorrelativo || (numeroCorrelativo ? accounting.formatAsientoCorrelativo(numeroCorrelativo, prevData.fecha || fecha) : null);
+        }
+
+        const asientoDisplayRef = codigoCorrelativo || asientoRef.id;
         const documentoObservacion = customObservation ||
             (dteExistente
                 ? `DTE ya registrado; asociado al folio ${folio} sin duplicar.`
-                : `DTE registrado y contabilizado en el asiento ${asientoRef.id}.`);
+                : `DTE registrado y contabilizado en el asiento ${asientoDisplayRef}.`);
 
         if (facturaCreada) {
             transaction.set(facturaRef, {
@@ -722,9 +751,17 @@ async function persistDteWithAsiento({
             }
         }
         if (asientoCreado) {
+            transaction.set(counterRef, {
+                anio: anioAsiento,
+                ultimoCorrelativo: numeroCorrelativo,
+                actualizadoEn: ahora
+            }, { merge: true });
             transaction.set(asientoRef, {
                 ...asientoResult.value,
-                numero: asientoRef.id
+                numero: codigoCorrelativo,
+                numeroCorrelativo,
+                codigoCorrelativo,
+                estadoAsiento: 'CONTABILIZADO'
             });
         }
         if (documentoId) {
@@ -746,6 +783,8 @@ async function persistDteWithAsiento({
         return {
             facturaId,
             asientoId: asientoRef.id,
+            numeroCorrelativo,
+            codigoCorrelativo,
             duplicado: dteExistente,
             facturaCreada,
             asientoCreado,
@@ -753,6 +792,17 @@ async function persistDteWithAsiento({
             saldoFavor: creditNoteAdjustment && creditNoteAdjustment.saldoAFavorGenerado > 0 ? creditNoteAdjustment : null
         };
     });
+
+    if (persistResult.asientoCreado && Array.isArray(context.asientos)) {
+        context.asientos.push({
+            id: asientoRef.id,
+            fecha,
+            numeroCorrelativo: persistResult.numeroCorrelativo,
+            codigoCorrelativo: persistResult.codigoCorrelativo,
+            origenFacturaId: facturaId,
+            origenDteKey: key
+        });
+    }
 
     if (!context.facturas.some(existing => existing.id === facturaId)) {
         context.facturas.push({ id: facturaId, ...facturaNormalizada });
@@ -6013,13 +6063,24 @@ app.post('/api/admin/asientos/numerar', httpSecurity.requireAdmin, async (req, r
             .sort((a, b) => String(a.data.fecha || '').localeCompare(String(b.data.fecha || '')));
 
         let actualizados = 0;
+        const actorEmail = (req.user && req.user.email) || 'contador';
         for (const item of unnumbered) {
             const corr = await allocateAsientoCorrelativo(client.id, item.data.fecha);
+            const codigoCorr = accounting.formatAsientoCorrelativo(corr, item.data.fecha);
             await item.ref.update({
+                numero: codigoCorr,
                 numeroCorrelativo: corr,
-                codigoCorrelativo: accounting.formatAsientoCorrelativo(corr, item.data.fecha),
+                codigoCorrelativo: codigoCorr,
                 estadoAsiento: item.data.estadoAsiento || 'CONTABILIZADO',
                 actualizadoEn: new Date().toISOString()
+            });
+            await writeAsientoAuditLog(client.id, {
+                asientoId: item.id,
+                numeroCorrelativo: corr,
+                codigoCorrelativo: codigoCorr,
+                accion: 'REGULARIZAR_CORRELATIVO',
+                usuario: actorEmail,
+                detalle: 'Asignación única de correlativo a asiento contabilizado sin número.'
             });
             actualizados++;
         }

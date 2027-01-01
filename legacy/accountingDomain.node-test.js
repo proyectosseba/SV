@@ -424,3 +424,16 @@ test('Contrato full-stack Balance de 8 Columnas en server.js, admin.html y js/ad
     assert.match(adminJs, /\/admin\/balance-8-columnas\?rutCliente=/);
     assert.match(adminJs, /Balance_8_Columnas_/);
 });
+
+test('Contrato correlativo automático en persistDteWithAsiento y regularización S/N', () => {
+    const fs = require('fs');
+    const path = require('path');
+    const serverSrc = fs.readFileSync(path.join(__dirname, 'server.js'), 'utf8');
+    const adminHtml = fs.readFileSync(path.join(__dirname, 'admin.html'), 'utf8');
+    const adminJs = fs.readFileSync(path.join(__dirname, 'js', 'admin.js'), 'utf8');
+
+    assert.match(serverSrc, /persistDteWithAsiento[\s\S]*asientos_\$\{anioAsiento\}[\s\S]*numeroCorrelativo,[\s\S]*codigoCorrelativo,[\s\S]*estadoAsiento:\s*'CONTABILIZADO'/);
+    assert.match(serverSrc, /accion:\s*'REGULARIZAR_CORRELATIVO'/);
+    assert.match(adminHtml, /id="btn-regularizar-correlativos"[^>]*onclick="regularizarCorrelativosAsientos\(\)"/);
+    assert.match(adminJs, /window\.regularizarCorrelativosAsientos\s*=\s*async function/);
+});
