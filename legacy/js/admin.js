@@ -1293,7 +1293,7 @@ async function openClientDetail(rut, nombre, cliente = {}) {
 }
 
 const ADMIN_SERVICE_MODULE_LABELS = {
-    f29_rcv: 'RCV e Impuestos (F29)',
+    f29_rcv: 'RCV e Impuestos',
     contabilidad_conciliacion: 'Contabilidad y Conciliación',
     remuneraciones: 'Remuneraciones',
     honorarios: 'Honorarios (2ª Cat.)'

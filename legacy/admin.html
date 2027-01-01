@@ -614,8 +614,8 @@
                     <a class="menu-item" data-view="view-rcv-global" onclick="switchView('view-rcv-global')" style="padding-left: 45px; font-size: 13px; color: #888; margin-top: 0;" title="Compras y Ventas">
                         <i class="fas fa-angle-right menu-icon" style="font-size: 14px;"></i> <span class="menu-label">Compras y Ventas</span>
                     </a>
-                    <a class="menu-item" data-view="view-impuestos" onclick="switchView('view-impuestos')" style="padding-left: 45px; font-size: 13px; color: #888; margin-top: 0;" title="Impuestos (F29)">
-                        <i class="fas fa-angle-right menu-icon" style="font-size: 14px;"></i> <span class="menu-label">Impuestos (F29)</span>
+                    <a class="menu-item" data-view="view-impuestos" onclick="switchView('view-impuestos')" style="padding-left: 45px; font-size: 13px; color: #888; margin-top: 0;" title="Impuestos">
+                        <i class="fas fa-angle-right menu-icon" style="font-size: 14px;"></i> <span class="menu-label">Impuestos</span>
                     </a>
                     <a class="menu-item" data-view="view-contabilidad-global" onclick="switchView('view-contabilidad-global')" style="padding-left: 45px; font-size: 13px; color: #888; margin-top: 0;" title="Contabilidad">
                         <i class="fas fa-angle-right menu-icon" style="font-size: 14px;"></i> <span class="menu-label">Contabilidad</span>
@@ -717,7 +717,7 @@
                     </div>
                     <!-- Card Impuestos -->
                     <div id="card-task-impuestos" class="module-card" style="cursor: pointer; transition: transform 0.2s; background: rgba(255,193,7,0.05); border-color: rgba(255,193,7,0.2);">
-                        <h3 style="margin: 0 0 5px 0; font-size: 15px; color: #ffc107;">📄 Impuestos (F29)</h3>
+                        <h3 style="margin: 0 0 5px 0; font-size: 15px; color: #ffc107;">📄 Impuestos</h3>
                         <div style="font-size: 24px; font-weight: 800; color: var(--color-text-main);"><span id="count-impuestos">0</span> <span style="font-size: 14px; font-weight: normal; color: var(--color-text-muted);">Clientes pendientes</span></div>
                     </div>
                     <!-- Card Remuneraciones -->
@@ -1060,7 +1060,7 @@
                                 <div style="font-size: 13px; font-weight: 600; color: #e2e8f0; margin-bottom: 10px;">Módulos habilitados para este cliente (aislado por RUT)</div>
                                 <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; margin-bottom: 14px;">
                                     <label style="display: flex; align-items: center; gap: 8px; font-size: 13px; color: #cbd5e1; cursor: pointer;">
-                                        <input type="checkbox" class="detail-plan-mod-cb" value="f29_rcv"> RCV e Impuestos (F29)
+                                        <input type="checkbox" class="detail-plan-mod-cb" value="f29_rcv"> RCV e Impuestos
                                     </label>
                                     <label style="display: flex; align-items: center; gap: 8px; font-size: 13px; color: #cbd5e1; cursor: pointer;">
                                         <input type="checkbox" class="detail-plan-mod-cb" value="contabilidad_conciliacion"> Contabilidad y Conciliación
@@ -4079,7 +4079,7 @@
                 document.getElementById('topbar-title').innerText = "Registro de Compras y Ventas";
                 if(typeof window.syncActiveTenantIntoView === 'function') window.syncActiveTenantIntoView(viewId);
             } else if (viewId === 'view-impuestos') {
-                document.getElementById('topbar-title').innerText = "Impuestos y F29";
+                document.getElementById('topbar-title').innerText = "Impuestos";
                 const pInput = document.getElementById('f29-periodo');
                 if (pInput && !pInput.value) pInput.value = new Date().toISOString().slice(0, 7);
                 if(typeof window.syncActiveTenantIntoView === 'function') window.syncActiveTenantIntoView(viewId);
