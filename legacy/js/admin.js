@@ -7229,16 +7229,28 @@ function renderDocumentStatusBadge(d) {
     return html;
 }
 
+function formatDocObservationForDisplay(rawObs) {
+    const full = String(rawObs || '').trim();
+    if (!full) return '';
+    // Acorta hashes técnicos largos (p.ej. dte-216a0f38f8cb3a3a...) para mantener lectura limpia
+    return full.replace(/\b([a-z]{2,6}-[a-f0-9]{10})[a-f0-9]{8,}\b/gi, '$1…');
+}
+
 function formatDocClassificationSummary(d) {
     const parts = [];
     if (d.clasificacion) {
-        parts.push(`<strong style="color: #e2e8f0;">${escapeDocHtml(String(d.clasificacion).replace(/_/g, ' '))}</strong>`);
+        parts.push(`<strong style="color: #e2e8f0; display: block; line-height: 1.3;">${escapeDocHtml(String(d.clasificacion).replace(/_/g, ' '))}</strong>`);
     }
     if (d.observacion) {
-        parts.push(`<div style="color: #9ca3af; font-size: 12px; margin-top: 2px;">${escapeDocHtml(d.observacion)}</div>`);
+        const fullObs = String(d.observacion).trim();
+        const shortObs = formatDocObservationForDisplay(fullObs);
+        parts.push(
+            `<div title="${escapeDocHtml(fullObs)}" style="color: #9ca3af; font-size: 12px; line-height: 1.35; margin-top: 3px; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; word-break: break-word;">${escapeDocHtml(shortObs)}</div>`
+        );
     }
     if (d.asientoId) {
-        parts.push(`<div style="color: #60a5fa; font-size: 11px; margin-top: 2px;">Asiento: ${escapeDocHtml(String(d.asientoId).slice(0, 14))}</div>`);
+        const fullAsiento = String(d.asientoId).trim();
+        parts.push(`<div title="${escapeDocHtml(fullAsiento)}" style="color: #60a5fa; font-size: 11px; margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">Asiento: ${escapeDocHtml(fullAsiento.slice(0, 14))}</div>`);
     }
     return parts.length ? parts.join('') : '<span style="color: #666; font-size: 12px;">Sin observación</span>';
 }
@@ -7301,17 +7313,17 @@ async function loadDocumentosGlobales() {
                 const classifyLabel = d.estado === 'sin_clasificar' ? 'Clasificar' : 'Editar';
                 
                 tr.innerHTML = `
-                    <td style="padding: 15px;">${escapeDocHtml(d.clienteNombre || d.clienteId || 'Desconocido')}</td>
-                    <td style="padding: 15px; font-weight: 500;">📄 ${escapeDocHtml(d.nombreArchivo || 'Documento')}</td>
-                    <td style="padding: 15px;">${escapeDocHtml(d.subidoPor || '-')}</td>
-                    <td style="padding: 15px;">${new Date(d.fechaSubida).toLocaleDateString()}</td>
-                    <td style="padding: 15px;">${renderDocumentStatusBadge(d)}</td>
-                    <td style="padding: 15px; max-width: 280px;">${formatDocClassificationSummary(d)}</td>
-                    <td style="padding: 15px;">
-                        <div style="display: flex; gap: 8px; flex-wrap: wrap;">
-                            <button class="btn-secondary" onclick="viewDocument('${docIdEsc}')" style="background: transparent; border: 1px solid #555; padding: 4px 10px; border-radius: 6px; color: white; font-size: 12px;">Ver</button>
-                            <button class="btn-primary" onclick="openClassifyDocumentModal('${docIdEsc}')" style="padding: 4px 10px; border-radius: 6px; font-size: 12px;">${classifyLabel}</button>
-                            <button class="btn-secondary" onclick="deleteDocumentAdmin('${docIdEsc}')" style="background: transparent; border: 1px solid #ff4444; padding: 4px 10px; border-radius: 6px; color: #ff4444; font-size: 12px;"><i class="fas fa-trash"></i></button>
+                    <td style="padding: 14px 12px; white-space: nowrap;">${escapeDocHtml(d.clienteNombre || d.clienteId || 'Desconocido')}</td>
+                    <td style="padding: 14px 12px; font-weight: 500; max-width: 240px; overflow-wrap: anywhere;">📄 ${escapeDocHtml(d.nombreArchivo || 'Documento')}</td>
+                    <td style="padding: 14px 12px; white-space: nowrap;">${escapeDocHtml(d.subidoPor || '-')}</td>
+                    <td class="date-cell" style="padding: 14px 12px; white-space: nowrap;">${new Date(d.fechaSubida).toLocaleDateString()}</td>
+                    <td style="padding: 14px 12px; white-space: nowrap;">${renderDocumentStatusBadge(d)}</td>
+                    <td style="padding: 14px 16px 14px 12px; max-width: 290px; width: 290px; overflow: hidden; white-space: normal; overflow-wrap: anywhere;">${formatDocClassificationSummary(d)}</td>
+                    <td style="padding: 14px 12px; white-space: nowrap; width: 1%;">
+                        <div style="display: flex; gap: 8px; flex-wrap: nowrap; align-items: center;">
+                            <button class="btn-secondary" onclick="viewDocument('${docIdEsc}')" style="background: transparent; border: 1px solid #555; padding: 5px 10px; border-radius: 6px; color: white; font-size: 12px;">Ver</button>
+                            <button class="btn-primary" onclick="openClassifyDocumentModal('${docIdEsc}')" style="padding: 5px 11px; border-radius: 6px; font-size: 12px;">${classifyLabel}</button>
+                            <button class="btn-secondary" onclick="deleteDocumentAdmin('${docIdEsc}')" style="background: transparent; border: 1px solid #ff4444; padding: 5px 9px; border-radius: 6px; color: #ff4444; font-size: 12px;" title="Eliminar"><i class="fas fa-trash"></i></button>
                         </div>
                     </td>
                 `;
