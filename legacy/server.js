@@ -6501,6 +6501,9 @@ app.get('/api/asientos', async (req, res) => {
         const data = [];
         snapshot.forEach(doc => {
             const asiento = { id: doc.id, ...doc.data() };
+            if (!asiento.codigoCorrelativo && Number.isInteger(Number(asiento.numeroCorrelativo)) && Number(asiento.numeroCorrelativo) > 0) {
+                asiento.codigoCorrelativo = accounting.formatAsientoCorrelativo(asiento.numeroCorrelativo, asiento.fecha || asiento.periodo?.id || '');
+            }
             if (!periodoNormalizado || asiento.periodo?.id === periodoNormalizado || accounting.periodoFromDate(asiento.fecha) === periodoNormalizado) {
                 data.push(asiento);
             }
@@ -6635,12 +6638,33 @@ app.post('/api/admin/asientos/numerar', httpSecurity.requireAdmin, async (req, r
             actualizados++;
         }
 
+        // Completar codigoCorrelativo en asientos históricos que ya tienen numeroCorrelativo > 0 (sin renumerar)
+        const missingCode = snap.docs
+            .map(doc => ({ id: doc.id, ref: doc.ref, data: doc.data() || {} }))
+            .filter(d => String(d.data.estadoAsiento || 'CONTABILIZADO').toUpperCase() !== 'BORRADOR')
+            .filter(d => Number.isInteger(Number(d.data.numeroCorrelativo)) && Number(d.data.numeroCorrelativo) > 0)
+            .filter(d => !String(d.data.codigoCorrelativo || '').trim());
+
+        let codigosCompletados = 0;
+        for (const item of missingCode) {
+            const corr = Number(item.data.numeroCorrelativo);
+            const codigoCorr = accounting.formatAsientoCorrelativo(corr, item.data.fecha || item.data.periodo?.id || '');
+            if (!codigoCorr) continue;
+            await item.ref.update({
+                numero: codigoCorr,
+                codigoCorrelativo: codigoCorr,
+                actualizadoEn: new Date().toISOString()
+            });
+            codigosCompletados++;
+        }
+
         res.json({
             success: true,
             numerados: actualizados,
-            message: actualizados > 0
-                ? `Se asignó correlativo automático a ${actualizados} asiento(s) legado(s) sin número.`
-                : 'Todos los asientos contabilizados ya tienen correlativo automático.'
+            codigosCompletados,
+            message: (actualizados > 0 || codigosCompletados > 0)
+                ? `Se asignó correlativo a ${actualizados} asiento(s) sin número y se normalizó el formato YYYY-0001 en ${codigosCompletados} asiento(s) histórico(s).`
+                : 'Todos los asientos contabilizados ya tienen correlativo automático en formato YYYY-0001.'
         });
     } catch (e) {
         console.error('Error numerando asientos legados:', errorSanitizer.sanitizeForLog(e));

@@ -2840,8 +2840,12 @@ function isAsientoBorrador(asiento) {
 function formatAsientoNum(asiento) {
     if (isAsientoBorrador(asiento)) return 'BORRADOR';
     if (asiento && asiento.codigoCorrelativo) return String(asiento.codigoCorrelativo);
-    if (Number(asiento && asiento.numeroCorrelativo) > 0) {
-        return `#${Number(asiento.numeroCorrelativo)}`;
+    const n = Number(asiento && asiento.numeroCorrelativo);
+    if (Number.isInteger(n) && n > 0) {
+        const fechaRaw = String((asiento && (asiento.fecha || (asiento.periodo && asiento.periodo.id))) || '');
+        const yearMatch = fechaRaw.match(/^(\d{4})/);
+        const prefix = yearMatch ? `${yearMatch[1]}-` : '';
+        return `${prefix}${String(n).padStart(4, '0')}`;
     }
     return 'S/N';
 }
@@ -3559,7 +3563,7 @@ window.loadLibroMayorData = async function() {
                     : '<span style="color: #94a3b8;">Saldada ($0)</span>');
 
             const rowsHtml = (cta.movimientos || []).map(m => {
-                const numText = m.codigoCorrelativo || (m.numeroCorrelativo ? `#${m.numeroCorrelativo}` : 'S/N');
+                const numText = formatAsientoNum(m);
                 const asientoBtn = m.asientoId
                     ? `<button type="button" class="btn-secondary" style="padding: 2px 7px; font-size: 11px; color: #2dd4bf;" onclick="openVerAsientoModal('${escapeDocHtml(m.asientoId)}')">${escapeDocHtml(numText)}</button>`
                     : escapeDocHtml(numText);
@@ -3813,7 +3817,7 @@ function exportToExcel() {
         ];
         currentContabilidadMayor.cuentas.forEach(cta => {
             (cta.movimientos || []).forEach(m => {
-                aoa.push([cta.codigo, cta.nombre, m.fecha, m.codigoCorrelativo || (m.numeroCorrelativo ? `#${m.numeroCorrelativo}` : 'S/N'), m.glosa, m.debe, m.haber, m.saldoAcumulado]);
+                aoa.push([cta.codigo, cta.nombre, m.fecha, formatAsientoNum(m), m.glosa, m.debe, m.haber, m.saldoAcumulado]);
             });
             aoa.push([cta.codigo, `TOTAL ${cta.nombre}`, '', '', cta.saldoDeudor > 0 ? 'Saldo Deudor' : (cta.saldoAcreedor > 0 ? 'Saldo Acreedor' : 'Saldada'), cta.totalDebe, cta.totalHaber, cta.saldoFinal]);
             aoa.push([]);

@@ -627,6 +627,7 @@ function buildReversoAsiento(asientoOriginal = {}, { fechaReverso, motivo = '', 
     }
     const fechaIso = normalizeDateISO(fechaReverso || asientoOriginal.fecha || new Date().toISOString().slice(0, 10));
     const numLabel = asientoOriginal.codigoCorrelativo
+        || formatAsientoCorrelativo(asientoOriginal.numeroCorrelativo, asientoOriginal.fecha)
         || (asientoOriginal.numeroCorrelativo ? `#${asientoOriginal.numeroCorrelativo}` : (asientoOriginal.id || ''));
     const motivoClean = String(motivo || '').trim();
     const glosa = `Reverso Asiento ${numLabel}${motivoClean ? ` (${motivoClean})` : ''}: ${asientoOriginal.glosa || ''}`.trim();
