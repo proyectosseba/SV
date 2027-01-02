@@ -5,7 +5,12 @@
  * confirmación de Plan Inteligente y alertas internas al equipo.
  */
 
-const nodemailer = require('nodemailer');
+let nodemailer = null;
+try {
+    nodemailer = require('nodemailer');
+} catch (_) {
+    nodemailer = null;
+}
 
 const DEFAULT_SMTP_USER = 'sv.contabilidades2026@gmail.com';
 const DEFAULT_PORTAL_URL = 'https://sv-contabilidades.onrender.com';
@@ -42,7 +47,7 @@ let cachedTransporterKey = '';
 
 function getTransporter(env = process.env) {
     const cfg = getEmailConfig(env);
-    if (!cfg.configured) return null;
+    if (!cfg.configured || !nodemailer) return null;
     const key = `${cfg.user}:${cfg.pass.length}`;
     if (cachedTransporter && cachedTransporterKey === key) {
         return cachedTransporter;
