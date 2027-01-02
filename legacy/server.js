@@ -46,6 +46,7 @@ const f29Engine = require('./f29Engine.js');
 const f22Engine = require('./f22Engine.js');
 const previredExporter = require('./previredExporter.js');
 const serviceCatalog = require('./serviceCatalog.js');
+const emailService = require('./emailService.js');
 const miNegocioDomain = require('./miNegocioDomain.js');
 const periodLock = require('./periodLock.js');
 const taxParametersDomain = require('./taxParametersDomain.js');
@@ -1097,6 +1098,30 @@ app.post('/api/client/register', async (req, res) => {
             isAdmin: Boolean(req.isAdmin),
             payload: req.body
         });
+        if (result.status === 201 && result.body && result.body.success) {
+            const clientEmail = (req.body && req.body.emailContacto) || (req.authUser && req.authUser.email) || '';
+            const razonSocial = (req.body && req.body.razonSocial) || (result.body.cliente && result.body.cliente.razonSocial) || 'Tu Empresa';
+            const rut = (result.body.cliente && result.body.cliente.rut) || (req.body && req.body.rut) || '-';
+            const regimen = (req.body && req.body.regimenTributario) || 'Por configurar en onboarding';
+            const portalBase = req.headers.origin || undefined;
+            Promise.allSettled([
+                emailService.sendWelcomeEmail({
+                    email: clientEmail,
+                    razonSocial,
+                    rut,
+                    regimen,
+                    portalUrl: portalBase ? `${portalBase}/login.html` : undefined
+                }),
+                emailService.sendAdminNewClientAlert({
+                    evento: 'Nuevo cliente registrado',
+                    razonSocial,
+                    rut,
+                    email: clientEmail,
+                    regimen,
+                    detalle: 'Se registró un nuevo cliente en el Portal Cliente y quedó listo para onboarding.'
+                })
+            ]).catch(() => {});
+        }
         return res.status(result.status).json(result.body);
     } catch (error) {
         console.error('Error en registro idempotente de cliente:', errorSanitizer.sanitizeForLog(error));
@@ -3513,6 +3538,28 @@ app.post('/api/cliente/plan-inteligente/seleccionar', async (req, res) => {
         } catch (alertErr) {
             console.warn('Alerta de Plan Inteligente no enviada:', errorSanitizer.sanitizeForLog(alertErr));
         }
+
+        const clientEmail = req.clientData.emailContacto || req.clientData.email || (req.authUser && req.authUser.email) || '';
+        const portalBase = req.headers.origin || undefined;
+        Promise.allSettled([
+            emailService.sendPlanConfirmationEmail({
+                email: clientEmail,
+                razonSocial: clienteNombre,
+                rut: req.clientData.rut || req.clientId,
+                planContratado: validation.value.planContratado,
+                montoMensualCLP: validation.value.montoMensualCLP,
+                diaCobro: validation.value.diaCobro,
+                portalUrl: portalBase ? `${portalBase}/cliente.html` : undefined
+            }),
+            emailService.sendAdminNewClientAlert({
+                evento: 'Plan Inteligente seleccionado',
+                razonSocial: clienteNombre,
+                rut: req.clientData.rut || req.clientId,
+                email: clientEmail,
+                regimen: req.clientData.regimenTributario || '-',
+                detalle: `${validation.value.planContratado} ($${validation.value.montoMensualCLP.toLocaleString('es-CL')}/mes · Día de pago ${validation.value.diaCobro})`
+            })
+        ]).catch(() => {});
 
         return res.json({
             success: true,
