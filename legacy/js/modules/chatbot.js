@@ -156,6 +156,7 @@ export function initChatbot(options = {}) {
             setTimeout(() => {
                 addMessage("Puedo revisar los registros actuales de tu portal (documentos, DTE, F29, liquidaciones y solicitudes). ¿Qué deseas consultar?");
                 setQuickOptions([
+                    { label: 'Explícame mis números del mes en simple', action: () => handleSend('Explícame en lenguaje simple y sin tecnicismos mis números actuales del portal (ventas, compras, F29, banco y liquidaciones)') },
                     { label: '¿Qué registros tengo en mi portal?', action: () => handleSend('¿Qué registros tengo actualmente en mi portal?') },
                     { label: '¿Tengo solicitudes pendientes?', action: () => handleSend('¿Tengo solicitudes abiertas o pendientes?') },
                     { label: 'Resumen de mis impuestos y banco', action: () => handleSend('Dame un resumen de mi F29, DTE y movimientos bancarios') }

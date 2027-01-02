@@ -9,6 +9,19 @@
  * - Solo consume F29 en estados aprobados/declarados/pagados y boletas de honorarios con `aprobada === true`.
  */
 import { initChatbot } from './modules/chatbot.js';
+import {
+    formatClp,
+    calcHonorariosFromBruto,
+    calcHonorariosFromLiquido,
+    calcIvaFromNeto,
+    calcIvaFromBruto,
+    resolveDefaultPpmRate,
+    calcF29Simulado,
+    calcCostoTrabajador,
+    calcRentaHonorarios,
+    getRegimenEducativo,
+    getGuiasEducativas
+} from './modules/calculadorasTributarias.js';
 
 function escapeClientHtml(value) {
     return String(value ?? '')
@@ -185,6 +198,9 @@ document.addEventListener('DOMContentLoaded', () => {
                 if (targetId === 'view-flujo-caja') loadFlujoCaja();
                 if (targetId === 'view-pagos-proveedores') loadPagosProveedores();
                 if (targetId === 'view-reportes') loadReportes();
+                if (targetId === 'view-herramientas' && typeof window.renderClientToolsAndGuides === 'function') {
+                    window.renderClientToolsAndGuides();
+                }
             }
 
             // Actualizar título de la barra superior
@@ -1332,13 +1348,26 @@ document.addEventListener('DOMContentLoaded', () => {
 
             const ppmValue = client.tasaPPM ?? client.TASA_PPM ?? taxProfile.tasaPPM ?? taxProfile.ppm;
             let ppm = 'No informado';
+            let ppmNumericRate = NaN;
             if (ppmValue !== undefined && ppmValue !== null && ppmValue !== '') {
                 const ppmNumber = Number(ppmValue);
-                ppm = Number.isFinite(ppmNumber)
-                    ? `${(ppmNumber * 100).toLocaleString('es-CL')}%`
-                    : String(ppmValue);
+                if (Number.isFinite(ppmNumber)) {
+                    ppmNumericRate = ppmNumber > 1 ? ppmNumber / 100 : ppmNumber;
+                    ppm = `${(ppmNumericRate * 100).toLocaleString('es-CL')}%`;
+                } else {
+                    ppm = String(ppmValue);
+                }
             }
             setText('dash-ppm', ppm);
+            window._clientProfileCache = {
+                razonSocial,
+                rut: rutClienteDisplay,
+                regimen,
+                ppmRate: ppmNumericRate
+            };
+            if (typeof renderDashRegimeExplainerContent === 'function') {
+                renderDashRegimeExplainerContent();
+            }
 
             if (warning) {
                 const warnings = [];
@@ -3695,5 +3724,283 @@ window.loadClientNotifications = async function() {
         });
     } catch (e) {
         console.error('Error cargando notificaciones cliente:', e);
+    }
+};
+
+// ==========================================
+// HERRAMIENTAS PRE-CARGADAS Y GUÍA CONTABLE (PORTAL CLIENTE)
+// ==========================================
+
+let clientToolsListenersBound = false;
+
+function getCachedClientRegimen() {
+    return (window._clientProfileCache && window._clientProfileCache.regimen) || document.getElementById('dash-regimen')?.textContent || 'PRO_PYME_GENERAL';
+}
+
+function renderDashRegimeExplainerContent() {
+    const box = document.getElementById('dash-regimen-educativo');
+    if (!box) return;
+    const edu = getRegimenEducativo(getCachedClientRegimen());
+    const itemsHtml = edu.claves.map(c => `<li>${escapeClientHtml(c)}</li>`).join('');
+    box.innerHTML = `
+        <div style="font-weight: 700; color: #d870f0; margin-bottom: 6px;">${escapeClientHtml(edu.titulo)}</div>
+        <p style="margin: 0 0 8px 0;">${escapeClientHtml(edu.resumenSimple)}</p>
+        <ul style="margin: 0; padding-left: 18px;">${itemsHtml}</ul>
+        <div style="margin-top: 10px;">
+            <button type="button" class="btn-secondary" style="padding: 5px 11px; font-size: 12px;" onclick="document.querySelector('[data-view=\\'view-herramientas\\']')?.click(); switchClientToolsTab('guias');">
+                Ver Guía Rápida completa
+            </button>
+        </div>
+    `;
+}
+
+window.toggleDashRegimeExplainer = function() {
+    const box = document.getElementById('dash-regimen-educativo');
+    if (!box) return;
+    renderDashRegimeExplainerContent();
+    box.style.display = box.style.display === 'none' ? 'block' : 'none';
+};
+
+window.switchClientToolsTab = function(tab) {
+    const panelCalc = document.getElementById('herr-panel-calculadoras');
+    const panelGuias = document.getElementById('herr-panel-guias');
+    const btnCalc = document.getElementById('herr-tab-calculadoras');
+    const btnGuias = document.getElementById('herr-tab-guias');
+    const showGuias = tab === 'guias';
+    if (panelCalc) panelCalc.style.display = showGuias ? 'none' : 'block';
+    if (panelGuias) panelGuias.style.display = showGuias ? 'block' : 'none';
+    if (btnCalc) btnCalc.className = showGuias ? 'btn-secondary' : 'btn-primary';
+    if (btnGuias) btnGuias.className = showGuias ? 'btn-primary' : 'btn-secondary';
+};
+
+function bindClientToolsInputsOnce() {
+    if (clientToolsListenersBound) return;
+    clientToolsListenersBound = true;
+
+    const ivaNeto = document.getElementById('cli-iva-neto');
+    const ivaImp = document.getElementById('cli-iva-impuesto');
+    const ivaBruto = document.getElementById('cli-iva-bruto');
+    if (ivaNeto && ivaImp && ivaBruto) {
+        ivaNeto.addEventListener('input', () => {
+            if (document.activeElement !== ivaNeto) return;
+            const res = calcIvaFromNeto(ivaNeto.value);
+            ivaImp.value = res.neto > 0 ? res.iva : '';
+            ivaBruto.value = res.neto > 0 ? res.bruto : '';
+        });
+        ivaBruto.addEventListener('input', () => {
+            if (document.activeElement !== ivaBruto) return;
+            const res = calcIvaFromBruto(ivaBruto.value);
+            ivaNeto.value = res.bruto > 0 ? res.neto : '';
+            ivaImp.value = res.bruto > 0 ? res.iva : '';
+        });
+    }
+
+    const honBruto = document.getElementById('cli-hon-bruto');
+    const honRet = document.getElementById('cli-hon-retencion');
+    const honLiq = document.getElementById('cli-hon-liquido');
+    if (honBruto && honRet && honLiq) {
+        honBruto.addEventListener('input', () => {
+            if (document.activeElement !== honBruto) return;
+            const res = calcHonorariosFromBruto(honBruto.value);
+            honRet.value = res.bruto > 0 ? res.retencion : '';
+            honLiq.value = res.bruto > 0 ? res.liquido : '';
+        });
+        honLiq.addEventListener('input', () => {
+            if (document.activeElement !== honLiq) return;
+            const res = calcHonorariosFromLiquido(honLiq.value);
+            honBruto.value = res.liquido > 0 ? res.bruto : '';
+            honRet.value = res.liquido > 0 ? res.retencion : '';
+        });
+    }
+}
+
+window.clearClientIvaCalc = function() {
+    ['cli-iva-neto', 'cli-iva-impuesto', 'cli-iva-bruto'].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.value = '';
+    });
+};
+
+window.clearClientHonCalc = function() {
+    ['cli-hon-bruto', 'cli-hon-retencion', 'cli-hon-liquido'].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.value = '';
+    });
+};
+
+window.runClientF29Sim = function() {
+    const resEl = document.getElementById('cli-f29-res');
+    if (!resEl) return;
+    const ventasNetas = Number(document.getElementById('cli-f29-ventas')?.value) || 0;
+    const comprasNetas = Number(document.getElementById('cli-f29-compras')?.value) || 0;
+    const remanenteAnterior = Number(document.getElementById('cli-f29-remanente')?.value) || 0;
+    const ppmPct = Number(document.getElementById('cli-f29-ppm')?.value);
+    const tasaPpm = Number.isFinite(ppmPct) && ppmPct >= 0 ? ppmPct / 100 : resolveDefaultPpmRate(getCachedClientRegimen());
+
+    const res = calcF29Simulado({ ventasNetas, comprasNetas, remanenteAnterior, tasaPpm });
+    const ivaLine = res.ivaPagar > 0
+        ? `<strong>${formatClp(res.ivaPagar)}</strong> por pagar`
+        : `<strong>$0</strong> (Remanente a favor: ${formatClp(res.remanenteSiguiente)})`;
+    resEl.innerHTML = `
+        <div>IVA Débito (ventas): <strong>${formatClp(res.debito)}</strong> · Crédito total: <strong>${formatClp(res.creditoTotal)}</strong></div>
+        <div>IVA determinado: ${ivaLine}</div>
+        <div>PPM (${(res.tasaPpm * 100).toFixed(2)}%): <strong>${formatClp(res.ppm)}</strong></div>
+        <div style="margin-top: 4px; font-size: 13.5px;">Total estimado F29: <strong style="color: #d870f0;">${formatClp(res.totalF29)}</strong></div>
+    `;
+    resEl.style.display = 'block';
+    window._lastClientToolSummary = {
+        f29: `Simulación F29: Ventas netas ${formatClp(res.ventasNetas)}, Compras netas ${formatClp(res.comprasNetas)}, IVA a pagar ${formatClp(res.ivaPagar)}, Remanente ${formatClp(res.remanenteSiguiente)}, PPM ${formatClp(res.ppm)}, Total estimado ${formatClp(res.totalF29)}.`
+    };
+};
+
+window.runClientCostoTrabajador = function() {
+    const resEl = document.getElementById('cli-ct-res');
+    if (!resEl) return;
+    const sueldoBase = Number(document.getElementById('cli-ct-sueldo')?.value) || 0;
+    if (sueldoBase <= 0) {
+        alert('Ingresa un sueldo base mensual mayor a $0.');
+        return;
+    }
+    const tipoContrato = document.getElementById('cli-ct-contrato')?.value || 'indefinido';
+    const incluyeGratificacion = (document.getElementById('cli-ct-grat')?.value || 'si') === 'si';
+    const res = calcCostoTrabajador({ sueldoBase, tipoContrato, incluyeGratificacion });
+    resEl.innerHTML = `
+        <div>Imponible (Base + Grat.): <strong>${formatClp(res.totalImponible)}</strong> (Grat.: ${formatClp(res.gratificacion)})</div>
+        <div>Aportes empleador (SIS + AFC + Mutual): <strong>${formatClp(res.aportesEmpleador)}</strong></div>
+        <div>Sueldo líquido estimado trabajador: <strong>${formatClp(res.liquidoEstimado)}</strong></div>
+        <div style="margin-top: 4px; font-size: 13.5px;">Costo total mensual empresa: <strong style="color: #0284c7;">${formatClp(res.costoTotalEmpleador)}</strong></div>
+    `;
+    resEl.style.display = 'block';
+    window._lastClientToolSummary = {
+        ...(window._lastClientToolSummary || {}),
+        contratacion: `Simulación de contratación (${tipoContrato}): Sueldo base ${formatClp(res.sueldoBase)}, Imponible ${formatClp(res.totalImponible)}, Sueldo líquido estimado ${formatClp(res.liquidoEstimado)}, Costo total empresa ${formatClp(res.costoTotalEmpleador)}.`
+    };
+};
+
+window.runClientRentaSim = function() {
+    const resEl = document.getElementById('cli-renta-res');
+    if (!resEl) return;
+    const honorariosAnuales = Number(document.getElementById('cli-renta-bruto')?.value) || 0;
+    const retencionesAnuales = Number(document.getElementById('cli-renta-retenciones')?.value) || 0;
+    if (honorariosAnuales <= 0) {
+        alert('Ingresa un monto anual bruto mayor a $0.');
+        return;
+    }
+    const res = calcRentaHonorarios({ honorariosAnuales, retencionesAnuales });
+    const saldoText = res.resultadoTipo === 'devolucion'
+        ? `<strong style="color: #16a34a;">Devolución estimada de ${formatClp(res.saldo)}</strong>`
+        : (res.resultadoTipo === 'pago'
+            ? `<strong style="color: #dc2626;">Diferencia a pagar estimada de ${formatClp(Math.abs(res.saldo))}</strong>`
+            : '<strong>Sin devolución ni pago estimado ($0)</strong>');
+    resEl.innerHTML = `
+        <div>Gasto presunto (30%): <strong>${formatClp(res.gastoPresunto)}</strong> · Base imponible: <strong>${formatClp(res.baseImponible)}</strong></div>
+        <div>Impuesto IGC estimado: <strong>${formatClp(res.impuestoDeterminado)}</strong></div>
+        <div style="margin-top: 4px; font-size: 13.5px;">Resultado proyectado: ${saldoText}</div>
+    `;
+    resEl.style.display = 'block';
+    window._lastClientToolSummary = {
+        ...(window._lastClientToolSummary || {}),
+        renta: `Simulación Operación Renta: Ingresos anuales ${formatClp(res.honorariosAnuales)}, Retenciones/PPM ${formatClp(res.retencionesAnuales)}, Impuesto estimado ${formatClp(res.impuestoDeterminado)}, Saldo ${formatClp(res.saldo)}.`
+    };
+};
+
+window.consultClientToolResult = function(toolKey) {
+    const summaries = window._lastClientToolSummary || {};
+    const configMap = {
+        iva: {
+            cat: 'facturas',
+            asunto: 'Consulta desde Calculadora de IVA',
+            detalle: `Hola equipo de SV Contabilidades, tengo una consulta sobre un cálculo de IVA (Neto: ${document.getElementById('cli-iva-neto')?.value || '0'}, IVA: ${document.getElementById('cli-iva-impuesto')?.value || '0'}, Bruto: ${document.getElementById('cli-iva-bruto')?.value || '0'}).`
+        },
+        f29: {
+            cat: 'impuestos',
+            asunto: 'Revisión de Simulación F29 del Mes',
+            detalle: summaries.f29 || 'Hola equipo de SV Contabilidades, quisiera revisar la proyección de mi F29 del mes.'
+        },
+        honorarios: {
+            cat: 'impuestos',
+            asunto: 'Consulta sobre Boleta de Honorarios (16%)',
+            detalle: `Hola equipo de SV Contabilidades, tengo una consulta sobre una boleta de honorarios (Bruto: ${document.getElementById('cli-hon-bruto')?.value || '0'}, Retención 16%: ${document.getElementById('cli-hon-retencion')?.value || '0'}, Líquido: ${document.getElementById('cli-hon-liquido')?.value || '0'}).`
+        },
+        contratacion: {
+            cat: 'remuneraciones',
+            asunto: 'Evaluación de nueva contratación de trabajador',
+            detalle: summaries.contratacion || 'Hola equipo de SV Contabilidades, simulé contratar un trabajador y quiero revisar los pasos para el contrato.'
+        },
+        renta: {
+            cat: 'impuestos',
+            asunto: 'Consulta sobre proyección Operación Renta',
+            detalle: summaries.renta || 'Hola equipo de SV Contabilidades, quisiera revisar mi proyección de Operación Renta.'
+        }
+    };
+    const cfg = configMap[toolKey] || configMap.f29;
+    const navSol = document.querySelector('[data-view="view-solicitudes"]');
+    if (navSol) navSol.click();
+    const catEl = document.getElementById('sol-categoria');
+    const asuntoEl = document.getElementById('sol-asunto');
+    const detalleEl = document.getElementById('sol-detalle');
+    if (catEl) catEl.value = cfg.cat;
+    if (asuntoEl) asuntoEl.value = cfg.asunto;
+    if (detalleEl) {
+        detalleEl.value = cfg.detalle;
+        detalleEl.focus();
+    }
+};
+
+window.renderClientToolsAndGuides = function() {
+    bindClientToolsInputsOnce();
+    const regimenRaw = getCachedClientRegimen();
+    const edu = getRegimenEducativo(regimenRaw);
+
+    const pill = document.getElementById('herr-regimen-pill');
+    if (pill) pill.textContent = `Régimen: ${edu.titulo}`;
+
+    // Pre-cargar tasa PPM en Simulador F29 desde el perfil del cliente
+    const ppmInput = document.getElementById('cli-f29-ppm');
+    if (ppmInput && !ppmInput.dataset.userEdited) {
+        const cachedPpm = window._clientProfileCache && window._clientProfileCache.ppmRate;
+        const rate = Number.isFinite(cachedPpm) ? cachedPpm : resolveDefaultPpmRate(regimenRaw);
+        ppmInput.value = Number((rate * 100).toFixed(2));
+        ppmInput.addEventListener('input', () => { ppmInput.dataset.userEdited = '1'; }, { once: true });
+    }
+
+    // Ordenar tarjetas según régimen (2ª Categoría prioriza Honorarios y Renta)
+    const grid = document.getElementById('herr-calculadoras-grid');
+    if (grid) {
+        const order = edu.codigo === 'HONORARIOS'
+            ? ['honorarios', 'renta', 'iva', 'f29', 'contratacion']
+            : ['iva', 'f29', 'contratacion', 'renta', 'honorarios'];
+        order.forEach(key => {
+            const card = grid.querySelector(`[data-tool-card="${key}"]`);
+            if (card) grid.appendChild(card);
+        });
+    }
+
+    // Renderizar tarjeta de régimen y las 5 guías rápidas
+    const regimenCard = document.getElementById('herr-regimen-card');
+    if (regimenCard) {
+        const clavesHtml = edu.claves.map(c => `<li>${escapeClientHtml(c)}</li>`).join('');
+        regimenCard.innerHTML = `
+            <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 8px;">
+                <h3 style="margin: 0; font-size: 16px; color: #d870f0;"><i class="fas fa-graduation-cap" style="margin-right: 7px;"></i>Tu Régimen Explicado en Simple: ${escapeClientHtml(edu.titulo)}</h3>
+                <button type="button" class="btn-secondary" style="padding: 6px 12px; font-size: 12px;" onclick="document.getElementById('copilot-trigger-btn')?.click()">Preguntar al Asistente SV</button>
+            </div>
+            <p style="margin: 0 0 10px 0; font-size: 13.5px; line-height: 1.55;">${escapeClientHtml(edu.resumenSimple)}</p>
+            <ul style="margin: 0; padding-left: 18px; font-size: 13px; line-height: 1.65; color: var(--color-text-muted);">${clavesHtml}</ul>
+        `;
+    }
+
+    const guiasGrid = document.getElementById('client-guias-grid');
+    if (guiasGrid) {
+        const guias = getGuiasEducativas(regimenRaw);
+        guiasGrid.innerHTML = guias.map(g => `
+            <div class="module-card" style="margin-bottom: 0; border-top: 3px solid ${g.color};">
+                <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 8px;">
+                    <h4 style="margin: 0; font-size: 15px;"><i class="fas ${g.icono}" style="color: ${g.color}; margin-right: 7px;"></i>${escapeClientHtml(g.titulo)}</h4>
+                    <span style="font-size: 11px; padding: 2px 8px; border-radius: 999px; background: rgba(148,163,184,0.16); color: var(--color-text-muted); white-space: nowrap;">${escapeClientHtml(g.tiempo)}</span>
+                </div>
+                <p style="margin: 0; font-size: 13px; line-height: 1.55; color: var(--color-text-muted);">${escapeClientHtml(g.resumen)}</p>
+            </div>
+        `).join('');
     }
 };

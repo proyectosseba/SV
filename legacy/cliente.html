@@ -564,6 +564,10 @@
                 <i class="fas fa-chart-bar menu-icon"></i>
                 <span class="menu-text">Reportes</span>
             </a>
+            <a class="menu-item nav-link" data-view="view-herramientas" data-title="Herramientas y Guía Contable" title="Herramientas y Guía">
+                <i class="fas fa-calculator menu-icon"></i>
+                <span class="menu-text">Herramientas y Guía</span>
+            </a>
         </nav>
         <div style="padding: 12px 16px; border-top: 1px solid var(--color-glass-border); font-size: 11px; text-align: center;">
             <a href="/privacidad" target="_blank" rel="noopener noreferrer" style="color: var(--color-text-muted); text-decoration: none;">Privacidad y Términos</a>
@@ -656,9 +660,14 @@
                                 <span id="dash-rut" style="font-size: 12.5px; font-weight: 600; padding: 3px 10px; border-radius: 999px; background: rgba(156,2,186,0.16); color: #e9d5ff; border: 1px solid rgba(156,2,186,0.32);">RUT: -</span>
                             </div>
                         </div>
-                        <button type="button" class="btn-secondary" style="padding: 7px 14px; font-size: 12.5px;" onclick="document.getElementById('topbar-account-btn')?.click()">
-                            <i class="fas fa-user-cog" style="margin-right: 6px;"></i>Mi Cuenta
-                        </button>
+                        <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                            <button type="button" class="btn-secondary" style="padding: 7px 13px; font-size: 12.5px;" onclick="toggleDashRegimeExplainer()">
+                                <i class="fas fa-circle-question" style="margin-right: 6px; color: #d870f0;"></i>¿Qué implica mi régimen?
+                            </button>
+                            <button type="button" class="btn-secondary" style="padding: 7px 14px; font-size: 12.5px;" onclick="document.getElementById('topbar-account-btn')?.click()">
+                                <i class="fas fa-user-cog" style="margin-right: 6px;"></i>Mi Cuenta
+                            </button>
+                        </div>
                     </div>
                     <div style="display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 20px;">
                         <div style="flex: 1; min-width: 220px; font-size: 13px;">
@@ -672,6 +681,7 @@
                             </ul>
                         </div>
                     </div>
+                    <div id="dash-regimen-educativo" style="display: none; margin-top: 14px; padding: 14px 16px; border-radius: 10px; background: rgba(156,2,186,0.09); border: 1px solid rgba(156,2,186,0.28); font-size: 13px; line-height: 1.55;"></div>
                 </div>
                 <div id="dash-profile-warning" role="status" style="display:none; margin-bottom:20px; padding:12px 16px; border:1px solid rgba(255,193,7,0.5); border-radius:10px; background:rgba(255,193,7,0.08); color:#ffd166;"></div>
                 <!-- Módulos Summary Cards -->
@@ -739,6 +749,11 @@
                         </button>
                         <button id="btn-refresh-dashboard" class="btn-primary" style="padding: 10px 20px; font-size: 13px;">Actualizar Datos</button>
                     </div>
+                </div>
+
+                <div class="module-card" style="margin-bottom: 18px; padding: 12px 16px; background: rgba(2,132,199,0.07); border-color: rgba(2,132,199,0.28); font-size: 13px; line-height: 1.45;">
+                    <i class="fas fa-lightbulb" style="color: #0284c7; margin-right: 7px;"></i>
+                    <strong>Tip contable:</strong> El saldo disponible en tu banco no siempre equivale a tu ganancia libre, porque puede incluir el 19% de IVA por pagar al SII y cotizaciones Previred del mes.
                 </div>
 
                 <!-- Perfil Tributario y Calendario -->
@@ -887,6 +902,183 @@
                             <li><strong style="color: inherit;">4. Remuneraciones y Contabilidad:</strong> Liquidaciones emitidas, líquido total y cuadratura Debe / Haber.</li>
                         </ul>
                     </div>
+                </div>
+            </div>
+
+            <!-- VISTA: HERRAMIENTAS Y GUÍA CONTABLE -->
+            <div id="view-herramientas" class="module-view" style="display: none;">
+                <div class="header-banner" style="background: radial-gradient(circle at top right, rgba(156,2,186,0.22) 0%, rgba(22,21,29,0.95) 60%); border: 1px solid rgba(156,2,186,0.3); border-radius: 14px; padding: 20px 24px; margin-bottom: 18px;">
+                    <div style="display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 12px;">
+                        <div>
+                            <h2 style="margin: 0 0 6px 0;">Herramientas y Guía Contable</h2>
+                            <p style="margin: 0; color: var(--color-text-muted); font-size: 14px;">Calculadoras pre-cargadas con tu perfil tributario y guías prácticas de 1 minuto para entender los números de tu negocio.</p>
+                        </div>
+                        <span id="herr-regimen-pill" style="font-size: 12px; font-weight: 600; padding: 5px 12px; border-radius: 999px; background: rgba(156,2,186,0.18); color: #e9d5ff; border: 1px solid rgba(156,2,186,0.35);">Régimen: Cargando...</span>
+                    </div>
+                </div>
+
+                <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 18px;">
+                    <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                        <button type="button" id="herr-tab-calculadoras" class="btn-primary" style="padding: 9px 18px; font-size: 13px;" onclick="switchClientToolsTab('calculadoras')">
+                            <i class="fas fa-calculator" style="margin-right: 6px;"></i>Calculadoras y Simuladores
+                        </button>
+                        <button type="button" id="herr-tab-guias" class="btn-secondary" style="padding: 9px 18px; font-size: 13px;" onclick="switchClientToolsTab('guias')">
+                            <i class="fas fa-book-open" style="margin-right: 6px;"></i>Guía Rápida de tu Negocio
+                        </button>
+                    </div>
+                    <span style="font-size: 12px; color: var(--color-text-muted);"><i class="fas fa-info-circle" style="margin-right: 5px; color: #d870f0;"></i>Simulación referencial: no modifica tu contabilidad ni declara ante el SII.</span>
+                </div>
+
+                <!-- Panel 1: Calculadoras y Simuladores -->
+                <div id="herr-panel-calculadoras">
+                    <div id="herr-calculadoras-grid" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 18px;">
+                        <!-- 1. Calculadora de IVA (19%) -->
+                        <div class="module-card" data-tool-card="iva" style="margin-bottom: 0; display: flex; flex-direction: column; justify-content: space-between; gap: 12px;">
+                            <div>
+                                <h3 style="margin: 0 0 4px 0; font-size: 16px;"><i class="fas fa-percent" style="color: #d870f0; margin-right: 7px;"></i>Calculadora de IVA (19%)</h3>
+                                <p style="margin: 0 0 12px 0; font-size: 12.5px; color: var(--color-text-muted);">Desglosa al instante Neto, IVA y Total Bruto de tus facturas o boletas afectas.</p>
+                                <div style="display: grid; gap: 10px;">
+                                    <div>
+                                        <label for="cli-iva-neto" style="display: block; font-size: 12px; margin-bottom: 4px;">Valor Neto ($)</label>
+                                        <input id="cli-iva-neto" type="number" min="0" placeholder="Ej: 100000" style="width: 100%; padding: 9px 10px; border-radius: 8px;">
+                                    </div>
+                                    <div>
+                                        <label for="cli-iva-impuesto" style="display: block; font-size: 12px; margin-bottom: 4px;">IVA 19% ($)</label>
+                                        <input id="cli-iva-impuesto" type="number" readonly placeholder="0" style="width: 100%; padding: 9px 10px; border-radius: 8px; opacity: 0.85;">
+                                    </div>
+                                    <div>
+                                        <label for="cli-iva-bruto" style="display: block; font-size: 12px; margin-bottom: 4px;">Total Bruto con IVA ($)</label>
+                                        <input id="cli-iva-bruto" type="number" min="0" placeholder="Ej: 119000" style="width: 100%; padding: 9px 10px; border-radius: 8px;">
+                                    </div>
+                                </div>
+                            </div>
+                            <div style="display: flex; justify-content: space-between; gap: 8px; margin-top: 6px;">
+                                <button type="button" class="btn-secondary" style="padding: 7px 12px; font-size: 12px;" onclick="clearClientIvaCalc()">Limpiar</button>
+                                <button type="button" class="btn-secondary" style="padding: 7px 12px; font-size: 12px;" onclick="consultClientToolResult('iva')"><i class="fas fa-paper-plane" style="margin-right: 5px;"></i>Consultar al equipo SV</button>
+                            </div>
+                        </div>
+
+                        <!-- 2. Simulador F29 del Mes -->
+                        <div class="module-card" data-tool-card="f29" style="margin-bottom: 0; display: flex; flex-direction: column; justify-content: space-between; gap: 12px;">
+                            <div>
+                                <h3 style="margin: 0 0 4px 0; font-size: 16px;"><i class="fas fa-file-invoice-dollar" style="color: #d97706; margin-right: 7px;"></i>Simulador F29 del Mes</h3>
+                                <p style="margin: 0 0 12px 0; font-size: 12.5px; color: var(--color-text-muted);">Estima tu IVA a pagar o remanente más tu PPM mensual (pre-cargado con tu tasa).</p>
+                                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
+                                    <div>
+                                        <label for="cli-f29-ventas" style="display: block; font-size: 12px; margin-bottom: 4px;">Ventas Netas ($)</label>
+                                        <input id="cli-f29-ventas" type="number" min="0" placeholder="Ej: 2500000" style="width: 100%; padding: 9px 10px; border-radius: 8px;">
+                                    </div>
+                                    <div>
+                                        <label for="cli-f29-compras" style="display: block; font-size: 12px; margin-bottom: 4px;">Compras Netas ($)</label>
+                                        <input id="cli-f29-compras" type="number" min="0" placeholder="Ej: 1200000" style="width: 100%; padding: 9px 10px; border-radius: 8px;">
+                                    </div>
+                                    <div>
+                                        <label for="cli-f29-remanente" style="display: block; font-size: 12px; margin-bottom: 4px;">Remanente Ant. ($)</label>
+                                        <input id="cli-f29-remanente" type="number" min="0" value="0" style="width: 100%; padding: 9px 10px; border-radius: 8px;">
+                                    </div>
+                                    <div>
+                                        <label for="cli-f29-ppm" style="display: block; font-size: 12px; margin-bottom: 4px;">Tasa PPM (%)</label>
+                                        <input id="cli-f29-ppm" type="number" min="0" max="10" step="0.05" value="0.25" style="width: 100%; padding: 9px 10px; border-radius: 8px;">
+                                    </div>
+                                </div>
+                                <button type="button" class="btn-primary" style="width: 100%; margin-top: 12px; padding: 9px;" onclick="runClientF29Sim()">Simular F29</button>
+                                <div id="cli-f29-res" style="display: none; margin-top: 10px; padding: 10px 12px; border-radius: 8px; background: rgba(156,2,186,0.08); font-size: 12.5px; line-height: 1.6;"></div>
+                            </div>
+                            <div style="display: flex; justify-content: flex-end; margin-top: 4px;">
+                                <button type="button" class="btn-secondary" style="padding: 7px 12px; font-size: 12px;" onclick="consultClientToolResult('f29')"><i class="fas fa-paper-plane" style="margin-right: 5px;"></i>Consultar al equipo SV</button>
+                            </div>
+                        </div>
+
+                        <!-- 3. Boletas de Honorarios (16% - 2027) -->
+                        <div class="module-card" data-tool-card="honorarios" style="margin-bottom: 0; display: flex; flex-direction: column; justify-content: space-between; gap: 12px;">
+                            <div>
+                                <h3 style="margin: 0 0 4px 0; font-size: 16px;"><i class="fas fa-file-signature" style="color: #a855f7; margin-right: 7px;"></i>Boletas de Honorarios (16% · 2027)</h3>
+                                <p style="margin: 0 0 12px 0; font-size: 12.5px; color: var(--color-text-muted);">Calcula líquido o bruto con la retención legal vigente 2027 (Ley 21.133).</p>
+                                <div style="display: grid; gap: 10px;">
+                                    <div>
+                                        <label for="cli-hon-bruto" style="display: block; font-size: 12px; margin-bottom: 4px;">Monto Bruto Boleta ($)</label>
+                                        <input id="cli-hon-bruto" type="number" min="0" placeholder="Ej: 1000000" style="width: 100%; padding: 9px 10px; border-radius: 8px;">
+                                    </div>
+                                    <div>
+                                        <label for="cli-hon-retencion" style="display: block; font-size: 12px; margin-bottom: 4px;">Retención 16% ($)</label>
+                                        <input id="cli-hon-retencion" type="number" readonly placeholder="0" style="width: 100%; padding: 9px 10px; border-radius: 8px; opacity: 0.85;">
+                                    </div>
+                                    <div>
+                                        <label for="cli-hon-liquido" style="display: block; font-size: 12px; margin-bottom: 4px;">Monto Líquido a Recibir ($)</label>
+                                        <input id="cli-hon-liquido" type="number" min="0" placeholder="Ej: 840000" style="width: 100%; padding: 9px 10px; border-radius: 8px;">
+                                    </div>
+                                </div>
+                            </div>
+                            <div style="display: flex; justify-content: space-between; gap: 8px; margin-top: 6px;">
+                                <button type="button" class="btn-secondary" style="padding: 7px 12px; font-size: 12px;" onclick="clearClientHonCalc()">Limpiar</button>
+                                <button type="button" class="btn-secondary" style="padding: 7px 12px; font-size: 12px;" onclick="consultClientToolResult('honorarios')"><i class="fas fa-paper-plane" style="margin-right: 5px;"></i>Consultar al equipo SV</button>
+                            </div>
+                        </div>
+
+                        <!-- 4. Costo Real de Contratación -->
+                        <div class="module-card" data-tool-card="contratacion" style="margin-bottom: 0; display: flex; flex-direction: column; justify-content: space-between; gap: 12px;">
+                            <div>
+                                <h3 style="margin: 0 0 4px 0; font-size: 16px;"><i class="fas fa-users" style="color: #0284c7; margin-right: 7px;"></i>Costo Real de Contratación</h3>
+                                <p style="margin: 0 0 12px 0; font-size: 12.5px; color: var(--color-text-muted);">Calcula cuánto te cuesta contratar un trabajador (imponible + aportes empleador) antes de pedir el alta.</p>
+                                <div style="display: grid; gap: 10px;">
+                                    <div>
+                                        <label for="cli-ct-sueldo" style="display: block; font-size: 12px; margin-bottom: 4px;">Sueldo Base Mensual ($)</label>
+                                        <input id="cli-ct-sueldo" type="number" min="0" placeholder="Ej: 650000" style="width: 100%; padding: 9px 10px; border-radius: 8px;">
+                                    </div>
+                                    <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
+                                        <div>
+                                            <label for="cli-ct-contrato" style="display: block; font-size: 12px; margin-bottom: 4px;">Tipo Contrato</label>
+                                            <select id="cli-ct-contrato" style="width: 100%; padding: 9px 10px; border-radius: 8px;">
+                                                <option value="indefinido">Indefinido</option>
+                                                <option value="plazo_fijo">Plazo Fijo</option>
+                                            </select>
+                                        </div>
+                                        <div>
+                                            <label for="cli-ct-grat" style="display: block; font-size: 12px; margin-bottom: 4px;">Gratificación Legal</label>
+                                            <select id="cli-ct-grat" style="width: 100%; padding: 9px 10px; border-radius: 8px;">
+                                                <option value="si">Sí (25% con tope)</option>
+                                                <option value="no">No</option>
+                                            </select>
+                                        </div>
+                                    </div>
+                                </div>
+                                <button type="button" class="btn-primary" style="width: 100%; margin-top: 12px; padding: 9px;" onclick="runClientCostoTrabajador()">Calcular Costo Empresa</button>
+                                <div id="cli-ct-res" style="display: none; margin-top: 10px; padding: 10px 12px; border-radius: 8px; background: rgba(2,132,199,0.08); font-size: 12.5px; line-height: 1.6;"></div>
+                            </div>
+                            <div style="display: flex; justify-content: flex-end; margin-top: 4px;">
+                                <button type="button" class="btn-secondary" style="padding: 7px 12px; font-size: 12px;" onclick="consultClientToolResult('contratacion')"><i class="fas fa-paper-plane" style="margin-right: 5px;"></i>Consultar al equipo SV</button>
+                            </div>
+                        </div>
+
+                        <!-- 5. Simulador Operación Renta -->
+                        <div class="module-card" data-tool-card="renta" style="margin-bottom: 0; display: flex; flex-direction: column; justify-content: space-between; gap: 12px;">
+                            <div>
+                                <h3 style="margin: 0 0 4px 0; font-size: 16px;"><i class="fas fa-landmark" style="color: #059669; margin-right: 7px;"></i>Simulador Operación Renta</h3>
+                                <p style="margin: 0 0 12px 0; font-size: 12.5px; color: var(--color-text-muted);">Proyecta tu impuesto anual (IGC con 30% de gasto presunto) y si obtendrás devolución o pago en abril.</p>
+                                <div style="display: grid; gap: 10px;">
+                                    <div>
+                                        <label for="cli-renta-bruto" style="display: block; font-size: 12px; margin-bottom: 4px;">Ingresos / Honorarios Anuales Brutos ($)</label>
+                                        <input id="cli-renta-bruto" type="number" min="0" placeholder="Ej: 18000000" style="width: 100%; padding: 9px 10px; border-radius: 8px;">
+                                    </div>
+                                    <div>
+                                        <label for="cli-renta-retenciones" style="display: block; font-size: 12px; margin-bottom: 4px;">Retenciones / PPM Acumulados ($)</label>
+                                        <input id="cli-renta-retenciones" type="number" min="0" placeholder="Ej: 2880000" style="width: 100%; padding: 9px 10px; border-radius: 8px;">
+                                    </div>
+                                </div>
+                                <button type="button" class="btn-primary" style="width: 100%; margin-top: 12px; padding: 9px;" onclick="runClientRentaSim()">Simular Renta Anual</button>
+                                <div id="cli-renta-res" style="display: none; margin-top: 10px; padding: 10px 12px; border-radius: 8px; background: rgba(5,150,105,0.08); font-size: 12.5px; line-height: 1.6;"></div>
+                            </div>
+                            <div style="display: flex; justify-content: flex-end; margin-top: 4px;">
+                                <button type="button" class="btn-secondary" style="padding: 7px 12px; font-size: 12px;" onclick="consultClientToolResult('renta')"><i class="fas fa-paper-plane" style="margin-right: 5px;"></i>Consultar al equipo SV</button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Panel 2: Guía Rápida de tu Negocio -->
+                <div id="herr-panel-guias" style="display: none;">
+                    <div class="module-card" id="herr-regimen-card" style="margin-bottom: 18px; background: rgba(156,2,186,0.06); border-color: rgba(156,2,186,0.28);"></div>
+                    <div id="client-guias-grid" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px;"></div>
                 </div>
             </div>
 
@@ -1287,6 +1479,18 @@
                 <div class="header-banner" style="background: radial-gradient(circle at top right, rgba(156,2,186,0.22) 0%, rgba(22,21,29,0.95) 60%); border: 1px solid rgba(156,2,186,0.3); border-radius: 14px; padding: 20px 24px; margin-bottom: 20px;">
                     <h2 style="margin: 0 0 4px 0;">Mis Impuestos y DTE</h2>
                     <p style="margin: 0; color: var(--color-text-muted);">Revisa tus declaraciones tributarias y los documentos disponibles en el portal.</p>
+                </div>
+
+                <div class="module-card" style="margin-bottom: 18px; padding: 14px 18px; background: rgba(156,2,186,0.05); border-color: rgba(156,2,186,0.22);">
+                    <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
+                        <strong style="font-size: 13.5px; color: #d870f0;"><i class="fas fa-circle-question" style="margin-right: 6px;"></i>¿Cómo leer tu F29 en 30 segundos?</strong>
+                        <button type="button" class="btn-secondary" style="padding: 5px 11px; font-size: 12px;" onclick="document.querySelector('[data-view=\'view-herramientas\']')?.click()">Simular mi F29</button>
+                    </div>
+                    <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; margin-top: 10px; font-size: 12.5px; line-height: 1.45; color: var(--color-text-muted);">
+                        <div><strong style="color: inherit;">IVA a Pagar:</strong> IVA que cobraste en ventas (Débito) menos el IVA de tus compras con factura (Crédito).</div>
+                        <div><strong style="color: inherit;">Remanente Sig.:</strong> Saldo de IVA a tu favor cuando compraste más de lo que vendiste; se descuenta el mes siguiente.</div>
+                        <div><strong style="color: inherit;">PPM:</strong> Abono mensual obligatorio a cuenta de tu impuesto anual de Operación Renta en abril.</div>
+                    </div>
                 </div>
 
                 <div class="module-card">
@@ -1696,7 +1900,7 @@
     <script src="./js/errorSanitizer.js"></script>
     <script src="./js/tenantContext.js"></script>
     <script src="./js/clientDirectory.js"></script>
-    <script type="module" src="./js/cliente.js?v=20270101f"></script>
+    <script type="module" src="./js/cliente.js?v=20270102a"></script>
     
     <!-- Cargar módulos JS -->
     <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-app-compat.js"></script>
