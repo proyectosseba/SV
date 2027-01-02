@@ -255,12 +255,159 @@ async function sendAdminNewClientAlert(data = {}, opts = {}) {
     }, opts);
 }
 
+function buildSignatureRequestEmailHtml({
+    razonSocial = 'Cliente',
+    titulo = 'Documento pendiente de firma',
+    descripcion = '',
+    portalUrl = `${DEFAULT_PORTAL_URL}/cliente.html`
+} = {}) {
+    const safeName = escapeHtml(razonSocial);
+    const safeTitle = escapeHtml(titulo);
+    const safeDesc = escapeHtml(descripcion || 'Tienes un nuevo documento disponible para revisión y firma electrónica simple en tu Portal Cliente.');
+    const safeUrl = escapeHtml(portalUrl);
+    return `<!DOCTYPE html>
+<html lang="es"><head><meta charset="UTF-8" /></head>
+<body style="margin:0;padding:24px 12px;background:#f1f5f9;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#0f172a;">
+  <div style="max-width:600px;margin:0 auto;background:#ffffff;border-radius:16px;overflow:hidden;border:1px solid #e2e8f0;">
+    <div style="background:linear-gradient(135deg,#4c1d95 0%,#7c3aed 65%,#9c02ba 100%);padding:24px 28px;color:#ffffff;">
+      <div style="font-size:20px;font-weight:800;">SV<span style="color:#e9d5ff;">Contabilidades</span></div>
+      <p style="margin:4px 0 0 0;font-size:13px;color:#f3e8ff;">Solicitud de Firma Electrónica Simple (Ley N° 19.799)</p>
+    </div>
+    <div style="padding:26px 28px;font-size:14.5px;line-height:1.65;color:#334155;">
+      <h1 style="margin:0 0 12px 0;font-size:19px;color:#0f172a;">Hola, ${safeName}</h1>
+      <p style="margin:0 0 14px 0;">El equipo de <strong>SV Contabilidades</strong> ha puesto a tu disposición un documento que requiere tu firma electrónica:</p>
+      <div style="background:#faf5ff;border:1px solid #e9d5ff;border-radius:12px;padding:16px 18px;margin:16px 0;">
+        <div style="font-size:15px;font-weight:700;color:#4c1d95;margin-bottom:6px;">${safeTitle}</div>
+        <div style="font-size:13.5px;color:#475569;">${safeDesc}</div>
+      </div>
+      <div style="text-align:center;margin:22px 0;">
+        <a href="${safeUrl}" style="display:inline-block;background:#9c02ba;color:#ffffff;text-decoration:none;font-weight:700;font-size:14px;padding:12px 26px;border-radius:999px;">Revisar y Firmar en mi Portal</a>
+      </div>
+      <p style="font-size:12.5px;color:#64748b;">Ingresa a la sección <strong>Firmas</strong> de tu Portal Cliente para leer el documento completo, dibujar tu firma y confirmarla con un código de seguridad de 6 dígitos.</p>
+      <p style="margin:18px 0 0 0;">Un saludo cordial,<br /><strong>El equipo de SV Contabilidades</strong></p>
+    </div>
+  </div>
+</body></html>`;
+}
+
+function buildSignatureOtpEmailHtml({
+    razonSocial = 'Cliente',
+    titulo = 'Documento electrónico',
+    codigoOtp = '000000'
+} = {}) {
+    const safeName = escapeHtml(razonSocial);
+    const safeTitle = escapeHtml(titulo);
+    const safeCode = escapeHtml(codigoOtp);
+    return `<!DOCTYPE html>
+<html lang="es"><head><meta charset="UTF-8" /></head>
+<body style="margin:0;padding:24px 12px;background:#f1f5f9;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#0f172a;">
+  <div style="max-width:560px;margin:0 auto;background:#ffffff;border-radius:16px;overflow:hidden;border:1px solid #e2e8f0;">
+    <div style="background:linear-gradient(135deg,#4c1d95 0%,#7c3aed 65%,#9c02ba 100%);padding:22px 28px;color:#ffffff;">
+      <div style="font-size:20px;font-weight:800;">SV<span style="color:#e9d5ff;">Contabilidades</span></div>
+      <p style="margin:4px 0 0 0;font-size:13px;color:#f3e8ff;">Código de verificación de firma electrónica</p>
+    </div>
+    <div style="padding:26px 28px;font-size:14.5px;line-height:1.6;color:#334155;">
+      <p style="margin:0 0 12px 0;">Hola <strong>${safeName}</strong>, solicitaste firmar electrónicamente el documento:</p>
+      <p style="margin:0 0 16px 0;font-weight:700;color:#0f172a;">${safeTitle}</p>
+      <div style="background:#f8fafc;border:2px dashed #a855f7;border-radius:12px;padding:18px;text-align:center;margin:18px 0;">
+        <div style="font-size:11.5px;text-transform:uppercase;letter-spacing:1px;color:#6d28d9;font-weight:700;margin-bottom:6px;">Tu código de seguridad (válido 10 minutos)</div>
+        <div style="font-size:34px;font-weight:800;letter-spacing:8px;color:#0f172a;font-family:'Courier New',monospace;">${safeCode}</div>
+      </div>
+      <p style="font-size:12.5px;color:#64748b;margin:0;">Si tú no solicitaste esta firma, ignora este correo y no compartas este código con nadie.</p>
+      <p style="margin:18px 0 0 0;"><strong>El equipo de SV Contabilidades</strong></p>
+    </div>
+  </div>
+</body></html>`;
+}
+
+function buildSignatureCompletedEmailHtml({
+    razonSocial = 'Cliente',
+    titulo = 'Documento electrónico',
+    folio = '-',
+    fechaChile = '-',
+    hashIntegridad = '-',
+    portalUrl = `${DEFAULT_PORTAL_URL}/cliente.html`
+} = {}) {
+    const safeName = escapeHtml(razonSocial);
+    const safeTitle = escapeHtml(titulo);
+    const safeFolio = escapeHtml(folio);
+    const safeFecha = escapeHtml(fechaChile);
+    const safeHash = escapeHtml(hashIntegridad);
+    const safeUrl = escapeHtml(portalUrl);
+    return `<!DOCTYPE html>
+<html lang="es"><head><meta charset="UTF-8" /></head>
+<body style="margin:0;padding:24px 12px;background:#f1f5f9;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#0f172a;">
+  <div style="max-width:600px;margin:0 auto;background:#ffffff;border-radius:16px;overflow:hidden;border:1px solid #e2e8f0;">
+    <div style="background:linear-gradient(135deg,#065f46 0%,#16a34a 100%);padding:24px 28px;color:#ffffff;">
+      <div style="font-size:20px;font-weight:800;">SV<span style="color:#dcfce7;">Contabilidades</span></div>
+      <p style="margin:4px 0 0 0;font-size:13px;color:#dcfce7;">Documento firmado electrónicamente con éxito</p>
+    </div>
+    <div style="padding:26px 28px;font-size:14.5px;line-height:1.6;color:#334155;">
+      <p style="margin:0 0 12px 0;">Hola <strong>${safeName}</strong>, confirmamos que tu firma electrónica quedó registrada y respaldada en tu Portal Cliente.</p>
+      <div style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:12px;padding:16px 18px;margin:16px 0;font-size:13.5px;">
+        <div><strong>Documento:</strong> ${safeTitle}</div>
+        <div style="margin-top:4px;"><strong>Folio de verificación:</strong> ${safeFolio}</div>
+        <div style="margin-top:4px;"><strong>Fecha y hora (Chile):</strong> ${safeFecha}</div>
+        <div style="margin-top:6px;font-size:11.5px;color:#64748b;word-break:break-all;"><strong>Huella SHA-256:</strong> ${safeHash}</div>
+      </div>
+      <div style="text-align:center;margin:20px 0;">
+        <a href="${safeUrl}" style="display:inline-block;background:#4c1d95;color:#ffffff;text-decoration:none;font-weight:700;font-size:14px;padding:12px 26px;border-radius:999px;">Descargar copia firmada en mi Portal</a>
+      </div>
+      <p style="margin:18px 0 0 0;">Un saludo cordial,<br /><strong>El equipo de SV Contabilidades</strong></p>
+    </div>
+  </div>
+</body></html>`;
+}
+
+async function sendSignatureRequestEmail(data = {}, opts = {}) {
+    const cfg = getEmailConfig(opts.env);
+    const portalUrl = data.portalUrl || `${cfg.portalBaseUrl}/cliente.html`;
+    const html = buildSignatureRequestEmailHtml({ ...data, portalUrl });
+    const text = `Hola ${data.razonSocial || 'Cliente'}, tienes un documento pendiente de firma electrónica: ${data.titulo || 'Documento'}. Ingresa a tu Portal Cliente (${portalUrl}) en la sección Firmas.\n\nEl equipo de SV Contabilidades`;
+    return sendMailSafe({
+        to: data.email,
+        subject: `Documento pendiente de firma: ${data.titulo || 'SV Contabilidades'}`,
+        html,
+        text
+    }, opts);
+}
+
+async function sendSignatureOtpEmail(data = {}, opts = {}) {
+    const html = buildSignatureOtpEmailHtml(data);
+    const text = `Tu código de verificación para firmar "${data.titulo || 'Documento'}" en SV Contabilidades es: ${data.codigoOtp}. Válido por 10 minutos. No compartas este código.`;
+    return sendMailSafe({
+        to: data.email,
+        subject: `Código de verificación (${data.codigoOtp}) — Firma Electrónica SV Contabilidades`,
+        html,
+        text
+    }, opts);
+}
+
+async function sendSignatureCompletedEmail(data = {}, opts = {}) {
+    const cfg = getEmailConfig(opts.env);
+    const portalUrl = data.portalUrl || `${cfg.portalBaseUrl}/cliente.html`;
+    const html = buildSignatureCompletedEmailHtml({ ...data, portalUrl });
+    const text = `Confirmación de firma electrónica\nDocumento: ${data.titulo || '-'}\nFolio: ${data.folio || '-'}\nFecha: ${data.fechaChile || '-'}\nSHA-256: ${data.hashIntegridad || '-'}\nDescarga tu copia en: ${portalUrl}\n\nEl equipo de SV Contabilidades`;
+    return sendMailSafe({
+        to: data.email,
+        subject: `Copia de respaldo: ${data.titulo || 'Documento'} firmado (${data.folio || 'SV-FES'})`,
+        html,
+        text
+    }, opts);
+}
+
 module.exports = {
     getEmailConfig,
     buildWelcomeEmailHtml,
     buildPlanConfirmationEmailHtml,
     buildAdminAlertEmailHtml,
+    buildSignatureRequestEmailHtml,
+    buildSignatureOtpEmailHtml,
+    buildSignatureCompletedEmailHtml,
     sendWelcomeEmail,
     sendPlanConfirmationEmail,
-    sendAdminNewClientAlert
+    sendAdminNewClientAlert,
+    sendSignatureRequestEmail,
+    sendSignatureOtpEmail,
+    sendSignatureCompletedEmail
 };

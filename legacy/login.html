@@ -43,6 +43,194 @@
             box-sizing: border-box;
             box-shadow: 0 20px 40px rgba(0,0,0,0.5);
             text-align: center;
+            transition: max-width 0.25s ease, padding 0.25s ease;
+        }
+
+        .login-container.is-registering {
+            max-width: 780px;
+            padding: 32px 36px;
+        }
+
+        .reg-header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            flex-wrap: wrap;
+            gap: 12px;
+            text-align: left;
+            margin-bottom: 16px;
+            padding-bottom: 14px;
+            border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+        }
+
+        .reg-header h2 {
+            margin: 0 0 4px 0;
+            font-size: 18px;
+            font-weight: 700;
+            color: #ffffff;
+        }
+
+        .reg-header p {
+            margin: 0;
+            font-size: 12.5px;
+            color: var(--color-text-muted);
+            line-height: 1.4;
+        }
+
+        .reg-google-row {
+            display: flex;
+            align-items: center;
+            gap: 14px;
+            margin-bottom: 18px;
+        }
+
+        .reg-google-row .btn-google-secondary {
+            margin-top: 0;
+            flex: 0 0 auto;
+            width: auto;
+            padding: 11px 20px;
+            white-space: nowrap;
+        }
+
+        .reg-google-divider {
+            flex: 1;
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            color: var(--color-text-muted);
+            font-size: 12px;
+        }
+
+        .reg-google-divider::before,
+        .reg-google-divider::after {
+            content: '';
+            flex: 1;
+            height: 1px;
+            background: rgba(255, 255, 255, 0.08);
+        }
+
+        .reg-section {
+            background: rgba(255, 255, 255, 0.025);
+            border: 1px solid rgba(255, 255, 255, 0.07);
+            border-radius: 12px;
+            padding: 16px 18px 6px;
+            margin-bottom: 14px;
+            text-align: left;
+        }
+
+        .reg-section-title {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            font-size: 12px;
+            font-weight: 700;
+            text-transform: uppercase;
+            letter-spacing: 0.6px;
+            color: #d896ec;
+            margin: 0 0 12px 0;
+        }
+
+        .reg-grid {
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 12px 16px;
+        }
+
+        .reg-grid .input-group {
+            margin-bottom: 10px;
+        }
+
+        .reg-grid .input-group label {
+            font-size: 12.5px;
+            margin-bottom: 6px;
+        }
+
+        .reg-grid .input-group input {
+            padding: 11px 13px;
+            font-size: 14px;
+        }
+
+        .reg-grid .span-2 {
+            grid-column: span 2;
+        }
+
+        .reg-optional-details {
+            background: rgba(255, 255, 255, 0.02);
+            border: 1px dashed rgba(255, 255, 255, 0.12);
+            border-radius: 12px;
+            padding: 12px 18px;
+            margin-bottom: 16px;
+            text-align: left;
+        }
+
+        .reg-optional-details summary {
+            cursor: pointer;
+            font-size: 12.5px;
+            font-weight: 600;
+            color: var(--color-text-muted);
+            list-style: none;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            user-select: none;
+        }
+
+        .reg-optional-details summary::-webkit-details-marker {
+            display: none;
+        }
+
+        .reg-optional-details summary:hover {
+            color: #e9b8f5;
+        }
+
+        .reg-optional-details[open] summary {
+            margin-bottom: 12px;
+            color: #e9b8f5;
+        }
+
+        .reg-actions {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 14px;
+            margin-top: 6px;
+        }
+
+        .reg-actions .btn-login {
+            margin-top: 0;
+            flex: 1;
+        }
+
+        .reg-actions .registration-back {
+            margin-top: 0;
+            white-space: nowrap;
+            font-size: 13px;
+        }
+
+        @media (max-width: 680px) {
+            .login-container.is-registering {
+                max-width: 100%;
+                padding: 26px 18px;
+            }
+            .reg-grid {
+                grid-template-columns: 1fr;
+            }
+            .reg-grid .span-2 {
+                grid-column: span 1;
+            }
+            .reg-google-row {
+                flex-direction: column;
+                align-items: stretch;
+            }
+            .reg-google-row .btn-google-secondary {
+                width: 100%;
+            }
+            .reg-actions {
+                flex-direction: column-reverse;
+            }
+            .reg-actions .btn-login {
+                width: 100%;
+            }
         }
 
         .forgot-password-btn {
@@ -96,7 +284,7 @@
         .logo-container h1 {
             font-size: 28px;
             font-weight: 800;
-            margin: 0 0 30px 0;
+            margin: 0 0 22px 0;
             letter-spacing: -0.5px;
         }
 
@@ -201,7 +389,9 @@
         .registration-toggle[hidden],
         .registration-config-error[hidden],
         .password-only-group[hidden],
-        .google-mode-banner[hidden] {
+        .google-mode-banner[hidden],
+        .access-label[hidden],
+        .reg-google-row[hidden] {
             display: none;
         }
 
@@ -213,7 +403,7 @@
             padding: 10px 12px;
             font-size: 12px;
             line-height: 1.45;
-            margin-bottom: 16px;
+            margin-bottom: 14px;
             text-align: left;
         }
 
@@ -258,12 +448,12 @@
 </head>
 <body>
 
-    <div class="login-container">
+    <div class="login-container" id="login-container">
         <div class="logo-container">
             <h1>SV<span>Contabilidades</span></h1>
         </div>
         
-        <p class="access-label">Acceso con Google (Administrador o Cliente)</p>
+        <p class="access-label" id="access-label">Acceso con Google (Administrador o Cliente)</p>
         <button type="button" id="google-login" class="btn-google">Continuar con Google</button>
 
         <div class="separator" id="client-login-separator">Acceso de clientes con correo</div>
@@ -287,55 +477,87 @@
         <p class="registration-note registration-config-error" id="registration-config-error" hidden></p>
 
         <section class="registration-panel" id="registration-panel" hidden>
-            <div class="separator">Crear cuenta de cliente</div>
-            <p class="registration-note">Tu cuenta se creará en estado <strong>pendiente de carpeta</strong> y pasarás directo al onboarding tributario.</p>
+            <div class="reg-header">
+                <div>
+                    <h2>Crear cuenta de cliente</h2>
+                    <p>Tu cuenta quedará <strong>pendiente de carpeta</strong> y pasarás directo al onboarding tributario.</p>
+                </div>
+            </div>
+
             <div class="google-mode-banner" id="google-mode-banner" hidden>
                 Sesión de Google verificada (<strong id="google-mode-email"></strong>). Completa el RUT y los datos de tu empresa para continuar al onboarding.
             </div>
-            <button type="button" id="google-register-client" class="btn-google-secondary">
-                <i class="fab fa-google" style="margin-right: 8px;"></i>Registrarme con Google
-            </button>
-            <div class="separator" id="register-or-separator" style="margin: 16px 0;">o con correo y contraseña</div>
+
+            <div class="reg-google-row" id="reg-google-row">
+                <button type="button" id="google-register-client" class="btn-google-secondary">
+                    <i class="fab fa-google" style="margin-right: 8px;"></i>Registrarme con Google
+                </button>
+                <div class="reg-google-divider" id="register-or-separator">o completa el registro con correo y contraseña</div>
+            </div>
+
             <form id="client-registration-form">
-                <div class="input-group">
-                    <label for="register-rut">RUT de la empresa</label>
-                    <input id="register-rut" autocomplete="organization" placeholder="77.123.456-7" required>
+                <div class="reg-section">
+                    <div class="reg-section-title"><i class="fas fa-building"></i> 1. Datos de la empresa</div>
+                    <div class="reg-grid">
+                        <div class="input-group">
+                            <label for="register-rut">RUT de la empresa</label>
+                            <input id="register-rut" autocomplete="organization" placeholder="77.123.456-7" required>
+                        </div>
+                        <div class="input-group">
+                            <label for="register-company">Razón social</label>
+                            <input id="register-company" autocomplete="organization" maxlength="120" placeholder="Ej. Mi Empresa SpA" required>
+                        </div>
+                    </div>
                 </div>
-                <div class="input-group">
-                    <label for="register-company">Razón social</label>
-                    <input id="register-company" autocomplete="organization" maxlength="120" required>
+
+                <div class="reg-section">
+                    <div class="reg-section-title"><i class="fas fa-user-shield"></i> 2. Contacto y acceso al portal</div>
+                    <div class="reg-grid">
+                        <div class="input-group">
+                            <label for="register-contact">Nombre de contacto</label>
+                            <input id="register-contact" autocomplete="name" maxlength="100" placeholder="Tu nombre y apellido" required>
+                        </div>
+                        <div class="input-group">
+                            <label for="register-email">Correo electrónico de acceso</label>
+                            <input id="register-email" type="email" autocomplete="email" maxlength="254" placeholder="tu@correo.cl" required>
+                        </div>
+                        <div class="input-group password-only-group" id="register-password-group">
+                            <label for="register-password">Contraseña (mín. 12 caracteres)</label>
+                            <input id="register-password" type="password" autocomplete="new-password" minlength="12" maxlength="128" placeholder="Mínimo 12 caracteres" required>
+                        </div>
+                        <div class="input-group password-only-group" id="register-password-confirm-group">
+                            <label for="register-password-confirm">Confirmar contraseña</label>
+                            <input id="register-password-confirm" type="password" autocomplete="new-password" minlength="12" maxlength="128" placeholder="Repite tu contraseña" required>
+                        </div>
+                    </div>
                 </div>
-                <div class="input-group">
-                    <label for="register-contact">Nombre de contacto</label>
-                    <input id="register-contact" autocomplete="name" maxlength="100" required>
+
+                <details class="reg-optional-details">
+                    <summary>
+                        <span><i class="fas fa-plus-circle" style="margin-right: 6px;"></i>3. Datos opcionales (correo de contacto, teléfono y dirección)</span>
+                        <span style="font-size: 11px; opacity: 0.8;">Opcional · Clic para desplegar</span>
+                    </summary>
+                    <div class="reg-grid">
+                        <div class="input-group">
+                            <label for="register-contact-email">Correo de contacto (si es distinto)</label>
+                            <input id="register-contact-email" type="email" autocomplete="email" maxlength="254" placeholder="contacto@tuempresa.cl">
+                        </div>
+                        <div class="input-group">
+                            <label for="register-phone">Teléfono</label>
+                            <input id="register-phone" type="tel" autocomplete="tel" maxlength="32" placeholder="+56 9 1234 5678">
+                        </div>
+                        <div class="input-group span-2">
+                            <label for="register-address">Dirección comercial</label>
+                            <input id="register-address" autocomplete="street-address" maxlength="200" placeholder="Calle, número, comuna">
+                        </div>
+                    </div>
+                </details>
+
+                <div class="reg-actions">
+                    <button type="button" class="registration-back" id="registration-back">← Volver a iniciar sesión</button>
+                    <button type="submit" class="btn-login" id="register-submit">Crear cuenta y continuar</button>
                 </div>
-                <div class="input-group">
-                    <label for="register-email">Correo electrónico de acceso</label>
-                    <input id="register-email" type="email" autocomplete="email" maxlength="254" required>
-                </div>
-                <div class="input-group">
-                    <label for="register-contact-email">Correo de contacto (opcional, si es distinto)</label>
-                    <input id="register-contact-email" type="email" autocomplete="email" maxlength="254" placeholder="contacto@tuempresa.cl">
-                </div>
-                <div class="input-group">
-                    <label for="register-phone">Teléfono (opcional)</label>
-                    <input id="register-phone" type="tel" autocomplete="tel" maxlength="32">
-                </div>
-                <div class="input-group">
-                    <label for="register-address">Dirección (opcional)</label>
-                    <input id="register-address" autocomplete="street-address" maxlength="200">
-                </div>
-                <div class="input-group password-only-group" id="register-password-group">
-                    <label for="register-password">Contraseña (mínimo 12 caracteres)</label>
-                    <input id="register-password" type="password" autocomplete="new-password" minlength="12" maxlength="128" required>
-                </div>
-                <div class="input-group password-only-group" id="register-password-confirm-group">
-                    <label for="register-password-confirm">Confirmar contraseña</label>
-                    <input id="register-password-confirm" type="password" autocomplete="new-password" minlength="12" maxlength="128" required>
-                </div>
-                <button type="submit" class="btn-login" id="register-submit">Crear cuenta y continuar</button>
             </form>
-            <button type="button" class="registration-back" id="registration-back">Volver a iniciar sesión</button>
             <div id="registration-error" class="error-message" role="alert" aria-live="polite"></div>
         </section>
         <div id="login-info" class="info-message" role="status" aria-live="polite"></div>
@@ -356,6 +578,9 @@
     <script>
         (() => {
         const auth = firebase.auth();
+        const loginContainer = document.getElementById('login-container');
+        const accessLabel = document.getElementById('access-label');
+        const regGoogleRow = document.getElementById('reg-google-row');
         const googleButton = document.getElementById('google-login');
         const googleRegisterButton = document.getElementById('google-register-client');
         const googleModeBanner = document.getElementById('google-mode-banner');
@@ -411,6 +636,7 @@
             googleRegistrationUser = user || null;
             const isGoogleMode = Boolean(googleRegistrationUser);
             googleModeBanner.hidden = !isGoogleMode;
+            if (regGoogleRow) regGoogleRow.hidden = isGoogleMode;
             googleRegisterButton.hidden = isGoogleMode;
             registerOrSeparator.hidden = isGoogleMode;
             passwordGroup.hidden = isGoogleMode;
@@ -432,6 +658,8 @@
         }
 
         function setRegistrationView(showRegistration, googleUser = null) {
+            if (loginContainer) loginContainer.classList.toggle('is-registering', Boolean(showRegistration));
+            if (accessLabel) accessLabel.hidden = showRegistration;
             registrationPanel.hidden = !showRegistration;
             loginForm.hidden = showRegistration;
             googleButton.hidden = showRegistration;

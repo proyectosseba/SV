@@ -10393,5 +10393,168 @@ window.eliminarPagoMiNegocio = async function(pagoId) {
     }
 };
 
+// ============================================================================
+// SISTEMA DE FIRMA ELECTRÓNICA SIMPLE (LEY N° 19.799) — PANEL ADMIN
+// ============================================================================
+window.loadAdminFirmas = async function() {
+    const tbody = document.getElementById('table-admin-firmas-body');
+    const clienteSelect = document.getElementById('admin-firma-cliente');
+    const estadoFiltro = document.getElementById('admin-firma-filtro-estado')?.value || 'todos';
+
+    // Poblar selector de clientes si está vacío o refrescar
+    if (clienteSelect) {
+        try {
+            const prevVal = clienteSelect.value;
+            const cSnap = await db.collection('clientes').get();
+            const clientes = cSnap.docs.map((d) => ({ id: d.id, ...(d.data() || {}) }))
+                .sort((a, b) => String(a.razonSocial || a.nombre || a.id).localeCompare(String(b.razonSocial || b.nombre || b.id)));
+            clienteSelect.innerHTML = '<option value="">Selecciona un cliente...</option>' +
+                clientes.map((c) => `<option value="${escapeDocHtml(c.id)}">${escapeDocHtml(c.razonSocial || c.nombre || c.id)} (${escapeDocHtml(c.rut || c.id)})</option>`).join('');
+            if (prevVal) clienteSelect.value = prevVal;
+        } catch (_) {}
+    }
+
+    if (tbody) tbody.innerHTML = '<tr><td colspan="5" style="text-align:center; padding:18px; color:#94a3b8;">Cargando solicitudes de firma...</td></tr>';
+
+    try {
+        const res = await fetch(`${API_BASE_URL}/admin/firmas?estado=${encodeURIComponent(estadoFiltro)}`, {
+            headers: { ...await adminAuthHeaders() }
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.success) {
+            if (tbody) tbody.innerHTML = `<tr><td colspan="5" style="text-align:center; padding:18px; color:#f87171;">${escapeDocHtml(data.error || 'Error cargando firmas.')}</td></tr>`;
+            return;
+        }
+        const items = Array.isArray(data.items) ? data.items : [];
+        if (!tbody) return;
+        if (items.length === 0) {
+            tbody.innerHTML = '<tr><td colspan="5" style="text-align:center; padding:20px; color:#94a3b8;">No hay solicitudes de firma registradas para este filtro.</td></tr>';
+            return;
+        }
+        tbody.innerHTML = items.map((item) => {
+            const isSigned = item.estado === 'firmado';
+            const estadoBadge = isSigned
+                ? '<span style="background:rgba(34,197,94,0.18); color:#4ade80; padding:3px 9px; border-radius:999px; font-size:11.5px; font-weight:700;">Firmado</span>'
+                : '<span style="background:rgba(245,158,11,0.2); color:#fbbf24; padding:3px 9px; border-radius:999px; font-size:11.5px; font-weight:700;">Pendiente</span>';
+            const fecha = isSigned && item.firmadoEnIso
+                ? new Date(item.firmadoEnIso).toLocaleString('es-CL')
+                : (item.creadoEnIso ? new Date(item.creadoEnIso).toLocaleDateString('es-CL') : '-');
+            const folio = item.folioVerificacion ? `<div style="font-family:monospace; font-size:11px; color:#c084fc; margin-top:2px;">${escapeDocHtml(item.folioVerificacion)}</div>` : '';
+            const safeId = escapeDocHtml(item.id);
+            return `
+                <tr style="border-bottom: 1px solid rgba(255,255,255,0.06);">
+                    <td style="padding:10px;">
+                        <div style="font-weight:600; color:#fff;">${escapeDocHtml(item.clienteNombre || item.clienteId)}</div>
+                        <div style="font-size:11.5px; color:#94a3b8;">${escapeDocHtml(item.clienteRut || '')}</div>
+                    </td>
+                    <td style="padding:10px;">
+                        <div style="font-weight:600; color:#e2e8f0;">${escapeDocHtml(item.titulo || 'Documento')}</div>
+                        <div style="font-size:11.5px; color:#94a3b8;">${escapeDocHtml(item.origen === 'plan_inteligente' ? 'Automático (Plan Inteligente)' : 'Solicitud del equipo')}</div>
+                    </td>
+                    <td style="padding:10px;">${estadoBadge}</td>
+                    <td style="padding:10px; font-size:12px; color:#cbd5e1;">${escapeDocHtml(fecha)}${folio}</td>
+                    <td style="padding:10px; text-align:right; white-space:nowrap;">
+                        <button type="button" class="btn-secondary" style="padding:5px 10px; font-size:12px; margin-right:6px;" onclick="openAdminSignaturePdf('${safeId}')">
+                            <i class="fas fa-file-pdf"></i> PDF
+                        </button>
+                        ${!isSigned ? `<button type="button" class="btn-secondary" style="padding:5px 10px; font-size:12px; color:#f87171; border-color:rgba(248,113,113,0.35);" onclick="cancelAdminFirmaRequest('${safeId}')"><i class="fas fa-trash"></i></button>` : ''}
+                    </td>
+                </tr>`;
+        }).join('');
+    } catch (err) {
+        if (tbody) tbody.innerHTML = '<tr><td colspan="5" style="text-align:center; padding:18px; color:#f87171;">Error de conexión al cargar firmas.</td></tr>';
+    }
+};
+
+window.previewAdminFirmaPlantilla = async function() {
+    const clienteId = document.getElementById('admin-firma-cliente')?.value || '';
+    const tipoPlantilla = document.getElementById('admin-firma-plantilla')?.value || 'documento_general';
+    try {
+        const res = await fetch(`${API_BASE_URL}/admin/firmas/plantilla-preview`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', ...await adminAuthHeaders() },
+            body: JSON.stringify({ clienteId, tipoPlantilla })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.success) return;
+        const tituloEl = document.getElementById('admin-firma-titulo');
+        const descEl = document.getElementById('admin-firma-descripcion');
+        const bodyEl = document.getElementById('admin-firma-contenido');
+        if (tituloEl) tituloEl.value = data.titulo || '';
+        if (descEl) descEl.value = data.descripcion || '';
+        if (bodyEl) bodyEl.value = data.contenido || '';
+    } catch (_) {}
+};
+
+window.submitAdminFirmaRequest = async function() {
+    const clienteId = (document.getElementById('admin-firma-cliente')?.value || '').trim();
+    const tipoPlantilla = (document.getElementById('admin-firma-plantilla')?.value || 'documento_general').trim();
+    const titulo = (document.getElementById('admin-firma-titulo')?.value || '').trim();
+    const descripcion = (document.getElementById('admin-firma-descripcion')?.value || '').trim();
+    const contenido = (document.getElementById('admin-firma-contenido')?.value || '').trim();
+    const btn = document.getElementById('btn-admin-enviar-firma');
+
+    if (!clienteId) return alert('Selecciona un cliente.');
+    if (titulo.length < 4) return alert('Ingresa un título para el documento.');
+    if (contenido.length < 20) return alert('Ingresa el contenido del documento (o presiona "Cargar borrador de plantilla").');
+
+    if (btn) { btn.disabled = true; btn.innerHTML = '<i class="fas fa-spinner fa-spin" style="margin-right:6px;"></i>Enviando...'; }
+    try {
+        const res = await fetch(`${API_BASE_URL}/admin/firmas`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', ...await adminAuthHeaders() },
+            body: JSON.stringify({ clienteId, tipoPlantilla, titulo, descripcion, contenido })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.success) {
+            alert(safeAdminError(data.error, 'No se pudo enviar la solicitud de firma.', res.status));
+            return;
+        }
+        alert(data.message || 'Solicitud de firma enviada.');
+        await loadAdminFirmas();
+    } catch (err) {
+        alert(safeAdminError(err, 'Error de conexión al enviar solicitud de firma.'));
+    } finally {
+        if (btn) { btn.disabled = false; btn.innerHTML = '<i class="fas fa-paper-plane" style="margin-right:6px;"></i>Enviar Solicitud de Firma'; }
+    }
+};
+
+window.cancelAdminFirmaRequest = async function(firmaId) {
+    if (!firmaId) return;
+    if (!confirm('¿Anular esta solicitud de firma pendiente?')) return;
+    try {
+        const res = await fetch(`${API_BASE_URL}/admin/firmas/${encodeURIComponent(firmaId)}`, {
+            method: 'DELETE',
+            headers: { ...await adminAuthHeaders() }
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.success) {
+            alert(safeAdminError(data.error, 'No se pudo anular la solicitud.', res.status));
+            return;
+        }
+        await loadAdminFirmas();
+    } catch (err) {
+        alert(safeAdminError(err, 'Error de conexión al anular la solicitud.'));
+    }
+};
+
+window.openAdminSignaturePdf = async function(firmaId) {
+    try {
+        const res = await fetch(`${API_BASE_URL}/admin/firmas/${encodeURIComponent(firmaId)}/pdf`, {
+            headers: { ...await adminAuthHeaders() }
+        });
+        if (!res.ok) {
+            alert('No se pudo abrir el PDF.');
+            return;
+        }
+        const blob = await res.blob();
+        const url = URL.createObjectURL(blob);
+        window.open(url, '_blank', 'noopener');
+        setTimeout(() => URL.revokeObjectURL(url), 60000);
+    } catch (_) {
+        alert('Error de conexión al abrir el PDF.');
+    }
+};
+
 
 

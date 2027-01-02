@@ -511,6 +511,11 @@
                 <i class="fas fa-folder-open menu-icon"></i>
                 <span class="menu-text">Documentos</span>
             </a>
+            <a class="menu-item nav-link" data-view="view-firmas" data-title="Firmas Electrónicas" title="Firmas">
+                <i class="fas fa-pen-nib menu-icon"></i>
+                <span class="menu-text">Firmas</span>
+                <span id="badge-firmas-pendientes" style="display: none; margin-left: auto; background: #f59e0b; color: #0f172a; font-size: 11px; font-weight: 800; padding: 2px 7px; border-radius: 999px;">0</span>
+            </a>
             <a class="menu-item nav-link" data-view="view-solicitudes" data-title="Solicitudes al Contador" title="Solicitudes">
                 <i class="fas fa-paper-plane menu-icon"></i>
                 <span class="menu-text">Solicitudes</span>
@@ -601,6 +606,15 @@
         <!-- Contenido Específico del Módulo -->
         <div class="content-area">
             <div id="client-operational-banner" role="status" style="display: none; margin-bottom: 18px; padding: 14px 18px; border-radius: 10px; font-size: 13px; line-height: 1.5;"></div>
+            <div id="banner-firmas-pendientes" style="display: none; margin-bottom: 18px; padding: 14px 18px; border-radius: 12px; background: rgba(245,158,11,0.14); border: 1px solid rgba(245,158,11,0.45); align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px;">
+                <div style="display: flex; align-items: center; gap: 10px; font-size: 13.5px; color: #fef3c7;">
+                    <i class="fas fa-pen-nib" style="color: #fbbf24; font-size: 16px;"></i>
+                    <span id="banner-firmas-texto">Tienes documentos pendientes de firma electrónica.</span>
+                </div>
+                <button type="button" class="btn-primary" style="padding: 8px 16px; font-size: 12.5px;" onclick="document.querySelector('[data-view=\'view-firmas\']')?.click()">
+                    <i class="fas fa-signature" style="margin-right: 6px;"></i>Revisar y Firmar
+                </button>
+            </div>
             
             <!-- VISTA: DASHBOARD -->
             <div id="view-dashboard" class="module-view active" style="display: block;">
@@ -1637,6 +1651,104 @@
                                 <tr><td colspan="7" style="text-align:center; padding: 20px; color: var(--color-text-muted);">Cargando tus documentos...</td></tr>
                             </tbody>
                         </table>
+                    </div>
+                </div>
+            </div>
+
+            <!-- VISTA: FIRMAS ELECTRÓNICAS (LEY N° 19.799) -->
+            <div id="view-firmas" class="module-view" style="display: none;">
+                <div class="header-banner" style="background: linear-gradient(135deg, rgba(76,29,149,0.35), rgba(156,2,186,0.18)); border: 1px solid rgba(168,85,247,0.35); border-radius: 14px; padding: 22px 24px; margin-bottom: 20px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 14px;">
+                    <div>
+                        <h2 style="margin: 0; font-size: 26px; font-weight: 800;">Firmas Electrónicas</h2>
+                        <p style="margin: 6px 0 0 0; color: var(--color-text-muted); font-size: 14px;">Revisa y firma tu contrato de servicios, mandatos y documentos operativos mediante Firma Electrónica Simple (trazo + código de verificación por correo · Ley N° 19.799).</p>
+                    </div>
+                    <button type="button" class="btn-secondary" onclick="loadMisFirmas()" style="padding: 9px 15px; font-size: 13px;">
+                        <i class="fas fa-sync-alt" style="margin-right: 6px;"></i>Actualizar
+                    </button>
+                </div>
+
+                <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 14px; margin-bottom: 20px;">
+                    <div class="module-card" style="padding: 16px 20px; border-left: 3px solid #f59e0b;">
+                        <div style="font-size: 12px; color: var(--color-text-muted); text-transform: uppercase;">Pendientes de firma</div>
+                        <div id="kpi-firmas-pendientes" style="font-size: 28px; font-weight: 800; color: #fbbf24; margin-top: 4px;">0</div>
+                    </div>
+                    <div class="module-card" style="padding: 16px 20px; border-left: 3px solid #22c55e;">
+                        <div style="font-size: 12px; color: var(--color-text-muted); text-transform: uppercase;">Documentos firmados</div>
+                        <div id="kpi-firmas-firmadas" style="font-size: 28px; font-weight: 800; color: #4ade80; margin-top: 4px;">0</div>
+                    </div>
+                    <div class="module-card" style="padding: 16px 20px; border-left: 3px solid #a855f7;">
+                        <div style="font-size: 12px; color: var(--color-text-muted); text-transform: uppercase;">Respaldo automático</div>
+                        <div style="font-size: 13px; color: #e2e8f0; margin-top: 6px; line-height: 1.4;">Cada PDF firmado queda guardado en <strong>Documentos → Contratos</strong> con huella SHA-256.</div>
+                    </div>
+                </div>
+
+                <div id="lista-firmas-cliente" style="display: flex; flex-direction: column; gap: 14px;">
+                    <div class="module-card" style="text-align: center; padding: 28px; color: var(--color-text-muted);">Cargando documentos...</div>
+                </div>
+            </div>
+
+            <!-- MODAL: FIRMA ELECTRÓNICA SIMPLE -->
+            <div id="modal-firma-electronica" style="display: none; position: fixed; inset: 0; background: rgba(6,8,18,0.82); backdrop-filter: blur(6px); z-index: 10050; align-items: center; justify-content: center; padding: 16px; overflow-y: auto;">
+                <div class="modal-content" style="width: 100%; max-width: 780px; max-height: 92vh; overflow-y: auto; background: #141322; border: 1px solid rgba(168,85,247,0.35); border-radius: 16px; padding: 24px 26px; color: #f8fafc;">
+                    <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; margin-bottom: 14px; border-bottom: 1px solid rgba(255,255,255,0.08); padding-bottom: 12px;">
+                        <div>
+                            <div style="font-size: 11px; text-transform: uppercase; letter-spacing: 0.7px; color: #c084fc; font-weight: 700;">Firma Electrónica Simple · Ley N° 19.799</div>
+                            <h3 id="modal-firma-titulo" style="margin: 4px 0 0 0; font-size: 19px;">Documento</h3>
+                        </div>
+                        <button type="button" onclick="closeSignatureModal()" style="background: transparent; border: none; color: #94a3b8; font-size: 20px; cursor: pointer;">&times;</button>
+                    </div>
+
+                    <div style="margin-bottom: 16px;">
+                        <label style="display: block; font-size: 12px; font-weight: 600; color: #cbd5e1; margin-bottom: 6px;">1. Revisa el contenido íntegro del documento</label>
+                        <div id="modal-firma-contenido" style="background: #0d0d19; border: 1px solid rgba(255,255,255,0.1); border-radius: 10px; padding: 14px 16px; max-height: 210px; overflow-y: auto; font-size: 13px; line-height: 1.6; color: #e2e8f0; white-space: pre-wrap;"></div>
+                    </div>
+
+                    <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; margin-bottom: 14px;">
+                        <div>
+                            <label for="firma-nombre-input" style="display: block; font-size: 12px; color: #94a3b8; margin-bottom: 5px;">Nombre completo de quien firma</label>
+                            <input id="firma-nombre-input" type="text" placeholder="Ej. Juan Pérez González" style="width: 100%; box-sizing: border-box; padding: 10px 12px; border-radius: 8px; border: 1px solid rgba(255,255,255,0.14); background: rgba(255,255,255,0.04); color: #fff; font-size: 13.5px;">
+                        </div>
+                        <div>
+                            <label for="firma-rut-input" style="display: block; font-size: 12px; color: #94a3b8; margin-bottom: 5px;">RUT del firmante o representante</label>
+                            <input id="firma-rut-input" type="text" placeholder="12.345.678-9" style="width: 100%; box-sizing: border-box; padding: 10px 12px; border-radius: 8px; border: 1px solid rgba(255,255,255,0.14); background: rgba(255,255,255,0.04); color: #fff; font-size: 13.5px;">
+                        </div>
+                    </div>
+
+                    <div style="margin-bottom: 14px;">
+                        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
+                            <label style="font-size: 12px; font-weight: 600; color: #cbd5e1;">2. Dibuja tu firma con el mouse o dedo</label>
+                            <button type="button" onclick="clearSignaturePad()" class="btn-secondary" style="padding: 4px 10px; font-size: 11.5px;">
+                                <i class="fas fa-eraser" style="margin-right: 4px;"></i>Limpiar trazo
+                            </button>
+                        </div>
+                        <div style="background: #ffffff; border: 2px dashed #a855f7; border-radius: 10px; overflow: hidden; touch-action: none;">
+                            <canvas id="signature-pad-canvas" width="700" height="150" style="width: 100%; height: 140px; display: block; cursor: crosshair; touch-action: none;"></canvas>
+                        </div>
+                    </div>
+
+                    <label style="display: flex; align-items: flex-start; gap: 10px; font-size: 12.5px; color: #cbd5e1; margin-bottom: 16px; cursor: pointer; background: rgba(255,255,255,0.03); padding: 10px 12px; border-radius: 8px; border: 1px solid rgba(255,255,255,0.08);">
+                        <input id="firma-aceptacion-legal" type="checkbox" style="margin-top: 3px; accent-color: #9c02ba;">
+                        <span>Declaro haber leído íntegramente este documento y acepto suscribirlo mediante Firma Electrónica Simple conforme a la Ley N° 19.799, validando mi identidad con el código único enviado a mi correo.</span>
+                    </label>
+
+                    <div style="background: rgba(156,2,186,0.1); border: 1px solid rgba(168,85,247,0.3); border-radius: 10px; padding: 14px 16px; margin-bottom: 14px;">
+                        <div style="font-size: 12.5px; font-weight: 700; color: #e9d5ff; margin-bottom: 8px;">3. Validación de identidad por correo (código de 6 dígitos)</div>
+                        <div style="display: flex; gap: 10px; flex-wrap: wrap; align-items: center;">
+                            <button type="button" id="btn-solicitar-otp-firma" onclick="requestSignatureOtp()" class="btn-secondary" style="padding: 9px 14px; font-size: 13px;">
+                                <i class="fas fa-envelope" style="margin-right: 6px;"></i>Enviar código a mi correo
+                            </button>
+                            <input id="firma-otp-input" type="text" inputmode="numeric" maxlength="6" placeholder="Código 6 dígitos" style="width: 170px; padding: 9px 12px; border-radius: 8px; border: 1px solid rgba(255,255,255,0.2); background: #0d0d19; color: #fff; font-size: 16px; font-weight: 700; letter-spacing: 4px; text-align: center;">
+                        </div>
+                        <div id="firma-otp-status" style="font-size: 12px; color: #cbd5e1; margin-top: 8px;"></div>
+                    </div>
+
+                    <div id="firma-modal-error" style="display: none; color: #fca5a5; background: rgba(239,68,68,0.14); border: 1px solid rgba(239,68,68,0.35); border-radius: 8px; padding: 10px 12px; font-size: 12.5px; margin-bottom: 12px;"></div>
+
+                    <div style="display: flex; justify-content: flex-end; gap: 10px; flex-wrap: wrap;">
+                        <button type="button" class="btn-secondary" onclick="closeSignatureModal()">Cancelar</button>
+                        <button type="button" id="btn-confirmar-firma" class="btn-primary" onclick="submitClientSignature()">
+                            <i class="fas fa-check-circle" style="margin-right: 6px;"></i>Confirmar y Firmar Documento
+                        </button>
                     </div>
                 </div>
             </div>

@@ -654,6 +654,9 @@
                     <a class="menu-item" data-view="view-bandeja" onclick="switchView('view-bandeja')" style="padding-left: 45px; font-size: 13px; color: #888; margin-top: 0;" title="Bandeja Pendientes">
                         <i class="fas fa-angle-right menu-icon" style="font-size: 14px;"></i> <span class="menu-label">Bandeja Pendientes</span>
                     </a>
+                    <a class="menu-item" data-view="view-firmas-admin" onclick="switchView('view-firmas-admin')" style="padding-left: 45px; font-size: 13px; color: #888; margin-top: 0;" title="Firmas Electrónicas">
+                        <i class="fas fa-pen-nib menu-icon" style="font-size: 13px;"></i> <span class="menu-label">Firmas Electrónicas</span>
+                    </a>
                 </div>
             </div>
             
@@ -3316,6 +3319,88 @@
                 </div>
             </div>
 
+            <!-- VISTA: FIRMAS ELECTRÓNICAS (ADMIN) -->
+            <div id="view-firmas-admin" class="module-view" style="display: none;">
+                <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 20px;">
+                    <div>
+                        <h2 style="margin: 0; font-size: 24px; font-weight: 700;">Firmas Electrónicas Simples (Ley N° 19.799)</h2>
+                        <p style="margin: 5px 0 0 0; color: #94a3b8; font-size: 14px;">Envía contratos, mandatos SII, autorizaciones o documentos personalizados a tus clientes para firma con trazo + código OTP por correo.</p>
+                    </div>
+                    <button type="button" class="btn-secondary" onclick="loadAdminFirmas()" style="background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.1); font-size: 13px; padding: 8px 14px; border-radius: 8px; color: white;">
+                        <i class="fas fa-sync-alt"></i> Actualizar
+                    </button>
+                </div>
+
+                <div class="module-card" style="margin-bottom: 22px; padding: 20px;">
+                    <h3 style="margin: 0 0 14px 0; font-size: 16px; color: #e9d5ff;"><i class="fas fa-paper-plane" style="margin-right: 8px; color: #c084fc;"></i>Solicitar nueva firma a un cliente</h3>
+                    <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; margin-bottom: 12px;">
+                        <div>
+                            <label style="display: block; font-size: 12px; color: #94a3b8; margin-bottom: 5px;">Cliente</label>
+                            <select id="admin-firma-cliente" onchange="previewAdminFirmaPlantilla()" style="width: 100%; padding: 10px; border-radius: 8px; background: #101020; border: 1px solid rgba(255,255,255,0.14); color: white; font-size: 13.5px;">
+                                <option value="">Selecciona un cliente...</option>
+                            </select>
+                        </div>
+                        <div>
+                            <label style="display: block; font-size: 12px; color: #94a3b8; margin-bottom: 5px;">Plantilla rápida</label>
+                            <select id="admin-firma-plantilla" onchange="previewAdminFirmaPlantilla()" style="width: 100%; padding: 10px; border-radius: 8px; background: #101020; border: 1px solid rgba(255,255,255,0.14); color: white; font-size: 13.5px;">
+                                <option value="contrato_servicios">Contrato de Prestación de Servicios</option>
+                                <option value="mandato_sii">Mandato Especial SII y Organismos</option>
+                                <option value="autorizacion_remuneraciones">Autorización Remuneraciones y Previred</option>
+                                <option value="anexo_contrato">Anexo de Contrato de Servicios</option>
+                                <option value="documento_general">Documento / Declaración Personalizada</option>
+                            </select>
+                        </div>
+                        <div>
+                            <label style="display: block; font-size: 12px; color: #94a3b8; margin-bottom: 5px;">Título del documento</label>
+                            <input id="admin-firma-titulo" type="text" placeholder="Ej. Mandato Especial SII" style="width: 100%; box-sizing: border-box; padding: 10px; border-radius: 8px; background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.14); color: white; font-size: 13.5px;">
+                        </div>
+                    </div>
+                    <div style="margin-bottom: 12px;">
+                        <label style="display: block; font-size: 12px; color: #94a3b8; margin-bottom: 5px;">Resumen breve (se muestra en el correo de aviso)</label>
+                        <input id="admin-firma-descripcion" type="text" placeholder="Breve descripción para el cliente..." style="width: 100%; box-sizing: border-box; padding: 9px 12px; border-radius: 8px; background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.14); color: white; font-size: 13px;">
+                    </div>
+                    <div style="margin-bottom: 14px;">
+                        <label style="display: block; font-size: 12px; color: #94a3b8; margin-bottom: 5px;">Contenido completo del documento (editable antes de enviar)</label>
+                        <textarea id="admin-firma-contenido" rows="8" placeholder="Selecciona un cliente y una plantilla para precargar el borrador automáticamente, o escribe tu documento..." style="width: 100%; box-sizing: border-box; padding: 12px; border-radius: 8px; background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.14); color: #f8fafc; font-size: 13px; line-height: 1.55; font-family: inherit;"></textarea>
+                    </div>
+                    <div style="display: flex; justify-content: flex-end; gap: 10px; flex-wrap: wrap;">
+                        <button type="button" class="btn-secondary" onclick="previewAdminFirmaPlantilla()" style="padding: 9px 14px; font-size: 13px;">
+                            <i class="fas fa-magic" style="margin-right: 6px;"></i>Cargar borrador de plantilla
+                        </button>
+                        <button type="button" id="btn-admin-enviar-firma" class="btn-primary" onclick="submitAdminFirmaRequest()" style="padding: 9px 18px; font-size: 13px;">
+                            <i class="fas fa-paper-plane" style="margin-right: 6px;"></i>Enviar Solicitud de Firma
+                        </button>
+                    </div>
+                </div>
+
+                <div class="module-card" style="padding: 18px;">
+                    <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 14px;">
+                        <h3 style="margin: 0; font-size: 16px;">Historial y Estado de Firmas</h3>
+                        <select id="admin-firma-filtro-estado" onchange="loadAdminFirmas()" style="padding: 7px 12px; border-radius: 8px; background: #101020; border: 1px solid rgba(255,255,255,0.14); color: white; font-size: 12.5px;">
+                            <option value="todos">Todos los estados</option>
+                            <option value="pendiente">Solo pendientes</option>
+                            <option value="firmado">Solo firmados</option>
+                        </select>
+                    </div>
+                    <div style="overflow-x: auto;">
+                        <table style="width: 100%; border-collapse: collapse; font-size: 13px;">
+                            <thead>
+                                <tr style="border-bottom: 1px solid rgba(255,255,255,0.1); color: #94a3b8; text-align: left;">
+                                    <th style="padding: 10px;">Cliente</th>
+                                    <th style="padding: 10px;">Documento</th>
+                                    <th style="padding: 10px;">Estado</th>
+                                    <th style="padding: 10px;">Fecha / Folio</th>
+                                    <th style="padding: 10px; text-align: right;">Acciones</th>
+                                </tr>
+                            </thead>
+                            <tbody id="table-admin-firmas-body">
+                                <tr><td colspan="5" style="text-align: center; padding: 20px; color: #94a3b8;">Cargando solicitudes de firma...</td></tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+
             <!-- VISTA: BANDEJA DOCUMENTOS -->
             <div id="view-bandeja" class="module-view" style="display: none;">
                 <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px;">
@@ -4267,6 +4352,9 @@
             } else if (viewId === 'view-bandeja') {
                 document.getElementById('topbar-title').innerText = "Bandeja de Documentos";
                 if (typeof loadBandejaPendientes === 'function') loadBandejaPendientes();
+            } else if (viewId === 'view-firmas-admin') {
+                document.getElementById('topbar-title').innerText = "Firmas Electrónicas";
+                if (typeof loadAdminFirmas === 'function') loadAdminFirmas();
             } else if (viewId === 'view-alertas') {
                 document.getElementById('topbar-title').innerText = "Centro de Alertas";
                 if (typeof loadAdminAlerts === 'function') loadAdminAlerts();

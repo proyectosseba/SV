@@ -193,6 +193,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     if (typeof loadMisTrabajadoresCliente === 'function') loadMisTrabajadoresCliente();
                 }
                 if (targetId === 'view-documentos') loadMisDocumentos();
+                if (targetId === 'view-firmas' && typeof loadMisFirmas === 'function') loadMisFirmas();
                 if (targetId === 'view-solicitudes' && typeof loadMisSolicitudes === 'function') loadMisSolicitudes();
                 if (targetId === 'view-notificaciones' && typeof loadClientNotifications === 'function') loadClientNotifications();
                 if (targetId === 'view-flujo-caja') loadFlujoCaja();
@@ -384,6 +385,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const dashboardLink = document.querySelector('.nav-link[data-view="view-dashboard"]');
         if (dashboardLink) dashboardLink.click();
         if (typeof loadClientNotifications === 'function') loadClientNotifications();
+        if (typeof loadMisFirmas === 'function') loadMisFirmas();
     };
     document.addEventListener('client-session-ready', () => {
     if (window.clientRegimenTributario && typeof window.applyClientRegimenVisibility === 'function') {
@@ -2524,6 +2526,7 @@ window.confirmarPlanInteligente = async function() {
         }
         alert(json.message || 'Plan Inteligente confirmado. Revisa los datos de transferencia en tu portal.');
         await window.loadClientPlanInteligente();
+        if (typeof window.loadMisFirmas === 'function') await window.loadMisFirmas();
     } catch (err) {
         alert('Error de conexión al confirmar tu Plan Inteligente.');
     } finally {
@@ -2947,13 +2950,13 @@ window.filterClientDocuments = function() {
         btnVer.type = 'button';
         btnVer.style.cssText = 'background: var(--color-primary); color: white; border: none; padding: 6px 12px; border-radius: 999px; cursor: pointer; font-size: 12px; font-weight: 600; display: inline-flex; align-items: center; gap: 5px; white-space: nowrap;';
         btnVer.innerHTML = '<i class="fas fa-eye"></i> Ver';
-        btnVer.addEventListener('click', () => viewClientDocument(doc.id));
+        btnVer.addEventListener('click', () => doc.firmaId ? openClientSignaturePdf(doc.firmaId) : viewClientDocument(doc.id));
 
         const btnDescargar = document.createElement('button');
         btnDescargar.type = 'button';
         btnDescargar.style.cssText = 'background: transparent; color: #02ba9c; border: 1px solid #02ba9c; padding: 5px 11px; border-radius: 999px; cursor: pointer; font-size: 12px; font-weight: 600; display: inline-flex; align-items: center; gap: 5px; white-space: nowrap;';
         btnDescargar.innerHTML = '<i class="fas fa-download"></i> Descargar';
-        btnDescargar.addEventListener('click', () => downloadClientDocument(doc.id, fileName));
+        btnDescargar.addEventListener('click', () => doc.firmaId ? openClientSignaturePdf(doc.firmaId, fileName) : downloadClientDocument(doc.id, fileName));
 
         actionsWrap.append(btnVer, btnDescargar);
         tdAccion.appendChild(actionsWrap);
@@ -4002,5 +4005,303 @@ window.renderClientToolsAndGuides = function() {
                 <p style="margin: 0; font-size: 13px; line-height: 1.55; color: var(--color-text-muted);">${escapeClientHtml(g.resumen)}</p>
             </div>
         `).join('');
+    }
+};
+
+// ============================================================================
+// SISTEMA DE FIRMA ELECTRÓNICA SIMPLE (LEY N° 19.799) — PORTAL CLIENTE
+// ============================================================================
+let clientFirmasCache = [];
+let activeFirmaIdForModal = null;
+let signaturePadBound = false;
+let signaturePadHasStrokes = false;
+
+function initSignaturePadCanvas() {
+    const canvas = document.getElementById('signature-pad-canvas');
+    if (!canvas || signaturePadBound) return;
+    signaturePadBound = true;
+    const ctx = canvas.getContext('2d');
+    ctx.strokeStyle = '#0f172a';
+    ctx.lineWidth = 2.6;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    let drawing = false;
+    const getPos = (e) => {
+        const rect = canvas.getBoundingClientRect();
+        const scaleX = canvas.width / rect.width;
+        const scaleY = canvas.height / rect.height;
+        const clientX = e.touches && e.touches[0] ? e.touches[0].clientX : e.clientX;
+        const clientY = e.touches && e.touches[0] ? e.touches[0].clientY : e.clientY;
+        return { x: (clientX - rect.left) * scaleX, y: (clientY - rect.top) * scaleY };
+    };
+
+    const startDraw = (e) => {
+        e.preventDefault();
+        drawing = true;
+        signaturePadHasStrokes = true;
+        const pos = getPos(e);
+        ctx.beginPath();
+        ctx.moveTo(pos.x, pos.y);
+    };
+    const moveDraw = (e) => {
+        if (!drawing) return;
+        e.preventDefault();
+        const pos = getPos(e);
+        ctx.lineTo(pos.x, pos.y);
+        ctx.stroke();
+    };
+    const stopDraw = () => {
+        drawing = false;
+    };
+
+    canvas.addEventListener('pointerdown', startDraw);
+    canvas.addEventListener('pointermove', moveDraw);
+    window.addEventListener('pointerup', stopDraw);
+    canvas.addEventListener('touchstart', startDraw, { passive: false });
+    canvas.addEventListener('touchmove', moveDraw, { passive: false });
+    canvas.addEventListener('touchend', stopDraw);
+}
+
+window.clearSignaturePad = function() {
+    const canvas = document.getElementById('signature-pad-canvas');
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    signaturePadHasStrokes = false;
+};
+
+window.loadMisFirmas = async function() {
+    const container = document.getElementById('lista-firmas-cliente');
+    const badge = document.getElementById('badge-firmas-pendientes');
+    const banner = document.getElementById('banner-firmas-pendientes');
+    const bannerTxt = document.getElementById('banner-firmas-texto');
+    const kpiPend = document.getElementById('kpi-firmas-pendientes');
+    const kpiFirm = document.getElementById('kpi-firmas-firmadas');
+
+    try {
+        const token = await getClientAuthToken();
+        const res = await fetch('/api/cliente/firmas', {
+            headers: { Authorization: `Bearer ${token}` }
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.success) {
+            if (container) container.innerHTML = `<div class="module-card" style="padding:20px; color:#fca5a5;">${escapeClientHtml(data.error || 'No se pudieron cargar tus documentos.')}</div>`;
+            return;
+        }
+        clientFirmasCache = Array.isArray(data.items) ? data.items : [];
+        const pendientes = clientFirmasCache.filter((i) => i.estado === 'pendiente');
+        const firmadas = clientFirmasCache.filter((i) => i.estado === 'firmado');
+
+        if (kpiPend) kpiPend.textContent = String(pendientes.length);
+        if (kpiFirm) kpiFirm.textContent = String(firmadas.length);
+
+        if (badge) {
+            badge.textContent = String(pendientes.length);
+            badge.style.display = pendientes.length > 0 ? 'inline-block' : 'none';
+        }
+        if (banner) {
+            if (pendientes.length > 0) {
+                banner.style.display = 'flex';
+                if (bannerTxt) {
+                    bannerTxt.textContent = pendientes.length === 1
+                        ? `Tienes 1 documento pendiente de firma electrónica: "${pendientes[0].titulo}".`
+                        : `Tienes ${pendientes.length} documentos pendientes de firma electrónica.`;
+                }
+            } else {
+                banner.style.display = 'none';
+            }
+        }
+
+        if (!container) return;
+        if (clientFirmasCache.length === 0) {
+            container.innerHTML = `
+                <div class="module-card" style="text-align: center; padding: 34px 20px; color: var(--color-text-muted);">
+                    <i class="fas fa-file-signature" style="font-size: 32px; color: #a855f7; margin-bottom: 10px; opacity: 0.8;"></i>
+                    <div style="font-size: 15px; font-weight: 600; color: #fff; margin-bottom: 6px;">No tienes documentos pendientes de firma</div>
+                    <div style="font-size: 13px;">Cuando contrates tu Plan Inteligente o el equipo de SV Contabilidades te envíe un mandato o anexo, aparecerá aquí listo para firmar.</div>
+                </div>`;
+            return;
+        }
+
+        container.innerHTML = clientFirmasCache.map((item) => {
+            const isSigned = item.estado === 'firmado';
+            const badgeHtml = isSigned
+                ? '<span style="background: rgba(34,197,94,0.18); color: #4ade80; padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 700;"><i class="fas fa-check-circle" style="margin-right: 4px;"></i>Firmado</span>'
+                : '<span style="background: rgba(245,158,11,0.2); color: #fbbf24; padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 700;"><i class="fas fa-clock" style="margin-right: 4px;"></i>Pendiente de firma</span>';
+            const fechaRef = isSigned && item.firmadoEnIso
+                ? `Firmado el ${new Date(item.firmadoEnIso).toLocaleString('es-CL')}`
+                : (item.creadoEnIso ? `Emitido el ${new Date(item.creadoEnIso).toLocaleDateString('es-CL')}` : '');
+            const folioHtml = isSigned && item.folioVerificacion
+                ? `<span style="font-family: monospace; font-size: 11.5px; color: #c084fc; background: rgba(168,85,247,0.14); padding: 3px 8px; border-radius: 6px;">Folio: ${escapeClientHtml(item.folioVerificacion)}</span>`
+                : '';
+            const safeId = escapeClientHtml(item.id);
+            const actionsHtml = isSigned
+                ? `<button type="button" class="btn-primary" style="padding: 8px 14px; font-size: 12.5px;" onclick="openClientSignaturePdf('${safeId}')"><i class="fas fa-file-pdf" style="margin-right: 6px;"></i>Descargar PDF Firmado</button>`
+                : `<button type="button" class="btn-secondary" style="padding: 8px 13px; font-size: 12.5px;" onclick="openClientSignaturePdf('${safeId}')"><i class="fas fa-eye" style="margin-right: 5px;"></i>Ver borrador</button>
+                   <button type="button" class="btn-primary" style="padding: 8px 15px; font-size: 12.5px;" onclick="openSignatureModal('${safeId}')"><i class="fas fa-pen-nib" style="margin-right: 6px;"></i>Leer y Firmar</button>`;
+
+            return `
+                <div class="module-card" style="padding: 18px 20px; border-left: 3px solid ${isSigned ? '#22c55e' : '#f59e0b'};">
+                    <div style="display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 12px;">
+                        <div style="flex: 1 1 300px; min-width: 0;">
+                            <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 6px;">
+                                ${badgeHtml}
+                                ${folioHtml}
+                            </div>
+                            <h3 style="margin: 0 0 6px 0; font-size: 16px; color: #fff;">${escapeClientHtml(item.titulo || 'Documento')}</h3>
+                            <p style="margin: 0 0 6px 0; font-size: 13px; color: var(--color-text-muted); line-height: 1.5;">${escapeClientHtml(item.descripcion || '')}</p>
+                            <div style="font-size: 12px; color: #94a3b8;">${escapeClientHtml(fechaRef)}${isSigned && item.firmanteNombre ? ` · Firmante: ${escapeClientHtml(item.firmanteNombre)}` : ''}</div>
+                        </div>
+                        <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
+                            ${actionsHtml}
+                        </div>
+                    </div>
+                </div>`;
+        }).join('');
+    } catch (err) {
+        if (container) container.innerHTML = '<div class="module-card" style="padding:20px; color:#fca5a5;">Error de conexión al cargar documentos para firma.</div>';
+    }
+};
+
+window.openSignatureModal = function(firmaId) {
+    const item = clientFirmasCache.find((i) => i.id === firmaId);
+    if (!item) return;
+    activeFirmaIdForModal = firmaId;
+
+    const modal = document.getElementById('modal-firma-electronica');
+    const titleEl = document.getElementById('modal-firma-titulo');
+    const bodyEl = document.getElementById('modal-firma-contenido');
+    const nameEl = document.getElementById('firma-nombre-input');
+    const rutEl = document.getElementById('firma-rut-input');
+    const checkEl = document.getElementById('firma-aceptacion-legal');
+    const otpEl = document.getElementById('firma-otp-input');
+    const otpStatusEl = document.getElementById('firma-otp-status');
+    const errEl = document.getElementById('firma-modal-error');
+
+    if (titleEl) titleEl.textContent = item.titulo || 'Documento Electrónico';
+    if (bodyEl) bodyEl.textContent = item.contenido || '';
+    if (nameEl) nameEl.value = (window._clientProfileCache && (window._clientProfileCache.nombre || window._clientProfileCache.razonSocial)) || item.clienteNombre || '';
+    if (rutEl) rutEl.value = (window._clientProfileCache && window._clientProfileCache.rut) || item.clienteRut || '';
+    if (checkEl) checkEl.checked = false;
+    if (otpEl) otpEl.value = '';
+    if (otpStatusEl) otpStatusEl.textContent = '';
+    if (errEl) { errEl.style.display = 'none'; errEl.textContent = ''; }
+
+    if (modal) modal.style.display = 'flex';
+    initSignaturePadCanvas();
+    clearSignaturePad();
+};
+
+window.closeSignatureModal = function() {
+    const modal = document.getElementById('modal-firma-electronica');
+    if (modal) modal.style.display = 'none';
+    activeFirmaIdForModal = null;
+};
+
+window.requestSignatureOtp = async function() {
+    if (!activeFirmaIdForModal) return;
+    const btn = document.getElementById('btn-solicitar-otp-firma');
+    const statusEl = document.getElementById('firma-otp-status');
+    const errEl = document.getElementById('firma-modal-error');
+    if (errEl) { errEl.style.display = 'none'; errEl.textContent = ''; }
+    if (btn) { btn.disabled = true; btn.innerHTML = '<i class="fas fa-spinner fa-spin" style="margin-right:6px;"></i>Enviando código...'; }
+    try {
+        const token = await getClientAuthToken();
+        const res = await fetch(`/api/cliente/firmas/${encodeURIComponent(activeFirmaIdForModal)}/solicitar-codigo`, {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.success) {
+            if (errEl) { errEl.textContent = data.error || 'No se pudo enviar el código.'; errEl.style.display = 'block'; }
+            return;
+        }
+        if (statusEl) {
+            statusEl.style.color = '#4ade80';
+            statusEl.textContent = `✅ ${data.message || 'Código enviado a tu correo (válido 10 minutos).'}`;
+        }
+    } catch (_) {
+        if (errEl) { errEl.textContent = 'Error de conexión al solicitar el código.'; errEl.style.display = 'block'; }
+    } finally {
+        if (btn) { btn.disabled = false; btn.innerHTML = '<i class="fas fa-envelope" style="margin-right:6px;"></i>Reenviar código'; }
+    }
+};
+
+window.submitClientSignature = async function() {
+    if (!activeFirmaIdForModal) return;
+    const errEl = document.getElementById('firma-modal-error');
+    const btn = document.getElementById('btn-confirmar-firma');
+    const showErr = (msg) => {
+        if (errEl) { errEl.textContent = msg; errEl.style.display = 'block'; }
+    };
+    if (errEl) errEl.style.display = 'none';
+
+    const firmanteNombre = (document.getElementById('firma-nombre-input')?.value || '').trim();
+    const firmanteRut = (document.getElementById('firma-rut-input')?.value || '').trim();
+    const aceptacionLegal = Boolean(document.getElementById('firma-aceptacion-legal')?.checked);
+    const codigoOtp = (document.getElementById('firma-otp-input')?.value || '').trim();
+    const canvas = document.getElementById('signature-pad-canvas');
+
+    if (firmanteNombre.length < 3) return showErr('Ingresa tu nombre completo.');
+    if (!signaturePadHasStrokes || !canvas) return showErr('Dibuja tu firma en el recuadro blanco antes de continuar.');
+    if (!aceptacionLegal) return showErr('Debes marcar la casilla de aceptación legal.');
+    if (!/^\d{6}$/.test(codigoOtp)) return showErr('Ingresa el código de 6 dígitos enviado a tu correo.');
+
+    const firmaImagenBase64 = canvas.toDataURL('image/png');
+    if (btn) { btn.disabled = true; btn.innerHTML = '<i class="fas fa-spinner fa-spin" style="margin-right:6px;"></i>Sellando documento...'; }
+
+    try {
+        const token = await getClientAuthToken();
+        const res = await fetch(`/api/cliente/firmas/${encodeURIComponent(activeFirmaIdForModal)}/firmar`, {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                firmanteNombre,
+                firmanteRut,
+                aceptacionLegal,
+                codigoOtp,
+                firmaImagenBase64
+            })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.success) {
+            return showErr(data.error || 'No se pudo completar la firma.');
+        }
+        closeSignatureModal();
+        alert(data.message || 'Documento firmado electrónicamente con éxito.');
+        await loadMisFirmas();
+    } catch (_) {
+        showErr('Error de conexión al registrar la firma.');
+    } finally {
+        if (btn) { btn.disabled = false; btn.innerHTML = '<i class="fas fa-check-circle" style="margin-right:6px;"></i>Confirmar y Firmar Documento'; }
+    }
+};
+
+window.openClientSignaturePdf = async function(firmaId, downloadFileName) {
+    try {
+        const token = await getClientAuthToken();
+        const res = await fetch(`/api/cliente/firmas/${encodeURIComponent(firmaId)}/pdf`, {
+            headers: { Authorization: `Bearer ${token}` }
+        });
+        if (!res.ok) {
+            alert('No se pudo abrir el PDF del documento.');
+            return;
+        }
+        const blob = await res.blob();
+        const url = URL.createObjectURL(blob);
+        if (downloadFileName) {
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = downloadFileName;
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+        } else {
+            window.open(url, '_blank', 'noopener');
+        }
+        setTimeout(() => URL.revokeObjectURL(url), 60000);
+    } catch (_) {
+        alert('Error de conexión al descargar el PDF.');
     }
 };

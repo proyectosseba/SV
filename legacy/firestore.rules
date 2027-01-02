@@ -175,7 +175,14 @@ service cloud.firestore {
         allow read: if isContador() || isClienteOwner(clienteId);
         allow write: if isContador();
       }
+
+      match /firmas/{docId} {
+        allow read: if isContador() || isClienteOwner(clienteId);
+        allow write: if isContador();
+      }
     }
+
+    match /firmasGlobales/{docId} { allow read, write: if isContador(); }
 
     // Bloqueo por defecto (deny-all) para cualquier otra ruta
     match /{document=**} {

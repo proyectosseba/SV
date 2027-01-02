@@ -47,6 +47,7 @@ const f22Engine = require('./f22Engine.js');
 const previredExporter = require('./previredExporter.js');
 const serviceCatalog = require('./serviceCatalog.js');
 const emailService = require('./emailService.js');
+const signatureService = require('./signatureService.js');
 const miNegocioDomain = require('./miNegocioDomain.js');
 const periodLock = require('./periodLock.js');
 const taxParametersDomain = require('./taxParametersDomain.js');
@@ -863,7 +864,7 @@ function isAllowedClientApiRequest(req) {
         return true;
     }
 
-    if (apiPath.startsWith('/api/documentos/ver/') || apiPath.startsWith('/api/cliente/notificaciones/') || apiPath.startsWith('/api/cliente/liquidaciones/')) {
+    if (apiPath === '/api/cliente/firmas' || apiPath.startsWith('/api/cliente/firmas/') || apiPath.startsWith('/api/documentos/ver/') || apiPath.startsWith('/api/cliente/notificaciones/') || apiPath.startsWith('/api/cliente/liquidaciones/')) {
         return true;
     }
 
@@ -3541,6 +3542,56 @@ app.post('/api/cliente/plan-inteligente/seleccionar', async (req, res) => {
 
         const clientEmail = req.clientData.emailContacto || req.clientData.email || (req.authUser && req.authUser.email) || '';
         const portalBase = req.headers.origin || undefined;
+
+        // Generar o actualizar automáticamente el Contrato de Prestación de Servicios pendiente de firma
+        let contratoFirmaId = null;
+        try {
+            const firmasCol = db.collection(`clientes/${req.clientId}/firmas`);
+            const existingSnap = await firmasCol
+                .where('tipoPlantilla', '==', 'contrato_servicios')
+                .where('estado', '==', 'pendiente')
+                .limit(1)
+                .get();
+            const firmaRef = existingSnap.empty ? firmasCol.doc() : existingSnap.docs[0].ref;
+            contratoFirmaId = firmaRef.id;
+            const nowIso = new Date().toISOString();
+            const contratoBody = signatureService.buildTemplateBody('contrato_servicios', {
+                razonSocial: clienteNombre,
+                rut: req.clientData.rut || req.clientId,
+                regimenTributario: req.clientData.regimenTributario || 'Por definir',
+                email: clientEmail,
+                planContratado: validation.value.planContratado,
+                montoMensualCLP: validation.value.montoMensualCLP,
+                diaCobro: validation.value.diaCobro
+            });
+            const firmaPayload = {
+                id: contratoFirmaId,
+                clienteId: req.clientId,
+                clienteNombre,
+                clienteRut: req.clientData.rut || req.clientId,
+                clienteEmail: clientEmail,
+                tipoPlantilla: 'contrato_servicios',
+                categoriaDocumento: 'contratos',
+                titulo: 'Contrato de Prestación de Servicios Contables y Tributarios',
+                descripcion: `Formaliza tu ${validation.value.planContratado} ($${validation.value.montoMensualCLP.toLocaleString('es-CL')}/mes · Día de pago ${validation.value.diaCobro}).`,
+                contenido: contratoBody,
+                estado: 'pendiente',
+                origen: 'plan_inteligente',
+                planContratado: validation.value.planContratado,
+                montoMensualCLP: validation.value.montoMensualCLP,
+                diaCobro: validation.value.diaCobro,
+                creadoPor: 'sistema',
+                creadoEnIso: nowIso,
+                actualizadoEnIso: nowIso
+            };
+            const batch = db.batch();
+            batch.set(firmaRef, firmaPayload, { merge: true });
+            batch.set(db.collection('firmasGlobales').doc(contratoFirmaId), firmaPayload, { merge: true });
+            await batch.commit();
+        } catch (contractErr) {
+            console.warn('No se pudo generar contrato automático pendiente:', errorSanitizer.sanitizeForLog(contractErr));
+        }
+
         Promise.allSettled([
             emailService.sendPlanConfirmationEmail({
                 email: clientEmail,
@@ -3565,13 +3616,463 @@ app.post('/api/cliente/plan-inteligente/seleccionar', async (req, res) => {
             success: true,
             data: {
                 ...validation.value,
-                datosPago: catalog.datosPago
+                datosPago: catalog.datosPago,
+                contratoFirmaId
             },
-            message: 'Tu Plan Inteligente quedó registrado y pendiente de activación.'
+            message: 'Tu Plan Inteligente quedó registrado y generamos tu Contrato de Servicios listo para firma electrónica en la sección Firmas.'
         });
     } catch (error) {
         console.error('Error guardando Plan Inteligente:', errorSanitizer.sanitizeForLog(error));
         return res.status(500).json({ success: false, error: 'No se pudo guardar tu selección de plan.' });
+    }
+});
+
+// ============================================================================
+// SISTEMA DE FIRMA ELECTRÓNICA SIMPLE (LEY N° 19.799) — PORTAL CLIENTE Y ADMIN
+// ============================================================================
+
+function getClientRequestIp(req) {
+    const fwd = req.headers['x-forwarded-for'];
+    if (typeof fwd === 'string' && fwd.trim()) return fwd.split(',')[0].trim();
+    return req.ip || (req.socket && req.socket.remoteAddress) || 'desconocida';
+}
+
+// GET /api/cliente/firmas — lista documentos pendientes y firmados del cliente autenticado
+app.get('/api/cliente/firmas', async (req, res) => {
+    try {
+        if (!db) return res.status(503).json({ success: false, error: 'Firestore no disponible.' });
+        if (!req.clientId) return res.status(403).json({ success: false, error: 'Cliente no autenticado.' });
+        const snap = await db.collection(`clientes/${req.clientId}/firmas`).get();
+        const items = snap.docs
+            .map((d) => signatureService.sanitizeFirmaForClient({ id: d.id, ...d.data() }))
+            .sort((a, b) => {
+                if (a.estado === 'pendiente' && b.estado !== 'pendiente') return -1;
+                if (a.estado !== 'pendiente' && b.estado === 'pendiente') return 1;
+                return String(b.creadoEnIso || '').localeCompare(String(a.creadoEnIso || ''));
+            });
+        const pendientesCount = items.filter((i) => i.estado === 'pendiente').length;
+        return res.json({ success: true, items, pendientesCount });
+    } catch (error) {
+        console.error('Error listando firmas cliente:', errorSanitizer.sanitizeForLog(error));
+        return res.status(500).json({ success: false, error: 'No se pudieron cargar tus documentos para firma.' });
+    }
+});
+
+// POST /api/cliente/firmas/:firmaId/solicitar-codigo — genera y envía OTP de 6 dígitos al correo del cliente
+app.post('/api/cliente/firmas/:firmaId/solicitar-codigo', async (req, res) => {
+    try {
+        if (!db) return res.status(503).json({ success: false, error: 'Firestore no disponible.' });
+        if (!req.clientId || !req.clientData) return res.status(403).json({ success: false, error: 'Cliente no autenticado.' });
+        const firmaId = String(req.params.firmaId || '').trim();
+        if (!firmaId) return res.status(400).json({ success: false, error: 'Documento inválido.' });
+
+        const firmaRef = db.collection(`clientes/${req.clientId}/firmas`).doc(firmaId);
+        const snap = await firmaRef.get();
+        if (!snap.exists) return res.status(404).json({ success: false, error: 'Documento no encontrado.' });
+        const firmaData = snap.data();
+        if (firmaData.estado === 'firmado') {
+            return res.status(400).json({ success: false, error: 'Este documento ya fue firmado electrónicamente.' });
+        }
+
+        const targetEmail = String(
+            (req.authUser && req.authUser.email) || req.clientData.emailContacto || req.clientData.email || firmaData.clienteEmail || ''
+        ).trim();
+        if (!targetEmail || !targetEmail.includes('@')) {
+            return res.status(400).json({ success: false, error: 'No hay un correo electrónico válido registrado en tu cuenta para enviar el código.' });
+        }
+
+        const otpCode = signatureService.generateOtpCode();
+        const otpSalt = signatureService.generateOtpSalt();
+        const otpHash = signatureService.hashOtpCode(otpCode, otpSalt);
+        const expiresAtIso = new Date(Date.now() + signatureService.OTP_TTL_MS).toISOString();
+
+        await firmaRef.set({
+            otpHash,
+            otpSalt,
+            otpExpiresAtIso: expiresAtIso,
+            otpAttempts: 0,
+            otpEmailDestino: targetEmail,
+            otpEnviadoEnIso: new Date().toISOString()
+        }, { merge: true });
+
+        const mailResult = await emailService.sendSignatureOtpEmail({
+            email: targetEmail,
+            razonSocial: req.clientData.razonSocial || req.clientData.nombre || firmaData.clienteNombre || 'Cliente',
+            titulo: firmaData.titulo || 'Documento electrónico',
+            codigoOtp: otpCode
+        });
+
+        if (!mailResult.sent) {
+            return res.status(503).json({
+                success: false,
+                error: 'No se pudo enviar el código al correo en este momento. Verifica la configuración SMTP o intenta nuevamente.'
+            });
+        }
+
+        return res.json({
+            success: true,
+            maskedEmail: signatureService.maskEmail(targetEmail),
+            expiresInMinutes: 10,
+            message: `Enviamos un código de 6 dígitos a ${signatureService.maskEmail(targetEmail)}.`
+        });
+    } catch (error) {
+        console.error('Error enviando OTP de firma:', errorSanitizer.sanitizeForLog(error));
+        return res.status(500).json({ success: false, error: 'No se pudo generar el código de verificación.' });
+    }
+});
+
+// POST /api/cliente/firmas/:firmaId/firmar — valida trazo + aceptación legal + OTP y sella el documento
+app.post('/api/cliente/firmas/:firmaId/firmar', async (req, res) => {
+    try {
+        if (!db) return res.status(503).json({ success: false, error: 'Firestore no disponible.' });
+        if (!req.clientId || !req.clientData) return res.status(403).json({ success: false, error: 'Cliente no autenticado.' });
+        const firmaId = String(req.params.firmaId || '').trim();
+        const body = req.body || {};
+
+        if (!body.aceptacionLegal) {
+            return res.status(400).json({ success: false, error: 'Debes marcar la casilla de aceptación legal antes de firmar.' });
+        }
+        const firmanteNombre = String(body.firmanteNombre || req.clientData.nombre || req.clientData.razonSocial || '').trim();
+        const firmanteRut = String(body.firmanteRut || req.clientData.rut || req.clientId || '').trim();
+        const codigoOtp = String(body.codigoOtp || '').replace(/\s+/g, '').trim();
+        if (firmanteNombre.length < 3) {
+            return res.status(400).json({ success: false, error: 'Ingresa el nombre completo de quien firma.' });
+        }
+        if (!/^\d{6}$/.test(codigoOtp)) {
+            return res.status(400).json({ success: false, error: 'Ingresa el código de verificación de 6 dígitos enviado a tu correo.' });
+        }
+
+        const sigValidation = signatureService.validateSignatureDataUrl(body.firmaImagenBase64);
+        if (!sigValidation.valid) {
+            return res.status(400).json({ success: false, error: sigValidation.error });
+        }
+
+        const firmaRef = db.collection(`clientes/${req.clientId}/firmas`).doc(firmaId);
+        const snap = await firmaRef.get();
+        if (!snap.exists) return res.status(404).json({ success: false, error: 'Documento no encontrado.' });
+        const firmaData = snap.data();
+        if (firmaData.estado === 'firmado') {
+            return res.status(400).json({ success: false, error: 'Este documento ya fue firmado.' });
+        }
+        if (!firmaData.otpHash || !firmaData.otpSalt || !firmaData.otpExpiresAtIso) {
+            return res.status(400).json({ success: false, error: 'Primero solicita el código de 6 dígitos a tu correo.' });
+        }
+        if (Number(firmaData.otpAttempts || 0) >= signatureService.OTP_MAX_ATTEMPTS) {
+            return res.status(429).json({ success: false, error: 'Superaste el máximo de intentos. Solicita un nuevo código.' });
+        }
+        if (Date.now() > new Date(firmaData.otpExpiresAtIso).getTime()) {
+            return res.status(400).json({ success: false, error: 'El código expiró (10 min). Solicita un código nuevo.' });
+        }
+        if (!signatureService.verifyOtpCode(codigoOtp, firmaData.otpSalt, firmaData.otpHash)) {
+            await firmaRef.set({ otpAttempts: Number(firmaData.otpAttempts || 0) + 1 }, { merge: true });
+            return res.status(400).json({ success: false, error: 'Código incorrecto. Revisa tu correo e intenta nuevamente.' });
+        }
+
+        const nowIso = new Date().toISOString();
+        const firmanteEmail = firmaData.otpEmailDestino || (req.authUser && req.authUser.email) || req.clientData.emailContacto || req.clientData.email || '';
+        const firmaIp = getClientRequestIp(req);
+        const firmaUserAgent = String(req.headers['user-agent'] || '').slice(0, 240);
+
+        const hashIntegridad = signatureService.computeSignedDocumentHash({
+            firmaId,
+            clienteId: req.clientId,
+            rut: req.clientData.rut || req.clientId,
+            titulo: firmaData.titulo,
+            contenido: firmaData.contenido,
+            firmanteNombre,
+            firmanteRut,
+            firmanteEmail,
+            firmadoEnIso: nowIso,
+            otpVerificadoEnIso: nowIso,
+            ip: firmaIp,
+            signaturePngSha256: sigValidation.sha256
+        });
+        const folioVerificacion = signatureService.buildVerificationFolio(firmaId, hashIntegridad);
+
+        const signedUpdate = {
+            estado: 'firmado',
+            firmanteNombre,
+            firmanteRut,
+            firmanteEmail,
+            firmadoEnIso: nowIso,
+            otpVerificadoEnIso: nowIso,
+            firmaIp,
+            firmaUserAgent,
+            firmaImagenBase64: sigValidation.normalizedDataUrl,
+            firmaImagenSha256: sigValidation.sha256,
+            hashIntegridad,
+            folioVerificacion,
+            actualizadoEnIso: nowIso,
+            otpHash: FieldValue.delete(),
+            otpSalt: FieldValue.delete()
+        };
+
+        const docRecordId = `firma_${firmaId}`;
+        const safeFileName = `${String(firmaData.titulo || 'Documento').replace(/[^a-zA-Z0-9áéíóúÁÉÍÓÚñÑ _-]/g, '').trim().slice(0, 60) || 'Documento'} - Firmado (${folioVerificacion}).pdf`;
+        const docRecord = {
+            id: docRecordId,
+            firmaId,
+            clienteId: req.clientId,
+            clienteNombre: firmaData.clienteNombre || req.clientData.razonSocial || req.clientId,
+            nombreArchivo: safeFileName,
+            nombre: safeFileName,
+            categoria: firmaData.categoriaDocumento || 'contratos',
+            estado: 'registrado',
+            subidoPor: 'contador',
+            fechaSubida: nowIso,
+            observacion: `Firmado electrónicamente (Folio ${folioVerificacion}) por ${firmanteNombre}.`
+        };
+
+        const batch = db.batch();
+        batch.set(firmaRef, signedUpdate, { merge: true });
+        batch.set(db.collection('firmasGlobales').doc(firmaId), { ...firmaData, ...signedUpdate, otpHash: null, otpSalt: null }, { merge: true });
+        batch.set(db.collection(`clientes/${req.clientId}/documentos`).doc(docRecordId), docRecord, { merge: true });
+        batch.set(db.collection('documentosGlobales').doc(docRecordId), docRecord, { merge: true });
+        await batch.commit();
+
+        try {
+            await emitClientAlert({
+                clienteId: req.clientId,
+                clienteNombre: firmaData.clienteNombre || req.clientData.razonSocial || req.clientId,
+                tipo: 'documento',
+                severidad: 'media',
+                titulo: `Documento firmado: ${firmaData.titulo}`,
+                mensaje: `${firmanteNombre} (${firmanteRut}) firmó electrónicamente "${firmaData.titulo}" · Folio ${folioVerificacion}.`,
+                destinoVista: 'view-firmas-admin'
+            });
+        } catch (_) {}
+
+        const portalBase = req.headers.origin || undefined;
+        const fechaChile = signatureService.formatChileDateTime(nowIso);
+        Promise.allSettled([
+            emailService.sendSignatureCompletedEmail({
+                email: firmanteEmail,
+                razonSocial: firmaData.clienteNombre || req.clientData.razonSocial || 'Cliente',
+                titulo: firmaData.titulo,
+                folio: folioVerificacion,
+                fechaChile,
+                hashIntegridad,
+                portalUrl: portalBase ? `${portalBase}/cliente.html` : undefined
+            }),
+            emailService.sendAdminNewClientAlert({
+                evento: 'Documento firmado electrónicamente',
+                razonSocial: firmaData.clienteNombre || req.clientData.razonSocial || req.clientId,
+                rut: req.clientData.rut || req.clientId,
+                email: firmanteEmail,
+                regimen: req.clientData.regimenTributario || '-',
+                detalle: `${firmaData.titulo} · Firmante: ${firmanteNombre} · Folio: ${folioVerificacion}`
+            })
+        ]).catch(() => {});
+
+        return res.json({
+            success: true,
+            folioVerificacion,
+            hashIntegridad,
+            firmadoEnIso: nowIso,
+            message: `Documento firmado correctamente (Folio ${folioVerificacion}). Ya puedes descargar tu copia en PDF.`
+        });
+    } catch (error) {
+        console.error('Error firmando documento:', errorSanitizer.sanitizeForLog(error));
+        return res.status(500).json({ success: false, error: 'No se pudo completar la firma del documento.' });
+    }
+});
+
+// GET /api/cliente/firmas/:firmaId/pdf — descarga PDF (firmado con certificado o borrador)
+app.get('/api/cliente/firmas/:firmaId/pdf', async (req, res) => {
+    try {
+        if (!db) return res.status(503).json({ success: false, error: 'Firestore no disponible.' });
+        if (!req.clientId) return res.status(403).json({ success: false, error: 'Cliente no autenticado.' });
+        const firmaId = String(req.params.firmaId || '').trim();
+        const snap = await db.collection(`clientes/${req.clientId}/firmas`).doc(firmaId).get();
+        if (!snap.exists) return res.status(404).json({ success: false, error: 'Documento no encontrado.' });
+        const firmaData = { id: snap.id, ...snap.data() };
+        const pdfBuffer = await signatureService.generateSignedDocumentPdfBuffer(firmaData);
+        const slug = String(firmaData.folioVerificacion || firmaData.id).replace(/[^A-Za-z0-9_-]/g, '_');
+        res.setHeader('Content-Type', 'application/pdf');
+        res.setHeader('Content-Disposition', `inline; filename="SV_${slug}.pdf"`);
+        return res.send(pdfBuffer);
+    } catch (error) {
+        console.error('Error generando PDF de firma cliente:', errorSanitizer.sanitizeForLog(error));
+        return res.status(500).json({ success: false, error: 'No se pudo generar el PDF del documento.' });
+    }
+});
+
+// GET /api/admin/firmas — lista todas las solicitudes de firma y plantillas disponibles (solo Admin/Contador)
+app.get('/api/admin/firmas', async (req, res) => {
+    try {
+        if (!db) return res.status(503).json({ success: false, error: 'Firestore no disponible.' });
+        const snap = await db.collection('firmasGlobales').get();
+        const clienteFilter = String(req.query.clienteId || '').trim();
+        const estadoFilter = String(req.query.estado || '').trim().toLowerCase();
+        const items = snap.docs
+            .map((d) => signatureService.sanitizeFirmaForClient({ id: d.id, ...d.data() }))
+            .filter((item) => (!clienteFilter || item.clienteId === clienteFilter) && (!estadoFilter || estadoFilter === 'todos' || item.estado === estadoFilter))
+            .sort((a, b) => String(b.creadoEnIso || '').localeCompare(String(a.creadoEnIso || '')));
+        return res.json({
+            success: true,
+            items,
+            templates: Object.values(signatureService.SIGNATURE_TEMPLATES)
+        });
+    } catch (error) {
+        console.error('Error listando firmas admin:', errorSanitizer.sanitizeForLog(error));
+        return res.status(500).json({ success: false, error: 'No se pudieron cargar las firmas.' });
+    }
+});
+
+// POST /api/admin/firmas/plantilla-preview — genera borrador de texto con los datos reales del cliente
+app.post('/api/admin/firmas/plantilla-preview', async (req, res) => {
+    try {
+        if (!db) return res.status(503).json({ success: false, error: 'Firestore no disponible.' });
+        const { clienteId, tipoPlantilla } = req.body || {};
+        const tpl = signatureService.SIGNATURE_TEMPLATES[tipoPlantilla] || signatureService.SIGNATURE_TEMPLATES.documento_general;
+        let clientData = {};
+        if (clienteId) {
+            const cSnap = await db.collection('clientes').doc(String(clienteId).trim()).get();
+            if (cSnap.exists) clientData = cSnap.data() || {};
+        }
+        const contenido = signatureService.buildTemplateBody(tpl.id, {
+            razonSocial: clientData.razonSocial || clientData.nombre || 'EL CLIENTE',
+            rut: clientData.rut || clienteId || 'Por definir',
+            regimenTributario: clientData.regimenTributario || 'Por definir',
+            email: clientData.emailContacto || clientData.email || '-',
+            planContratado: clientData.planContratado || 'Plan Inteligente SV Contabilidades',
+            montoMensualCLP: clientData.montoMensualCLP || 0,
+            diaCobro: clientData.diaCobro || 5
+        });
+        return res.json({
+            success: true,
+            titulo: tpl.nombre,
+            descripcion: tpl.descripcion,
+            contenido
+        });
+    } catch (error) {
+        return res.status(500).json({ success: false, error: 'No se pudo generar la vista previa de la plantilla.' });
+    }
+});
+
+// POST /api/admin/firmas — crea nueva solicitud de firma para un cliente y envía notificación + correo
+app.post('/api/admin/firmas', async (req, res) => {
+    try {
+        if (!db) return res.status(503).json({ success: false, error: 'Firestore no disponible.' });
+        const body = req.body || {};
+        const clienteId = String(body.clienteId || '').trim();
+        const tipoPlantilla = String(body.tipoPlantilla || 'documento_general').trim();
+        const titulo = String(body.titulo || '').trim();
+        const descripcion = String(body.descripcion || '').trim();
+        const contenido = String(body.contenido || '').trim();
+
+        if (!clienteId) return res.status(400).json({ success: false, error: 'Selecciona un cliente.' });
+        if (titulo.length < 4) return res.status(400).json({ success: false, error: 'Ingresa un título válido para el documento.' });
+        if (contenido.length < 20) return res.status(400).json({ success: false, error: 'Ingresa el contenido completo del documento (mínimo 20 caracteres).' });
+
+        const clientSnap = await db.collection('clientes').doc(clienteId).get();
+        if (!clientSnap.exists) return res.status(404).json({ success: false, error: 'Cliente no encontrado.' });
+        const clientData = clientSnap.data() || {};
+        const clienteNombre = clientData.razonSocial || clientData.nombre || clienteId;
+        const clienteRut = clientData.rut || clienteId;
+        const clienteEmail = clientData.emailContacto || clientData.email || '';
+
+        const tpl = signatureService.SIGNATURE_TEMPLATES[tipoPlantilla] || signatureService.SIGNATURE_TEMPLATES.documento_general;
+        const firmaRef = db.collection(`clientes/${clienteId}/firmas`).doc();
+        const nowIso = new Date().toISOString();
+        const payload = {
+            id: firmaRef.id,
+            clienteId,
+            clienteNombre,
+            clienteRut,
+            clienteEmail,
+            tipoPlantilla: tpl.id,
+            categoriaDocumento: tpl.categoriaDocumento || 'contratos',
+            titulo: titulo.slice(0, 160),
+            descripcion: (descripcion || tpl.descripcion || '').slice(0, 400),
+            contenido: contenido.slice(0, 20000),
+            estado: 'pendiente',
+            origen: 'admin',
+            creadoPor: (req.authUser && req.authUser.email) || 'equipo_sv',
+            creadoEnIso: nowIso,
+            actualizadoEnIso: nowIso
+        };
+
+        const notifRef = db.collection(`clientes/${clienteId}/notificaciones`).doc();
+        const notifData = {
+            id: notifRef.id,
+            tipo: 'firma',
+            titulo: `Documento pendiente de firma: ${payload.titulo}`,
+            mensaje: payload.descripcion || 'Tienes un documento listo para revisar y firmar electrónicamente en la sección Firmas.',
+            leida: false,
+            fecha: nowIso,
+            destinoVista: 'view-firmas'
+        };
+
+        const batch = db.batch();
+        batch.set(firmaRef, payload);
+        batch.set(db.collection('firmasGlobales').doc(firmaRef.id), payload);
+        batch.set(notifRef, notifData);
+        await batch.commit();
+
+        if (clienteEmail) {
+            const portalBase = req.headers.origin || undefined;
+            emailService.sendSignatureRequestEmail({
+                email: clienteEmail,
+                razonSocial: clienteNombre,
+                titulo: payload.titulo,
+                descripcion: payload.descripcion,
+                portalUrl: portalBase ? `${portalBase}/cliente.html` : undefined
+            }).catch(() => {});
+        }
+
+        return res.status(201).json({
+            success: true,
+            item: payload,
+            message: `Solicitud de firma enviada a ${clienteNombre}.`
+        });
+    } catch (error) {
+        console.error('Error creando solicitud de firma:', errorSanitizer.sanitizeForLog(error));
+        return res.status(500).json({ success: false, error: 'No se pudo crear la solicitud de firma.' });
+    }
+});
+
+// DELETE /api/admin/firmas/:firmaId — anula una solicitud de firma pendiente
+app.delete('/api/admin/firmas/:firmaId', async (req, res) => {
+    try {
+        if (!db) return res.status(503).json({ success: false, error: 'Firestore no disponible.' });
+        const firmaId = String(req.params.firmaId || '').trim();
+        const globalRef = db.collection('firmasGlobales').doc(firmaId);
+        const snap = await globalRef.get();
+        if (!snap.exists) return res.status(404).json({ success: false, error: 'Solicitud no encontrada.' });
+        const data = snap.data() || {};
+        if (data.estado === 'firmado') {
+            return res.status(400).json({ success: false, error: 'No se puede eliminar un documento que ya fue firmado electrónicamente.' });
+        }
+        const batch = db.batch();
+        batch.delete(globalRef);
+        if (data.clienteId) {
+            batch.delete(db.collection(`clientes/${data.clienteId}/firmas`).doc(firmaId));
+        }
+        await batch.commit();
+        return res.json({ success: true, message: 'Solicitud de firma anulada.' });
+    } catch (error) {
+        console.error('Error anulando firma:', errorSanitizer.sanitizeForLog(error));
+        return res.status(500).json({ success: false, error: 'No se pudo anular la solicitud.' });
+    }
+});
+
+// GET /api/admin/firmas/:firmaId/pdf — descarga PDF (firmado o borrador) desde Admin
+app.get('/api/admin/firmas/:firmaId/pdf', async (req, res) => {
+    try {
+        if (!db) return res.status(503).json({ success: false, error: 'Firestore no disponible.' });
+        const firmaId = String(req.params.firmaId || '').trim();
+        const snap = await db.collection('firmasGlobales').doc(firmaId).get();
+        if (!snap.exists) return res.status(404).json({ success: false, error: 'Documento no encontrado.' });
+        const firmaData = { id: snap.id, ...snap.data() };
+        const pdfBuffer = await signatureService.generateSignedDocumentPdfBuffer(firmaData);
+        const slug = String(firmaData.folioVerificacion || firmaData.id).replace(/[^A-Za-z0-9_-]/g, '_');
+        res.setHeader('Content-Type', 'application/pdf');
+        res.setHeader('Content-Disposition', `inline; filename="SV_${slug}.pdf"`);
+        return res.send(pdfBuffer);
+    } catch (error) {
+        console.error('Error generando PDF de firma admin:', errorSanitizer.sanitizeForLog(error));
+        return res.status(500).json({ success: false, error: 'No se pudo generar el PDF del documento.' });
     }
 });
 
